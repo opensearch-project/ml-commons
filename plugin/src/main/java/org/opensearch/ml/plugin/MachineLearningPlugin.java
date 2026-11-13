@@ -1556,7 +1556,8 @@ public class MachineLearningPlugin extends Plugin
                 MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID,
                 MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT,
                 MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED,
-                MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX
+                MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX,
+                MLCommonsSettings.ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS
             );
         return settings;
     }
