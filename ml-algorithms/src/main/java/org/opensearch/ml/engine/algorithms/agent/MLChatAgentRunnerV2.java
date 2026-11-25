@@ -94,8 +94,11 @@ public class MLChatAgentRunnerV2 extends AbstractV2AgentRunner {
         ActionListener<AgentLogicResult> listener
     ) {
         String agentId = params.get(AGENT_ID_LOG_FIELD);
-        // Completes the run at most once, whichever path reports first.
-        ActionListener<AgentLogicResult> runListener = ActionListener.notifyOnce(listener);
+        // Load ML tools first. MCP tool specs are added to this list once they load.
+        List<MLToolSpec> mlToolSpecs = AgentUtils.getMlToolSpecs(mlAgent, params);
+        // Completes the run at most once, whichever path reports first, then closes the MCP clients opened for this run.
+        ActionListener<AgentLogicResult> runListener = ActionListener
+            .notifyOnce(ActionListener.runAfter(listener, () -> AgentUtils.cleanUpResource(mlToolSpecs)));
         int maxIterations = getMaxIterations(params);
         // Create mutable list for ReAct iterations (will append tool results)
         List<Message> messages = new ArrayList<>(conversationHistory);
@@ -104,8 +107,6 @@ public class MLChatAgentRunnerV2 extends AbstractV2AgentRunner {
         List<String> toolInteractionJsonList = new ArrayList<>(); // Track tool interaction JSON strings for persistence (like V1)
 
         // Create tools once and reuse across all ReAct iterations (performance optimization)
-        // Load ML tools first
-        List<MLToolSpec> mlToolSpecs = AgentUtils.getMlToolSpecs(mlAgent, params);
         // Ordered maps keep the tools in their configured order, so the rendered tool definitions - the start of
         // the prompt - are identical on every call, which prompt caching depends on.
         Map<String, Tool> toolsMap = new LinkedHashMap<>();
