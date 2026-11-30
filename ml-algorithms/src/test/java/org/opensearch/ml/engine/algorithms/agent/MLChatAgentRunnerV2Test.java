@@ -83,6 +83,8 @@ public class MLChatAgentRunnerV2Test {
     @Before
     public void setUp() {
         MockitoAnnotations.openMocks(this);
+        // parseToUnifiedMessages is concrete: let it delegate to the stubbed parseToUnifiedMessage, as in production.
+        when(modelProvider.parseToUnifiedMessages(anyString())).thenCallRealMethod();
         settings = Settings.builder().build();
         // Real cluster settings, empty so tool search is off.
         when(clusterService.getClusterSettings())
