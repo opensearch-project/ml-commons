@@ -21,7 +21,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import org.apache.lucene.search.TotalHits;
 import org.junit.Before;
@@ -34,6 +36,7 @@ import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.DocWriteResponse.Result;
 import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchResponseSections;
@@ -73,6 +76,7 @@ import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.utils.TestHelper;
+import org.opensearch.remote.metadata.client.PutDataObjectResponse;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
 import org.opensearch.search.SearchHit;
@@ -1394,4 +1398,111 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
         return captor.getValue().doc().sourceAsMap();
     }
 
+    private void stubSearchWithNoReferencingModels() {
+        doReturn(true).when(connectorAccessControlHelper).validateConnectorAccess(any(Client.class), any(Connector.class));
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(searchResponse);
+            return null;
+        }).when(client).search(any(SearchRequest.class), isA(ActionListener.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testUpdateWithCredential_WritesWholeDocumentWithOnlyTheNewCredential() {
+        stubSearchWithNoReferencingModels();
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+        IndexResponse indexResponse = new IndexResponse(shardId, TEST_CONNECTOR_ID, 2, 1, 3, false);
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<IndexRequest> requestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
+        verify(client).index(requestCaptor.capture(), isA(ActionListener.class));
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        IndexRequest indexRequest = requestCaptor.getValue();
+        assertEquals(TEST_CONNECTOR_ID, indexRequest.id());
+        Map<String, Object> source = indexRequest.sourceAsMap();
+        Map<String, Object> credential = (Map<String, Object>) source.get("credential");
+        assertEquals(Set.of("api_key"), credential.keySet());
+        // Stored encrypted, never in plain text.
+        assertNotEquals("new_value", credential.get("api_key"));
+        assertEquals("test", source.get("name"));
+        assertEquals(Map.of("param1", "value1"), source.get("parameters"));
+
+        ArgumentCaptor<UpdateResponse> responseCaptor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(responseCaptor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, responseCaptor.getValue().getResult());
+        assertEquals(TEST_CONNECTOR_ID, responseCaptor.getValue().getId());
+    }
+
+    @Test
+    public void testUpdateWithoutCredential_KeepsPartialUpdate() {
+        stubSearchWithNoReferencingModels();
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            listener.onResponse(updateResponse);
+            return null;
+        }).when(client).update(any(UpdateRequest.class), isA(ActionListener.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        verify(client).update(any(UpdateRequest.class), isA(ActionListener.class));
+        verify(client, never()).index(any(IndexRequest.class), any());
+        verify(actionListener).onResponse(updateResponse);
+    }
+
+    @Test
+    public void testUpdateWithCredential_WriteFailure() {
+        stubSearchWithNoReferencingModels();
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onFailure(new RuntimeException("index failure"));
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("Failed to put data object in index .plugins-ml-connector", argumentCaptor.getValue().getMessage());
+    }
+
+    @Test
+    public void testUpdateWithCredential_NoIndexResponse() {
+        stubSearchWithNoReferencingModels();
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+        SdkClient mockSdkClient = mock(SdkClient.class);
+        when(mockSdkClient.searchDataObjectAsync(any()))
+            .thenAnswer(invocation -> sdkClient.searchDataObjectAsync(invocation.getArgument(0)));
+        when(mockSdkClient.putDataObjectAsync(any()))
+            .thenReturn(CompletableFuture.completedFuture(PutDataObjectResponse.builder().id(TEST_CONNECTOR_ID).build()));
+        UpdateConnectorTransportAction action = new UpdateConnectorTransportAction(
+            transportService,
+            actionFilters,
+            client,
+            mockSdkClient,
+            connectorAccessControlHelper,
+            mlModelManager,
+            settings,
+            clusterService,
+            mlEngine,
+            mlFeatureEnabledSetting
+        );
+
+        action.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, argumentCaptor.getValue().status());
+        assertEquals("Failed to update connector " + TEST_CONNECTOR_ID, argumentCaptor.getValue().getMessage());
+    }
 }
