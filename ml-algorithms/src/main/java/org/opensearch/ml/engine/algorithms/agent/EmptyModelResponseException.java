@@ -74,7 +74,7 @@ public class EmptyModelResponseException extends OpenSearchStatusException {
         this.finishReason = finishReason;
     }
 
-    /** True only for a normal stop or no reason; any other reason would recur on the same request. */
+    /** True for a normal stop, no reason or a malformed reply; any other reason would recur on the same request. */
     public boolean isRetryable() {
         return RETRYABLE_REASONS.contains(normalized(finishReason));
     }
