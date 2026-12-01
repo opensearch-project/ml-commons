@@ -335,6 +335,26 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
     }
 
     /**
+     * Add the model provider's prompt-cache breakpoints for the tools and the conversation, as configured in
+     * the agent's model parameters. Call once the request parameters hold the messages and the tools.
+     * The provider checks each flag itself and validates the cache settings on every request.
+     *
+     * @param mlAgent Agent configuration; its LLM parameters are the model_parameters given at registration
+     * @param llmParams LLM request parameters, updated in place
+     * @param messages Messages the request body was built from
+     * @param modelProvider Model provider that renders the breakpoints
+     */
+    protected final void applyPromptCache(
+        MLAgent mlAgent,
+        Map<String, String> llmParams,
+        List<Message> messages,
+        ModelProvider modelProvider
+    ) {
+        Map<String, String> modelParameters = mlAgent.getLlm() != null ? mlAgent.getLlm().getParameters() : null;
+        modelProvider.applyPromptCache(llmParams, messages, MLAgentType.from(mlAgent.getType()), modelParameters);
+    }
+
+    /**
      * Get system prompt with fallback.
      * Default implementation checks params → agent params → default.
      * Override if agent needs custom system prompt logic.
@@ -430,11 +450,11 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
             if (messageJson != null && !messageJson.isEmpty()) {
                 try {
                     // Parse the complete provider-specific message (includes role + content with toolResult structure)
-                    Message message = modelProvider.parseToUnifiedMessage(messageJson);
-                    if (message != null) {
-                        messages.add(message);
+                    List<Message> parsed = modelProvider.parseToUnifiedMessages(messageJson);
+                    if (!parsed.isEmpty()) {
+                        messages.addAll(parsed);
                     } else {
-                        log.warn("ModelProvider returned null when parsing tool result JSON: {}", messageJson);
+                        log.warn("ModelProvider returned no message when parsing tool result JSON: {}", messageJson);
                     }
                 } catch (Exception e) {
                     log.error("Failed to parse tool result JSON: {}", messageJson, e);
@@ -460,10 +480,7 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
         List<Message> messages = new ArrayList<>();
         for (String interactionJson : toolInteractionJsonList) {
             try {
-                Message msg = modelProvider.parseToUnifiedMessage(interactionJson);
-                if (msg != null) {
-                    messages.add(msg);
-                }
+                messages.addAll(modelProvider.parseToUnifiedMessages(interactionJson));
             } catch (Exception e) {
                 log.warn("Failed to parse tool interaction message for persistence: {}", interactionJson, e);
             }
