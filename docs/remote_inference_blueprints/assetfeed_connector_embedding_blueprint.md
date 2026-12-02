@@ -112,7 +112,7 @@ Set `dimensions` in the connector `parameters` to `1024`, `512` or `256`. The `k
 
 A connector sends one `input_type`. The main path uses two connectors and two models created from the same endpoint: the connector above sends `"input_type": "document"` and is used by the ingest pipeline, and a second connector sends `"input_type": "query"` and is used at search time (step 7).
 
-Create the query connector with the same request as above, changing the name and `input_type` (keep `dimensions` identical, otherwise query and document vectors do not match):
+Create the query connector with the same request as above, changing the name and `input_type` (keep `dimensions` identical, otherwise query and document vectors have different lengths and cannot be compared):
 
 ```json
 POST /_plugins/_ml/connectors/_create
@@ -146,9 +146,9 @@ POST /_plugins/_ml/connectors/_create
 }
 ```
 
-The response has the same shape as above, with a different `connector_id`. On AWS OpenSearch Service, use the `secretArn` / `roleArn` credential and header from the second example instead.
+The response has the same shape as above, with a different `connector_id`. On Amazon OpenSearch Service, use the `secretArn` / `roleArn` credential and header from the second example instead.
 
-**Shortcut:** if you do not need the separate query setting, skip the query connector and the query model. Create only the document connector and model, and use that model in step 7 as well. Queries are then embedded with `input_type` `document`, which is the API default.
+**Shortcut:** if you do not need query-specific embeddings, skip the query connector and the query model. Create only the document connector and model, and use that model in step 7 as well. Queries are then embedded with `input_type` `document`, which is the API default.
 
 ## 2. Create model group:
 
