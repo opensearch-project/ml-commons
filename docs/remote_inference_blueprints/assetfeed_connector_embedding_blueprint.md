@@ -110,7 +110,45 @@ Set `dimensions` in the connector `parameters` to `1024`, `512` or `256`. The `k
 
 ### Input type
 
-A connector sends one `input_type`. To embed documents with `document` and search queries with `query`, create a second connector with `"input_type": "query"` (same `dimensions`), register it as a second model, and use it as the `model_id` in the neural query (step 7). The ingest pipeline uses the `document` model.
+A connector sends one `input_type`. The main path uses two connectors and two models created from the same endpoint: the connector above sends `"input_type": "document"` and is used by the ingest pipeline, and a second connector sends `"input_type": "query"` and is used at search time (step 7).
+
+Create the query connector with the same request as above, changing the name and `input_type` (keep `dimensions` identical, otherwise query and document vectors do not match):
+
+```json
+POST /_plugins/_ml/connectors/_create
+{
+  "name": "AssetFeed embedding connector (query)",
+  "description": "Connector to the AssetFeed embeddings API",
+  "version": "1",
+  "protocol": "http",
+  "parameters": {
+    "model": "assetfeed/assetfeed-embed-v1",
+    "dimensions": 1024,
+    "input_type": "query"
+  },
+  "credential": {
+    "assetfeed_key": "<PLEASE ADD YOUR ASSETFEED API KEY HERE>"
+  },
+  "actions": [
+    {
+      "action_type": "predict",
+      "method": "POST",
+      "url": "https://api.assetfeed.com/api/v1/models/embeddings",
+      "headers": {
+        "Authorization": "Bearer ${credential.assetfeed_key}",
+        "Content-Type": "application/json"
+      },
+      "request_body": "{ \"input\": ${parameters.input}, \"model\": \"${parameters.model}\", \"dimensions\": ${parameters.dimensions}, \"input_type\": \"${parameters.input_type}\" }",
+      "pre_process_function": "connector.pre_process.openai.embedding",
+      "post_process_function": "connector.post_process.openai.embedding"
+    }
+  ]
+}
+```
+
+The response has the same shape as above, with a different `connector_id`. On AWS OpenSearch Service, use the `secretArn` / `roleArn` credential and header from the second example instead.
+
+**Shortcut:** if you do not need the separate query setting, skip the query connector and the query model. Create only the document connector and model, and use that model in step 7 as well. Queries are then embedded with `input_type` `document`, which is the API default.
 
 ## 2. Create model group:
 
@@ -130,7 +168,9 @@ Sample response:
 }
 ```
 
-## 3. Register model to model group & deploy model:
+## 3. Register models to model group & deploy models:
+
+Register the document model first. The query model is registered in the same way, with the query connector.
 
 ```json
 POST /_plugins/_ml/models/_register?deploy=true
@@ -152,9 +192,22 @@ Sample response:
 }
 ```
 
-If the model is not deployed yet, deploy it. In this demo the model id is `PSB1josB2yd36FqHAnl1`:
+If the model is not deployed yet, deploy it. In this demo the document model id is `PSB1josB2yd36FqHAnl1`:
 ```json
 POST /_plugins/_ml/models/PSB1josB2yd36FqHAnl1/_deploy
+```
+
+Register and deploy the query model with the `connector_id` of the query connector. The response has the same shape as above, with its own `model_id`:
+
+```json
+POST /_plugins/_ml/models/_register?deploy=true
+{
+  "name": "AssetFeed embedding model (query)",
+  "function_name": "remote",
+  "model_group_id": "TWR0josByE8GuSOJ629m",
+  "description": "assetfeed/assetfeed-embed-v1, input_type query",
+  "connector_id": "<QUERY CONNECTOR ID>"
+}
 ```
 
 ## 4. Test model inference
@@ -204,6 +257,8 @@ POST /_plugins/_ml/models/PSB1josB2yd36FqHAnl1/_predict
 ```
 
 ## 5. Ingest pipeline
+
+The pipeline uses the document model.
 
 ```json
 PUT /_ingest/pipeline/assetfeed-embedding-pipeline
@@ -258,7 +313,7 @@ POST /_bulk
 
 ## 7. Neural search
 
-Neural search embeds the query text with the model given in `model_id`. Use the model from step 3, or the `query` model if you created one (see "Input type").
+Neural search embeds the query text with the model given in `model_id`. Use the query model from step 3, so the query is sent with `input_type: "query"`. The documents were embedded by the document model in the ingest pipeline (step 5).
 
 ```json
 GET /assetfeed-docs/_search
@@ -267,7 +322,7 @@ GET /assetfeed-docs/_search
     "neural": {
       "text_embedding": {
         "query_text": "crypto fund inflows",
-        "model_id": "PSB1josB2yd36FqHAnl1",
+        "model_id": "<QUERY MODEL ID>",
         "k": 5
       }
     }
