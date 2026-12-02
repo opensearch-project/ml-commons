@@ -325,7 +325,9 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
     ) {
         Map<String, String> llmParams = new HashMap<>(params);
         MLAgentType agentType = MLAgentType.from(mlAgent.getType());
-        Map<String, String> formatted = modelProvider.mapMessages(messages, agentType);
+        // The model parameters let the provider add the conversation's prompt-cache breakpoint as it maps the messages
+        Map<String, String> modelParameters = mlAgent.getLlm() != null ? mlAgent.getLlm().getParameters() : null;
+        Map<String, String> formatted = modelProvider.mapMessages(messages, agentType, modelParameters);
 
         llmParams.putAll(formatted);
         String systemPrompt = getSystemPrompt(params, mlAgent);
@@ -335,8 +337,9 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
     }
 
     /**
-     * Add the model provider's prompt-cache breakpoints for the tools and the conversation, as configured in
-     * the agent's model parameters. Call once the request parameters hold the messages and the tools.
+     * Add the model provider's prompt-cache breakpoint for the tools, as configured in the agent's model
+     * parameters. Call once the request parameters hold the messages and the tools. The conversation's
+     * breakpoint is already in the messages, from {@link #buildLLMParams}.
      * The provider checks each flag itself and validates the cache settings on every request.
      *
      * @param mlAgent Agent configuration; its LLM parameters are the model_parameters given at registration
