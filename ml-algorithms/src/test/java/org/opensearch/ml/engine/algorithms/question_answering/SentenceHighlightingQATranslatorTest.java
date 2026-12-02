@@ -277,7 +277,7 @@ public class SentenceHighlightingQATranslatorTest {
         int[] ids = SentenceHighlightingQATranslator
             .builder()
             .build()
-            .createSentenceIdsArray(encoding, new DefaultSentenceSegmenter().segment(context));
+            .createSentenceIdsArray(encoding, context, new DefaultSentenceSegmenter().segment(context));
         int[] expected = { -100, -100, -100, -100, 0, 0, 0, 1, 1, 1, 2, 2, 2, -100 };
         assertEquals(java.util.Arrays.toString(expected), java.util.Arrays.toString(ids));
     }
@@ -307,6 +307,24 @@ public class SentenceHighlightingQATranslatorTest {
         }
     }
 
+    @Test
+    public void testCreateSentenceIdsArray_EmojiBeforeTokens() throws Exception {
+        // token offsets count code points, sentence indices count UTF-16 chars; each emoji is two UTF-16 chars
+        String context = "A 😀 😀 😀 b. Cc dd. Ee ff.";
+        List<Sentence> segmented = new DefaultSentenceSegmenter().segment(context);
+        assertEquals(3, segmented.size());
+        Encoding encoding = encoding(512, "What?", context, 0);
+        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, context, segmented);
+        String[] tokens = encoding.getTokens();
+        List<String> mapped = new java.util.ArrayList<>();
+        for (int i = 0; i < tokens.length; i++) {
+            if (ids[i] != IGNORE_TOKEN_ID) {
+                mapped.add(tokens[i] + ":" + ids[i]);
+            }
+        }
+        assertEquals("[a:0, [UNK]:0, [UNK]:0, [UNK]:0, b:0, .:0, cc:1, dd:1, .:1, ee:2, ff:2, .:2]", mapped.toString());
+    }
+
     private HuggingFaceTokenizer tokenizer(int maxLength) throws Exception {
         Path path = Paths.get(getClass().getResource("../tokenize/tokenizer.json").toURI());
         return HuggingFaceTokenizer
@@ -330,13 +348,13 @@ public class SentenceHighlightingQATranslatorTest {
         return SentenceHighlightingQATranslator
             .builder()
             .build()
-            .createSentenceIdsArray(encoding(maxLength, question, context, chunk), segmented);
+            .createSentenceIdsArray(encoding(maxLength, question, context, chunk), context, segmented);
     }
 
     private void assertTokensInTheirSentences(int maxLength, String question, String context, List<Sentence> segmented, int chunk)
         throws Exception {
         Encoding encoding = encoding(maxLength, question, context, chunk);
-        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, segmented);
+        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, context, segmented);
         String[] tokens = encoding.getTokens();
         long[] typeIds = encoding.getTypeIds();
         long[] special = encoding.getSpecialTokenMask();
