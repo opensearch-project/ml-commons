@@ -856,7 +856,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
      * of the model's internal connector, a partial update can't be used: it merges object fields recursively, so
      * stored credential keys left out of the new credential (for example an AWS session_token) would stay. In that
      * case the stored model is read, the update is merged into it the same way a partial update would merge it, the
-     * connector credential is replaced with the new one, and the whole document is written back, gated on the read.
+     * connector credential is replaced with the new one, and the whole document is written back. The write is gated
+     * on the seq_no and primary_term of that read, so a write landing between the read and the put returns 409.
      */
     @SuppressWarnings("unchecked")
     private CompletionStage<UpdateResponse> writeModel(
@@ -937,7 +938,10 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     indexResponse.getSeqNo(),
                     indexResponse.getPrimaryTerm(),
                     indexResponse.getVersion(),
-                    indexResponse.getResult()
+                    // The model was read just before and the put is gated on that read, so this always overwrites an
+                    // existing document. Report UPDATED: some metadata backends (DDB) report every put as CREATED, and
+                    // the model cache refresh for a deployed model only runs on UPDATED.
+                    DocWriteResponse.Result.UPDATED
                 );
             });
         });
