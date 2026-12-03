@@ -105,6 +105,14 @@ subprojects {
         resolutionStrategy.force "org.apache.httpcomponents.core5:httpcore5:5.4.3"
         resolutionStrategy.force "org.apache.httpcomponents.core5:httpcore5-h2:5.4.3"
         resolutionStrategy.force "org.apache.httpcomponents.client5:httpclient5:5.6.4"
+
+        // tribuo -> olcut-core pulls vulnerable jline 3.27.1; force all jline modules together to avoid a version conflict
+        resolutionStrategy.force "org.jline:jline-builtins:3.30.15"
+        resolutionStrategy.force "org.jline:jline-reader:3.30.15"
+        resolutionStrategy.force "org.jline:jline-terminal:3.30.15"
+        resolutionStrategy.force "org.jline:jline-terminal-jansi:3.30.15"
+        resolutionStrategy.force "org.jline:jline-style:3.30.15"
+        resolutionStrategy.force "org.jline:jline-native:3.30.15"
     }
 }
 
