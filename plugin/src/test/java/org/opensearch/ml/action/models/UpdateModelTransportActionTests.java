@@ -598,6 +598,27 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void testUpdateInternalRemoteModel_suppliedCredentialOnDeployedModelRefreshesCacheWhenPutReportsCreated()
+        throws InterruptedException,
+        IOException {
+        mockStoredInternalModel(true);
+        // Some metadata backends (DDB) report every put as created, even when it overwrites.
+        mockModelIndexWrite(new IndexResponse(shardId, "test_model_id", 5, 2, 4, true), null);
+        doAnswer(invocation -> {
+            ActionListener<MLUpdateModelCacheNodesResponse> listener = invocation.getArgument(2);
+            listener.onResponse(updateModelCacheNodesResponse);
+            return null;
+        }).when(client).execute(any(), any(), isA(ActionListener.class));
+
+        runSuppliedCredentialUpdate(prepareMLModel("REMOTE_INTERNAL", MLModelState.DEPLOYED));
+
+        verify(client).execute(eq(MLUpdateModelCacheAction.INSTANCE), any(), isA(ActionListener.class));
+        ArgumentCaptor<UpdateResponse> responseCaptor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(responseCaptor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, responseCaptor.getValue().getResult());
+    }
+
+    @Test
     public void testUpdateInternalRemoteModel_suppliedCredentialConcurrentUpdateReturnsConflict() throws InterruptedException, IOException {
         mockStoredInternalModel(true);
         mockModelIndexWrite(null, new VersionConflictEngineException(shardId, "test_model_id", "version conflict"));
@@ -639,7 +660,10 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
     }
 
     private void runSuppliedCredentialUpdate() throws InterruptedException {
-        MLModel remoteModel = prepareMLModel("REMOTE_INTERNAL");
+        runSuppliedCredentialUpdate(prepareMLModel("REMOTE_INTERNAL"));
+    }
+
+    private void runSuppliedCredentialUpdate(MLModel remoteModel) throws InterruptedException {
         doAnswer(invocation -> {
             ActionListener<MLModel> listener = invocation.getArgument(4);
             listener.onResponse(remoteModel);
