@@ -9,7 +9,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.opensearch.ml.common.CommonValue.VERSION_3_10_0;
@@ -35,7 +34,6 @@ import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
-import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.MLAgentType;
@@ -849,8 +847,19 @@ public class MLAgentUpdateInputTest {
             .llm(LLMSpec.builder().modelId("original-model").parameters(Map.of("temp", "0.5")).build())
             .tools(Collections.singletonList(MLToolSpec.builder().name("original-tool").type("original-type").build()))
             .parameters(Map.of("original", "param"))
-            .memory(MLMemorySpec.builder().type("conversation_index").sessionId("original-session").windowSize(5).build())
+            .memory(
+                MLMemorySpec
+                    .builder()
+                    .type("conversation_index")
+                    .sessionId("original-session")
+                    .windowSize(5)
+                    .memoryContainerId("original-container")
+                    .build()
+            )
             .appType("original-app")
+            .contextManagementName("original-template")
+            .provisionedBy("original-provisioner")
+            .tenantId("original-tenant")
             .build();
 
         // Update only the name
@@ -871,8 +880,68 @@ public class MLAgentUpdateInputTest {
         assertEquals(originalAgent.getMemory().getType(), updatedAgent.getMemory().getType());
         assertEquals(originalAgent.getMemory().getSessionId(), updatedAgent.getMemory().getSessionId());
         assertEquals(originalAgent.getMemory().getWindowSize(), updatedAgent.getMemory().getWindowSize());
-        // appType is set to null because updateInput.appType is null
-        assertNull(updatedAgent.getAppType());
+        assertEquals("original-container", updatedAgent.getMemory().getMemoryContainerId());
+        // The update agent API writes the whole document, so fields the request doesn't set must be carried over.
+        assertEquals("original-app", updatedAgent.getAppType());
+        assertEquals("original-template", updatedAgent.getContextManagementName());
+        assertEquals("original-provisioner", updatedAgent.getProvisionedBy());
+        assertEquals("original-tenant", updatedAgent.getTenantId());
+    }
+
+    @Test
+    public void testToMLAgentMemoryUpdateKeepsMemoryContainerId() {
+        MLAgent originalAgent = MLAgent
+            .builder()
+            .name("agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("model").build())
+            .memory(MLMemorySpec.builder().type("conversation_index").sessionId("old").memoryContainerId("container").build())
+            .build();
+
+        MLAgent updatedAgent = MLAgentUpdateInput.builder().agentId("id").memorySessionId("new").build().toMLAgent(originalAgent);
+
+        assertEquals("new", updatedAgent.getMemory().getSessionId());
+        assertEquals("conversation_index", updatedAgent.getMemory().getType());
+        assertEquals("container", updatedAgent.getMemory().getMemoryContainerId());
+    }
+
+    @Test
+    public void testToMLAgentAddMemoryWithoutTypeFails() {
+        MLAgent originalAgent = MLAgent.builder().name("agent").type(MLAgentType.FLOW.name()).build();
+        MLAgentUpdateInput input = MLAgentUpdateInput.builder().agentId("id").memorySessionId("session").build();
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> input.toMLAgent(originalAgent));
+        assertEquals("memory.type is required to add memory to an agent that has none", e.getMessage());
+    }
+
+    @Test
+    public void testToMLAgentAddMemoryWithType() {
+        MLAgent originalAgent = MLAgent.builder().name("agent").type(MLAgentType.FLOW.name()).build();
+        MLAgentUpdateInput input = MLAgentUpdateInput.builder().agentId("id").memoryType("conversation_index").memoryWindowSize(3).build();
+
+        MLAgent updatedAgent = input.toMLAgent(originalAgent);
+
+        assertEquals("conversation_index", updatedAgent.getMemory().getType());
+        assertEquals(Integer.valueOf(3), updatedAgent.getMemory().getWindowSize());
+    }
+
+    @Test
+    public void testToMLAgentReplacesParameters() {
+        MLAgent originalAgent = MLAgent
+            .builder()
+            .name("agent")
+            .type(MLAgentType.FLOW.name())
+            .parameters(Map.of("keep_me", "1", "remove_me", "2"))
+            .build();
+
+        MLAgent updatedAgent = MLAgentUpdateInput
+            .builder()
+            .agentId("id")
+            .parameters(Map.of("keep_me", "3"))
+            .build()
+            .toMLAgent(originalAgent);
+
+        assertEquals(Map.of("keep_me", "3"), updatedAgent.getParameters());
     }
 
     @Test
@@ -1164,36 +1233,6 @@ public class MLAgentUpdateInputTest {
             assertTrue(parsed.getToolSelectionResets().isEmpty());
             assertEquals(Boolean.FALSE, parsed.getToolSelection().getEnabled());
         });
-    }
-
-    @Test
-    public void testUpdateDocumentIsTheAgentWhenNothingIsReset() {
-        MLAgentUpdateInput input = MLAgentUpdateInput.builder().agentId("a").description("d").build();
-        MLAgent updated = input.toMLAgent(agentWithToolSelection(null));
-        assertSame(updated, input.toUpdateDocument(updated));
-    }
-
-    @Test
-    public void testUpdateDocumentWritesResetFieldsAsExplicitNulls() throws Exception {
-        // Storage applies a partial update, which would keep any stored field the document leaves out.
-        MLToolSelectionConfig original = MLToolSelectionConfig.builder().enabled(true).topK(5).embeddingModelId("old-model").build();
-        testParseFromJsonString("{\"agent_id\":\"a\",\"tool_selection\":{\"embedding_model_id\":null}}", parsed -> {
-            String document = toJson(parsed.toUpdateDocument(parsed.toMLAgent(agentWithToolSelection(original))));
-            assertTrue(document, document.contains("\"tool_selection\":{\"enabled\":true,\"top_k\":5,\"embedding_model_id\":null}"));
-            assertTrue(document, document.contains("\"name\":\"original-agent\""));
-        });
-        testParseFromJsonString("{\"agent_id\":\"a\",\"tool_selection\":null}", parsed -> {
-            String document = toJson(parsed.toUpdateDocument(parsed.toMLAgent(agentWithToolSelection(original))));
-            assertTrue(document, document.contains("\"tool_selection\":null"));
-        });
-    }
-
-    private static String toJson(ToXContentObject object) {
-        try {
-            return object.toXContent(XContentFactory.jsonBuilder(), ToXContent.EMPTY_PARAMS).toString();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
     }
 
     @Test
