@@ -18,6 +18,9 @@
 package org.opensearch.ml.rest.mcpserver;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpHeaders;
@@ -124,5 +127,67 @@ public class RestMcpToolsUpdateActionIT extends MLCommonsRestTestCase {
         String listEntityString = TestHelper.httpEntityToString(listHttpEntity);
         assertTrue(listEntityString.contains("ListIndexTool"));
         assertTrue(listEntityString.contains("updated description"));
+    }
+
+    @SuppressWarnings("unchecked")
+    public void testUpdateReplacesParametersAndAttributes() throws IOException {
+        String registerReqBody = """
+            {
+                "tools": [
+                    {
+                        "name": "ReplaceFieldsTool",
+                        "type": "ListIndexTool",
+                        "description": "initial description",
+                        "parameters": { "kept": "v1", "removed": "v2" },
+                        "attributes": {
+                            "input_schema": {
+                                "type": "object",
+                                "properties": {
+                                    "indices": { "type": "array", "items": { "type": "string" } },
+                                    "removed_arg": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+            """;
+        Response registerResponse = TestHelper
+            .makeRequest(client(), "POST", "/_plugins/_ml/mcp/tools/_register", null, registerReqBody, null);
+        assertEquals(RestStatus.OK, TestHelper.restStatus(registerResponse));
+
+        String updateReqBody = """
+            {
+                "tools": [
+                    {
+                        "name": "ReplaceFieldsTool",
+                        "parameters": { "kept": "v1" },
+                        "attributes": {
+                            "input_schema": {
+                                "type": "object",
+                                "properties": {
+                                    "indices": { "type": "array", "items": { "type": "string" } }
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+            """;
+        Response updateResponse = TestHelper.makeRequest(client(), "POST", "/_plugins/_ml/mcp/tools/_update", null, updateReqBody, null);
+        assertEquals(RestStatus.OK, TestHelper.restStatus(updateResponse));
+
+        Response listResponse = TestHelper.makeRequest(client(), "GET", "/_plugins/_ml/mcp/tools/_list", null, "", null);
+        Map<String, Object> listMap = parseResponseToMap(listResponse);
+        Map<String, Object> tool = ((List<Map<String, Object>>) listMap.get("tools"))
+            .stream()
+            .filter(t -> "ReplaceFieldsTool".equals(t.get("name")))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(Map.of("kept", "v1"), tool.get("parameters"));
+        Map<String, Object> inputSchema = (Map<String, Object>) ((Map<String, Object>) tool.get("attributes")).get("input_schema");
+        assertEquals(Set.of("indices"), ((Map<String, Object>) inputSchema.get("properties")).keySet());
+        assertEquals("ListIndexTool", tool.get("type"));
+        assertEquals("initial description", tool.get("description"));
     }
 }
