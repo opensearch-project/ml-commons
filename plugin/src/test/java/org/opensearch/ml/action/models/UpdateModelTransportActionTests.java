@@ -18,6 +18,9 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
+import static org.opensearch.index.seqno.SequenceNumbers.UNASSIGNED_PRIMARY_TERM;
+import static org.opensearch.index.seqno.SequenceNumbers.UNASSIGNED_SEQ_NO;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
@@ -48,7 +51,10 @@ import org.opensearch.Version;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.FailedNodeException;
 import org.opensearch.action.LatchedActionListener;
+import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.PlainActionFuture;
 import org.opensearch.action.update.UpdateRequest;
@@ -71,6 +77,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.AccessMode;
 import org.opensearch.ml.common.FunctionName;
@@ -538,8 +545,115 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
 
     /** The other half: a credential the request does supply must still be encrypted, exactly once. */
     @Test
-    public void testUpdateInternalRemoteModel_suppliedCredentialIsStillEncrypted() throws InterruptedException {
-        MLModel remoteModel = prepareMLModel("REMOTE_INTERNAL");
+    @SuppressWarnings("unchecked")
+    public void testUpdateInternalRemoteModel_suppliedCredentialIsStillEncrypted() throws InterruptedException, IOException {
+        mockStoredInternalModel(true);
+        mockModelIndexWrite(new IndexResponse(shardId, "test_model_id", 5, 2, 4, false), null);
+
+        runSuppliedCredentialUpdate();
+
+        verify(actionListener).onResponse(any(UpdateResponse.class));
+        ArgumentCaptor<List<String>> encryptCaptor = ArgumentCaptor.forClass(List.class);
+        verify(mlEngine).encrypt(encryptCaptor.capture(), any(), any());
+        assertTrue(encryptCaptor.getValue().contains("brand_new_secret"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testUpdateInternalRemoteModel_suppliedCredentialReplacesStoredCredential() throws InterruptedException, IOException {
+        mockStoredInternalModel(true);
+        mockModelIndexWrite(new IndexResponse(shardId, "test_model_id", 5, 2, 4, false), null);
+
+        runSuppliedCredentialUpdate();
+
+        ArgumentCaptor<IndexRequest> indexCaptor = ArgumentCaptor.forClass(IndexRequest.class);
+        verify(client).index(indexCaptor.capture(), isA(ActionListener.class));
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        IndexRequest indexRequest = indexCaptor.getValue();
+        assertEquals("test_model_id", indexRequest.id());
+        assertEquals(3L, indexRequest.ifSeqNo());
+        assertEquals(1L, indexRequest.ifPrimaryTerm());
+        Map<String, Object> source = indexRequest.sourceAsMap();
+        Map<String, Object> connector = (Map<String, Object>) source.get("connector");
+        // Only the new, encrypted credential: the stored session_token is gone.
+        assertEquals(Map.of("api_key", "mock"), connector.get("credential"));
+        // Fields the update doesn't touch are kept from the stored model.
+        assertEquals("stored description", source.get("description"));
+        assertEquals("stored_only_value", source.get("stored_only_field"));
+
+        ArgumentCaptor<UpdateResponse> responseCaptor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(responseCaptor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, responseCaptor.getValue().getResult());
+        assertEquals("test_model_id", responseCaptor.getValue().getId());
+    }
+
+    @Test
+    public void testUpdateInternalRemoteModel_suppliedCredentialOnDeployedModelRefreshesCacheWhenPutReportsCreated()
+        throws InterruptedException,
+        IOException {
+        mockStoredInternalModel(true);
+        // Some metadata backends (DDB) report every put as created, even when it overwrites.
+        mockModelIndexWrite(new IndexResponse(shardId, "test_model_id", 5, 2, 4, true), null);
+        doAnswer(invocation -> {
+            ActionListener<MLUpdateModelCacheNodesResponse> listener = invocation.getArgument(2);
+            listener.onResponse(updateModelCacheNodesResponse);
+            return null;
+        }).when(client).execute(any(), any(), isA(ActionListener.class));
+
+        runSuppliedCredentialUpdate(prepareMLModel("REMOTE_INTERNAL", MLModelState.DEPLOYED));
+
+        verify(client).execute(eq(MLUpdateModelCacheAction.INSTANCE), any(), isA(ActionListener.class));
+        ArgumentCaptor<UpdateResponse> responseCaptor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(responseCaptor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, responseCaptor.getValue().getResult());
+    }
+
+    @Test
+    public void testUpdateInternalRemoteModel_suppliedCredentialConcurrentUpdateReturnsConflict() throws InterruptedException, IOException {
+        mockStoredInternalModel(true);
+        mockModelIndexWrite(null, new VersionConflictEngineException(shardId, "test_model_id", "version conflict"));
+
+        runSuppliedCredentialUpdate();
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(RestStatus.CONFLICT, ExceptionsHelper.status(captor.getValue()));
+        assertEquals("Model test_model_id was updated concurrently. Retry the update.", captor.getValue().getMessage());
+    }
+
+    @Test
+    public void testUpdateInternalRemoteModel_suppliedCredentialWriteFailure() throws InterruptedException, IOException {
+        mockStoredInternalModel(true);
+        mockModelIndexWrite(null, new RuntimeException("index failure"));
+
+        runSuppliedCredentialUpdate();
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        Throwable cause = captor.getValue();
+        while (cause.getCause() != null && !"index failure".equals(cause.getMessage())) {
+            cause = cause.getCause();
+        }
+        assertEquals("index failure", cause.getMessage());
+    }
+
+    @Test
+    public void testUpdateInternalRemoteModel_suppliedCredentialModelDeletedBeforeWrite() throws InterruptedException, IOException {
+        mockStoredInternalModel(false);
+
+        runSuppliedCredentialUpdate();
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(RestStatus.NOT_FOUND, ExceptionsHelper.status(captor.getValue()));
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    private void runSuppliedCredentialUpdate() throws InterruptedException {
+        runSuppliedCredentialUpdate(prepareMLModel("REMOTE_INTERNAL"));
+    }
+
+    private void runSuppliedCredentialUpdate(MLModel remoteModel) throws InterruptedException {
         doAnswer(invocation -> {
             ActionListener<MLModel> listener = invocation.getArgument(4);
             listener.onResponse(remoteModel);
@@ -568,11 +682,45 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
         LatchedActionListener<UpdateResponse> latchedActionListener = new LatchedActionListener<>(actionListener, latch);
         transportUpdateModelAction.doExecute(task, request, latchedActionListener);
         latch.await(500, TimeUnit.MILLISECONDS);
+    }
 
-        verify(actionListener).onResponse(any(UpdateResponse.class));
-        ArgumentCaptor<List<String>> encryptCaptor = ArgumentCaptor.forClass(List.class);
-        verify(mlEngine).encrypt(encryptCaptor.capture(), any(), any());
-        assertTrue(encryptCaptor.getValue().contains("brand_new_secret"));
+    private void mockStoredInternalModel(boolean exists) throws IOException {
+        Map<String, Object> storedSource = Map
+            .of(
+                "name",
+                "test_name",
+                "description",
+                "stored description",
+                "algorithm",
+                "REMOTE",
+                "stored_only_field",
+                "stored_only_value",
+                "connector",
+                Map.of("name", "test", "protocol", "http", "credential", Map.of("api_key", "old_secret", "session_token", "old_token"))
+            );
+        BytesReference sourceBytes = BytesReference.bytes(XContentFactory.jsonBuilder().map(storedSource));
+        GetResponse getResponse = new GetResponse(
+            exists
+                ? new GetResult(ML_MODEL_INDEX, "test_model_id", 3, 1, 2, true, sourceBytes, null, null)
+                : new GetResult(ML_MODEL_INDEX, "test_model_id", UNASSIGNED_SEQ_NO, UNASSIGNED_PRIMARY_TERM, -1, false, null, null, null)
+        );
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(GetRequest.class), isA(ActionListener.class));
+    }
+
+    private void mockModelIndexWrite(IndexResponse indexResponse, Exception failure) {
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            if (failure != null) {
+                listener.onFailure(failure);
+            } else {
+                listener.onResponse(indexResponse);
+            }
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
     }
 
     @Test
