@@ -14,11 +14,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
+import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
@@ -56,6 +59,7 @@ import org.opensearch.ml.utils.ConnectorProtocolValidator;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
+import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.SearchDataObjectRequest;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
@@ -244,17 +248,18 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
                             ActionListener<Boolean> encryptCredentialListener = ActionListener.wrap(r -> {
                                 connector.validateConnectorURL(trustedConnectorEndpointsRegex);
                                 connector.setLastUpdateTime(Instant.now());
-                                UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
-                                    .builder()
-                                    .index(ML_CONNECTOR_INDEX)
-                                    .id(connectorId)
-                                    .tenantId(tenantId)
-                                    .dataObject(connector)
-                                    .build();
+                                // The connector was read with its credential stripped, so a partial update keeps the
+                                // stored credential when this update doesn't set one. A partial update also merges the
+                                // credential map, though, so when this update does set one the whole document is
+                                // written instead: otherwise a key left out of the new credential (for example an old
+                                // session_token) would stay and keep being used.
+                                boolean replaceCredential = updateContent.getCredential() != null
+                                    && !updateContent.getCredential().isEmpty();
                                 try (ThreadContext.StoredContext innerContext = client.threadPool().getThreadContext().stashContext()) {
                                     updateUndeployedConnector(
                                         connectorId,
-                                        updateDataObjectRequest,
+                                        tenantId,
+                                        writeListener -> writeConnector(connectorId, tenantId, connector, replaceCredential, writeListener),
                                         ActionListener.runBefore(listener, innerContext::restore)
                                     );
                                 }
@@ -354,9 +359,115 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
         }
     }
 
+    /**
+     * Writes the updated connector: the whole document when {@code replaceDocument} is set, otherwise a partial update
+     * that keeps stored fields the connector object doesn't carry (its credential, which was stripped on read).
+     */
+    private void writeConnector(
+        String connectorId,
+        String tenantId,
+        Connector connector,
+        boolean replaceDocument,
+        ActionListener<UpdateResponse> listener
+    ) {
+        if (!replaceDocument) {
+            UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
+                .builder()
+                .index(ML_CONNECTOR_INDEX)
+                .id(connectorId)
+                .tenantId(tenantId)
+                .dataObject(connector)
+                .build();
+            sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
+                handleUpdateDataObjectCompletionStage(r, throwable, listener);
+            });
+            return;
+        }
+        // Read the connector again for its seq_no and primary_term and gate the put on them, so the put neither
+        // re-creates a connector deleted since it was loaded nor overwrites a write that landed after this read.
+        GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
+            .builder()
+            .index(ML_CONNECTOR_INDEX)
+            .id(connectorId)
+            .tenantId(tenantId)
+            .build();
+        sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, getThrowable) -> {
+            if (getThrowable != null) {
+                listener.onFailure(SdkClientUtils.unwrapAndConvertToException(getThrowable));
+                return;
+            }
+            GetResponse storedConnector = getDataObjectResponse.getResponse();
+            if (storedConnector == null || !storedConnector.isExists()) {
+                listener
+                    .onFailure(
+                        new OpenSearchStatusException(
+                            "Failed to find connector to update with the provided connector id: " + connectorId,
+                            RestStatus.NOT_FOUND
+                        )
+                    );
+                return;
+            }
+            PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
+                .builder()
+                .index(ML_CONNECTOR_INDEX)
+                .id(connectorId)
+                .tenantId(tenantId)
+                .ifSeqNo(storedConnector.getSeqNo())
+                .ifPrimaryTerm(storedConnector.getPrimaryTerm())
+                .overwriteIfExists(true)
+                .dataObject(connector)
+                .build();
+            sdkClient.putDataObjectAsync(putDataObjectRequest).whenComplete((r, throwable) -> {
+                if (throwable != null) {
+                    Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                    if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT) {
+                        listener
+                            .onFailure(
+                                new OpenSearchStatusException(
+                                    "Connector " + connectorId + " was updated concurrently. Retry the update.",
+                                    RestStatus.CONFLICT,
+                                    cause
+                                )
+                            );
+                    } else {
+                        listener.onFailure(cause);
+                    }
+                    return;
+                }
+                try {
+                    IndexResponse indexResponse = r.indexResponse();
+                    if (indexResponse == null) {
+                        listener
+                            .onFailure(
+                                new OpenSearchStatusException("Failed to update connector " + connectorId, RestStatus.INTERNAL_SERVER_ERROR)
+                            );
+                        return;
+                    }
+                    listener
+                        .onResponse(
+                            new UpdateResponse(
+                                indexResponse.getShardInfo(),
+                                indexResponse.getShardId(),
+                                indexResponse.getId(),
+                                indexResponse.getSeqNo(),
+                                indexResponse.getPrimaryTerm(),
+                                indexResponse.getVersion(),
+                                // The put is gated on the read above, so it always overwrites an existing connector.
+                                // Report UPDATED: some metadata backends (DDB) report every put as CREATED.
+                                DocWriteResponse.Result.UPDATED
+                            )
+                        );
+                } catch (Exception e) {
+                    listener.onFailure(e);
+                }
+            });
+        });
+    }
+
     private void updateUndeployedConnector(
         String connectorId,
-        UpdateDataObjectRequest updateDataObjectRequest,
+        String tenantId,
+        Consumer<ActionListener<UpdateResponse>> writeConnector,
         ActionListener<UpdateResponse> listener
     ) {
         SearchSourceBuilder sourceBuilder = new SearchSourceBuilder();
@@ -370,7 +481,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
         SearchDataObjectRequest searchDataObjectRequest = SearchDataObjectRequest
             .builder()
             .indices(ML_MODEL_INDEX)
-            .tenantId(updateDataObjectRequest.tenantId())
+            .tenantId(tenantId)
             .searchSourceBuilder(sourceBuilder)
             .build();
         sdkClient.searchDataObjectAsync(searchDataObjectRequest).whenComplete((sr, st) -> {
@@ -380,9 +491,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
                     // Parsing failure would cause NPE on next line
                     SearchHit[] searchHits = searchResponse.getHits().getHits();
                     if (searchHits.length == 0) {
-                        sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
-                            handleUpdateDataObjectCompletionStage(r, throwable, getUpdateResponseListener(connectorId, listener));
-                        });
+                        writeConnector.accept(getUpdateResponseListener(connectorId, listener));
                     } else {
                         log.error("{} models are still using this connector, please undeploy the models first!", searchHits.length);
                         List<String> modelIds = new ArrayList<>();
@@ -406,9 +515,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
             } else {
                 Exception cause = SdkClientUtils.unwrapAndConvertToException(st);
                 if (ExceptionsHelper.unwrap(cause, IndexNotFoundException.class) != null) {
-                    sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
-                        handleUpdateDataObjectCompletionStage(r, throwable, getUpdateResponseListener(connectorId, listener));
-                    });
+                    writeConnector.accept(getUpdateResponseListener(connectorId, listener));
                 } else {
                     log.error("Failed to update ML connector: {}", connectorId, cause);
                     listener.onFailure(cause);
