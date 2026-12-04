@@ -21,6 +21,7 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
+import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -463,43 +464,84 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
             });
             return;
         }
-        PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
+        // Read the connector again for its seq_no and primary_term and gate the put on them, so the put neither
+        // re-creates a connector deleted since it was loaded nor overwrites a write that landed after this read.
+        GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
             .builder()
             .index(ML_CONNECTOR_INDEX)
             .id(connectorId)
             .tenantId(tenantId)
-            .overwriteIfExists(true)
-            .dataObject(connector)
             .build();
-        sdkClient.putDataObjectAsync(putDataObjectRequest).whenComplete((r, throwable) -> {
-            if (throwable != null) {
-                listener.onFailure(SdkClientUtils.unwrapAndConvertToException(throwable));
+        sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, getThrowable) -> {
+            if (getThrowable != null) {
+                listener.onFailure(SdkClientUtils.unwrapAndConvertToException(getThrowable));
                 return;
             }
-            try {
-                IndexResponse indexResponse = r.indexResponse();
-                if (indexResponse == null) {
-                    listener
-                        .onFailure(
-                            new OpenSearchStatusException("Failed to update connector " + connectorId, RestStatus.INTERNAL_SERVER_ERROR)
-                        );
-                    return;
-                }
+            GetResponse storedConnector = getDataObjectResponse.getResponse();
+            if (storedConnector == null || !storedConnector.isExists()) {
                 listener
-                    .onResponse(
-                        new UpdateResponse(
-                            indexResponse.getShardInfo(),
-                            indexResponse.getShardId(),
-                            indexResponse.getId(),
-                            indexResponse.getSeqNo(),
-                            indexResponse.getPrimaryTerm(),
-                            indexResponse.getVersion(),
-                            indexResponse.getResult()
+                    .onFailure(
+                        new OpenSearchStatusException(
+                            "Failed to find connector to update with the provided connector id: " + connectorId,
+                            RestStatus.NOT_FOUND
                         )
                     );
-            } catch (Exception e) {
-                listener.onFailure(e);
+                return;
             }
+            PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
+                .builder()
+                .index(ML_CONNECTOR_INDEX)
+                .id(connectorId)
+                .tenantId(tenantId)
+                .ifSeqNo(storedConnector.getSeqNo())
+                .ifPrimaryTerm(storedConnector.getPrimaryTerm())
+                .overwriteIfExists(true)
+                .dataObject(connector)
+                .build();
+            sdkClient.putDataObjectAsync(putDataObjectRequest).whenComplete((r, throwable) -> {
+                if (throwable != null) {
+                    Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                    if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT) {
+                        listener
+                            .onFailure(
+                                new OpenSearchStatusException(
+                                    "Connector " + connectorId + " was updated concurrently. Retry the update.",
+                                    RestStatus.CONFLICT,
+                                    cause
+                                )
+                            );
+                    } else {
+                        listener.onFailure(cause);
+                    }
+                    return;
+                }
+                try {
+                    IndexResponse indexResponse = r.indexResponse();
+                    if (indexResponse == null) {
+                        listener
+                            .onFailure(
+                                new OpenSearchStatusException("Failed to update connector " + connectorId, RestStatus.INTERNAL_SERVER_ERROR)
+                            );
+                        return;
+                    }
+                    listener
+                        .onResponse(
+                            new UpdateResponse(
+                                indexResponse.getShardInfo(),
+                                indexResponse.getShardId(),
+                                indexResponse.getId(),
+                                indexResponse.getSeqNo(),
+                                indexResponse.getPrimaryTerm(),
+                                indexResponse.getVersion(),
+                                // The put is gated on the read above, so it always overwrites an existing connector.
+                                // Report UPDATED: some metadata backends (DDB) report every put as CREATED.
+                                DocWriteResponse.Result.UPDATED
+                            )
+                        );
+                } catch (Exception e) {
+                    listener.onFailure(e);
+                }
+            });
         });
     }
 

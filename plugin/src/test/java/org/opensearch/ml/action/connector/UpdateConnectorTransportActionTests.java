@@ -10,6 +10,7 @@ import static org.mockito.Mockito.*;
 import static org.opensearch.ml.common.CommonValue.ACCESS_FIELD;
 import static org.opensearch.ml.common.CommonValue.BACKEND_ROLES_FIELD;
 import static org.opensearch.ml.common.CommonValue.DESCRIPTION_FIELD;
+import static org.opensearch.ml.common.CommonValue.ML_CONNECTOR_INDEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_ACCESS_CONTROL_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 import static org.opensearch.ml.utils.TestHelper.clusterSetting;
@@ -35,6 +36,8 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.DocWriteResponse.Result;
+import org.opensearch.action.get.GetRequest;
+import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchRequest;
@@ -51,14 +54,18 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.commons.ConfigConstants;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.engine.VersionConflictEngineException;
+import org.opensearch.index.get.GetResult;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
+import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.ml.common.AccessMode;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.connector.Connector;
@@ -1505,10 +1512,52 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
         }).when(client).search(any(SearchRequest.class), isA(ActionListener.class));
     }
 
+    private static final long STORED_SEQ_NO = 7;
+    private static final long STORED_PRIMARY_TERM = 2;
+
+    private void stubStoredConnector(boolean exists) {
+        GetResult getResult = exists
+            ? new GetResult(
+                ML_CONNECTOR_INDEX,
+                TEST_CONNECTOR_ID,
+                STORED_SEQ_NO,
+                STORED_PRIMARY_TERM,
+                1,
+                true,
+                new BytesArray("{\"name\":\"test\"}"),
+                null,
+                null
+            )
+            : new GetResult(
+                ML_CONNECTOR_INDEX,
+                TEST_CONNECTOR_ID,
+                SequenceNumbers.UNASSIGNED_SEQ_NO,
+                SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                -1,
+                false,
+                null,
+                null,
+                null
+            );
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(new GetResponse(getResult));
+            return null;
+        }).when(client).get(any(GetRequest.class), isA(ActionListener.class));
+    }
+
+    private void stubCredentialUpdate() {
+        stubSearchWithNoReferencingModels();
+        stubStoredConnector(true);
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     public void testUpdateWithCredential_WritesWholeDocumentWithOnlyTheNewCredential() {
         stubSearchWithNoReferencingModels();
+        stubStoredConnector(true);
         when(updateRequest.getUpdateContent())
             .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
         IndexResponse indexResponse = new IndexResponse(shardId, TEST_CONNECTOR_ID, 2, 1, 3, false);
@@ -1525,6 +1574,8 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
         verify(client, never()).update(any(UpdateRequest.class), any());
         IndexRequest indexRequest = requestCaptor.getValue();
         assertEquals(TEST_CONNECTOR_ID, indexRequest.id());
+        assertEquals(STORED_SEQ_NO, indexRequest.ifSeqNo());
+        assertEquals(STORED_PRIMARY_TERM, indexRequest.ifPrimaryTerm());
         Map<String, Object> source = indexRequest.sourceAsMap();
         Map<String, Object> credential = (Map<String, Object>) source.get("credential");
         assertEquals(Set.of("api_key"), credential.keySet());
@@ -1557,9 +1608,7 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
 
     @Test
     public void testUpdateWithCredential_WriteFailure() {
-        stubSearchWithNoReferencingModels();
-        when(updateRequest.getUpdateContent())
-            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+        stubCredentialUpdate();
         doAnswer(invocation -> {
             ActionListener<IndexResponse> listener = invocation.getArgument(1);
             listener.onFailure(new RuntimeException("index failure"));
@@ -1575,12 +1624,11 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
 
     @Test
     public void testUpdateWithCredential_NoIndexResponse() {
-        stubSearchWithNoReferencingModels();
-        when(updateRequest.getUpdateContent())
-            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+        stubCredentialUpdate();
         SdkClient mockSdkClient = mock(SdkClient.class);
         when(mockSdkClient.searchDataObjectAsync(any()))
             .thenAnswer(invocation -> sdkClient.searchDataObjectAsync(invocation.getArgument(0)));
+        when(mockSdkClient.getDataObjectAsync(any())).thenAnswer(invocation -> sdkClient.getDataObjectAsync(invocation.getArgument(0)));
         when(mockSdkClient.putDataObjectAsync(any()))
             .thenReturn(CompletableFuture.completedFuture(PutDataObjectResponse.builder().id(TEST_CONNECTOR_ID).build()));
         UpdateConnectorTransportAction action = new UpdateConnectorTransportAction(
@@ -1603,5 +1651,61 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, argumentCaptor.getValue().status());
         assertEquals("Failed to update connector " + TEST_CONNECTOR_ID, argumentCaptor.getValue().getMessage());
+    }
+
+    @Test
+    public void testUpdateWithCredential_ReportsUpdatedWhenPutReportsCreated() {
+        stubCredentialUpdate();
+        IndexResponse indexResponse = new IndexResponse(shardId, TEST_CONNECTOR_ID, 8, 2, 2, true);
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<UpdateResponse> responseCaptor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(responseCaptor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, responseCaptor.getValue().getResult());
+    }
+
+    @Test
+    public void testUpdateWithCredential_ConnectorDeletedBeforeWrite() {
+        stubSearchWithNoReferencingModels();
+        stubStoredConnector(false);
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).credential(Map.of("api_key", "new_value")).build());
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        verify(client, never()).index(any(IndexRequest.class), any());
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals(RestStatus.NOT_FOUND, argumentCaptor.getValue().status());
+        assertEquals(
+            "Failed to find connector to update with the provided connector id: " + TEST_CONNECTOR_ID,
+            argumentCaptor.getValue().getMessage()
+        );
+    }
+
+    @Test
+    public void testUpdateWithCredential_ConcurrentUpdateReturnsConflict() {
+        stubCredentialUpdate();
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onFailure(new VersionConflictEngineException(shardId, TEST_CONNECTOR_ID, "version conflict"));
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals(RestStatus.CONFLICT, argumentCaptor.getValue().status());
+        assertEquals(
+            "Connector " + TEST_CONNECTOR_ID + " was updated concurrently. Retry the update.",
+            argumentCaptor.getValue().getMessage()
+        );
     }
 }
