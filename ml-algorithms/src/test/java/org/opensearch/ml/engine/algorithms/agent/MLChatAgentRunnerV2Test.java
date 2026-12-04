@@ -38,6 +38,7 @@ import org.opensearch.ml.common.input.execute.agent.ContentBlock;
 import org.opensearch.ml.common.input.execute.agent.ContentType;
 import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.memory.Memory;
+import org.opensearch.ml.common.model.FinishReasonKind;
 import org.opensearch.ml.common.model.ModelProvider;
 import org.opensearch.ml.common.output.model.ModelTensor;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
@@ -461,6 +462,7 @@ public class MLChatAgentRunnerV2Test {
         full.setContent(List.of(block));
         when(functionCalling.handle(any(ModelTensorOutput.class), anyMap())).thenReturn(null);
         when(modelProvider.extractFinishReason(any())).thenReturn(finishReason);
+        when(modelProvider.classifyFinishReason(any())).thenCallRealMethod();
         when(modelProvider.isEmptyReply(any())).thenReturn(true);
         when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
         doAnswer(invocation -> {
@@ -573,12 +575,33 @@ public class MLChatAgentRunnerV2Test {
         ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
         AtomicInteger retries = new AtomicInteger();
 
-        runner.handleEmptyReply(new EmptyModelResponseException("P", "stop"), false, "a", listener, retries::incrementAndGet);
+        runner
+            .handleEmptyReply(
+                new EmptyModelResponseException("P", "stop", FinishReasonKind.NORMAL),
+                false,
+                "a",
+                listener,
+                retries::incrementAndGet
+            );
         assertEquals(1, retries.get());
         verify(listener, never()).onFailure(any());
 
-        runner.handleEmptyReply(new EmptyModelResponseException("P", "stop"), true, "a", listener, retries::incrementAndGet);
-        runner.handleEmptyReply(new EmptyModelResponseException("P", "SAFETY"), false, "a", listener, retries::incrementAndGet);
+        runner
+            .handleEmptyReply(
+                new EmptyModelResponseException("P", "stop", FinishReasonKind.NORMAL),
+                true,
+                "a",
+                listener,
+                retries::incrementAndGet
+            );
+        runner
+            .handleEmptyReply(
+                new EmptyModelResponseException("P", "SAFETY", FinishReasonKind.BLOCKED),
+                false,
+                "a",
+                listener,
+                retries::incrementAndGet
+            );
         assertEquals(1, retries.get());
         verify(listener, times(2)).onFailure(any());
     }

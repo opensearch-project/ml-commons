@@ -29,6 +29,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.model.FinishReasonKind;
 import org.opensearch.ml.common.utils.StringUtils;
 
 public class OpenaiV1ChatCompletionsModelProviderTest {
@@ -1555,5 +1556,24 @@ public class OpenaiV1ChatCompletionsModelProviderTest {
         assertFalse(provider.isEmptyReply(Map.of("choices", List.of())));
         // No message at all is not the usual shape (e.g. a post-process stripped it), so it's a format error
         assertFalse(provider.isEmptyReply(Map.of("choices", List.of(Map.of("finish_reason", "length")))));
+    }
+
+    @Test
+    public void testClassifyFinishReason() {
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason("stop"));
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason(null));
+        assertEquals(FinishReasonKind.TOKEN_LIMIT, provider.classifyFinishReason("length"));
+        assertEquals(FinishReasonKind.BLOCKED, provider.classifyFinishReason("content_filter"));
+        // A refusal comes from message.refusal, reported as "refusal" by extractFinishReason
+        assertEquals(FinishReasonKind.BLOCKED, provider.classifyFinishReason("refusal"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("tool_calls"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("something_new"));
+    }
+
+    @Test
+    public void testClassifyFinishReasonFallsBackToTheCommonMapping() {
+        // OpenAI-compatible servers in front of other models may report those models' reasons
+        assertEquals(FinishReasonKind.TOKEN_LIMIT, provider.classifyFinishReason("max_tokens"));
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason("end_turn"));
     }
 }
