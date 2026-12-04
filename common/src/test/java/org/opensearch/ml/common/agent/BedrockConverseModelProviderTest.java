@@ -29,6 +29,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.model.FinishReasonKind;
 import org.opensearch.ml.common.utils.StringUtils;
 
 public class BedrockConverseModelProviderTest {
@@ -1404,5 +1405,20 @@ public class BedrockConverseModelProviderTest {
         assertFalse(provider.isEmptyReply(null));
         // A missing output.message is not the usual shape (e.g. a post-process stripped it), so it's a format error
         assertFalse(provider.isEmptyReply(Map.of("stopReason", "end_turn", "output", Map.of())));
+    }
+
+    @Test
+    public void testClassifyFinishReason() {
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason("end_turn"));
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason("stop_sequence"));
+        assertEquals(FinishReasonKind.NORMAL, provider.classifyFinishReason(null));
+        assertEquals(FinishReasonKind.TOKEN_LIMIT, provider.classifyFinishReason("max_tokens"));
+        assertEquals(FinishReasonKind.CONTEXT_WINDOW, provider.classifyFinishReason("model_context_window_exceeded"));
+        assertEquals(FinishReasonKind.BLOCKED, provider.classifyFinishReason("guardrail_intervened"));
+        assertEquals(FinishReasonKind.BLOCKED, provider.classifyFinishReason("content_filtered"));
+        assertEquals(FinishReasonKind.MALFORMED, provider.classifyFinishReason("malformed_model_output"));
+        assertEquals(FinishReasonKind.MALFORMED, provider.classifyFinishReason("malformed_tool_use"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("tool_use"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("something_new"));
     }
 }

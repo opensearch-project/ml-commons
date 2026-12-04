@@ -6,7 +6,9 @@
 package org.opensearch.ml.common.model;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.connector.Connector;
@@ -20,6 +22,29 @@ import org.opensearch.ml.common.transport.register.MLRegisterModelInput;
  * Abstract base class for model providers
  */
 public abstract class ModelProvider {
+
+    // Finish reasons of the OpenAI, Anthropic, Bedrock Converse and Gemini APIs, lower-cased; one name means the same in each
+    private static final Set<String> DEFAULT_NORMAL_REASONS = Set.of("stop", "end_turn", "stop_sequence", "finish_reason_unspecified");
+    private static final Set<String> DEFAULT_MALFORMED_REASONS = Set
+        .of("malformed_model_output", "malformed_tool_use", "malformed_function_call", "other");
+    private static final Set<String> DEFAULT_TOKEN_LIMIT_REASONS = Set.of("length", "max_tokens");
+    private static final Set<String> DEFAULT_CONTEXT_WINDOW_REASONS = Set.of("model_context_window_exceeded");
+    private static final Set<String> DEFAULT_BLOCKED_REASONS = Set
+        .of(
+            "content_filter",
+            "content_filtered",
+            "guardrail_intervened",
+            "refusal",
+            "safety",
+            "recitation",
+            "blocklist",
+            "prohibited_content",
+            "spii",
+            "image_safety",
+            "image_prohibited_content",
+            "image_recitation",
+            "block_reason_unspecified"
+        );
 
     /**
      * Validates that a parameter value is a valid number. Prevents JSON injection
@@ -138,6 +163,39 @@ public abstract class ModelProvider {
      */
     public String extractFinishReason(Map<String, ?> responseData) {
         return null;
+    }
+
+    /**
+     * What a finish reason from {@link #extractFinishReason} means for an empty reply. The default knows the
+     * OpenAI, Anthropic, Bedrock Converse and Gemini reasons; override it for a provider whose reasons mean
+     * something else. No reason at all counts as a normal stop.
+     *
+     * @param finishReason the finish reason as the provider reports it; may be null
+     * @return the kind of finish reason, never null
+     */
+    public FinishReasonKind classifyFinishReason(String finishReason) {
+        String reason = normalizedFinishReason(finishReason);
+        if (reason.isEmpty() || DEFAULT_NORMAL_REASONS.contains(reason)) {
+            return FinishReasonKind.NORMAL;
+        }
+        if (DEFAULT_TOKEN_LIMIT_REASONS.contains(reason)) {
+            return FinishReasonKind.TOKEN_LIMIT;
+        }
+        if (DEFAULT_CONTEXT_WINDOW_REASONS.contains(reason)) {
+            return FinishReasonKind.CONTEXT_WINDOW;
+        }
+        if (DEFAULT_BLOCKED_REASONS.contains(reason)) {
+            return FinishReasonKind.BLOCKED;
+        }
+        if (DEFAULT_MALFORMED_REASONS.contains(reason)) {
+            return FinishReasonKind.MALFORMED;
+        }
+        return FinishReasonKind.UNKNOWN;
+    }
+
+    /** Lower case and trimmed, so reasons compare the same whatever casing the provider uses; "" for null. */
+    private static String normalizedFinishReason(String finishReason) {
+        return finishReason == null ? "" : finishReason.trim().toLowerCase(Locale.ROOT);
     }
 
     /**
