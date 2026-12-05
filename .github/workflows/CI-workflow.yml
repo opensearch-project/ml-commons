@@ -53,6 +53,7 @@ jobs:
   Build-ml-linux:
     needs: [Get-CI-Image-Tag, spotless]
     strategy:
+      fail-fast: false
       matrix:
         java: [11, 17, 21]
 
@@ -104,9 +105,9 @@ jobs:
                                else
                                  echo "unexpected FETCH_MODEL_KEYS=$FETCH_MODEL_KEYS" && exit 1;
                                fi &&
-                               echo "build and run tests" && ./gradlew build -x spotlessJava &&
-                               echo "Publish to Maven Local" && ./gradlew publishToMavenLocal -x spotlessJava &&
-                               echo "Multi Nodes Integration Testing" && ./gradlew integTest -PnumNodes=3 -x spotlessJava'
+                               echo "build and run tests" && ./gradlew build ${{ matrix.java != 11 && '-x spotlessJava' || '' }} &&
+                               echo "Publish to Maven Local" && ./gradlew publishToMavenLocal ${{ matrix.java != 11 && '-x spotlessJava' || '' }} &&
+                               echo "Multi Nodes Integration Testing" && ./gradlew integTest -PnumNodes=3 ${{ matrix.java != 11 && '-x spotlessJava' || '' }}'
           plugin=`basename $(ls plugin/build/distributions/*.zip)`
           echo $plugin
           mv -v plugin/build/distributions/$plugin ./
@@ -128,6 +129,7 @@ jobs:
   Test-ml-linux-docker:
     needs: [Build-ml-linux, spotless]
     strategy:
+      fail-fast: false
       matrix:
         java: [11, 17, 21]
 
@@ -219,10 +221,10 @@ jobs:
           if [ $security -gt 0 ]
           then
             echo "Security plugin is available"
-            ./gradlew integTest -Dtests.rest.cluster=localhost:9200 -Dtests.cluster=localhost:9200 -Dtests.clustername="docker-cluster" -Dhttps=true -Duser=admin -Dpassword=${{ steps.genpass.outputs.password }} -x spotlessJava
+            ./gradlew integTest -Dtests.rest.cluster=localhost:9200 -Dtests.cluster=localhost:9200 -Dtests.clustername="docker-cluster" -Dhttps=true -Duser=admin -Dpassword=${{ steps.genpass.outputs.password }} ${{ matrix.java != 11 && '-x spotlessJava' || '' }}
           else
             echo "Security plugin is NOT available"
-            ./gradlew integTest -Dtests.rest.cluster=localhost:9200 -Dtests.cluster=localhost:9200 -Dtests.clustername="docker-cluster" -x spotlessJava
+            ./gradlew integTest -Dtests.rest.cluster=localhost:9200 -Dtests.cluster=localhost:9200 -Dtests.clustername="docker-cluster" ${{ matrix.java != 11 && '-x spotlessJava' || '' }}
           fi
 
       - name: Upload Coverage Report
@@ -233,6 +235,7 @@ jobs:
 
   Build-ml-windows:
     strategy:
+      fail-fast: false
       matrix:
         java: [11, 17, 21]
     name: Build and Test MLCommons Plugin on Windows
@@ -279,10 +282,10 @@ jobs:
             echo "unexpected FETCH_MODEL_KEYS=$FETCH_MODEL_KEYS"
             exit 1
           fi
-          ./gradlew.bat build -x spotlessJava
+          ./gradlew.bat build ${{ matrix.java != 11 && '-x spotlessJava' || '' }}
       - name: Publish to Maven Local
         run: |
-          ./gradlew publishToMavenLocal -x spotlessJava
+          ./gradlew publishToMavenLocal ${{ matrix.java != 11 && '-x spotlessJava' || '' }}
 #      - name: Multi Nodes Integration Testing
 #        shell: bash
 #        run: |
