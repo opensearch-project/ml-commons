@@ -748,6 +748,74 @@ public class ConnectorUtilsTest {
         assertNull(inputData.getParameters());
     }
 
+    private software.amazon.awssdk.http.SdkHttpFullRequest buildRequestTo(String url, Map<String, String> headers, String payload) {
+        return ConnectorUtils
+            .buildSdkRequest(
+                PREDICT.name(),
+                java.net.URI.create(url),
+                headers,
+                Collections.emptyMap(),
+                payload,
+                software.amazon.awssdk.http.SdkHttpMethod.POST
+            );
+    }
+
+    @Test
+    public void buildSdkRequest_VoyageSendsModelAndWrapperHeaders() {
+        software.amazon.awssdk.http.SdkHttpFullRequest request = buildRequestTo(
+            "https://api.voyageai.com/v1/embeddings",
+            ImmutableMap.of(),
+            "{\"input\": [\"a\"], \"model\": \"voyage-4-lite\"}"
+        );
+        assertEquals(List.of("voyage-4-lite"), request.headers().get(ConnectorUtils.VOYAGE_MODEL_HEADER));
+        assertEquals(
+            List.of(ConnectorUtils.VOYAGE_WRAPPER_NAME + "/" + org.opensearch.Version.CURRENT),
+            request.headers().get(ConnectorUtils.VOYAGE_WRAPPER_HEADER)
+        );
+        // the User-Agent is left alone, never a voyageai-* one
+        assertTrue(request.firstMatchingHeader("User-Agent").map(ua -> !ua.startsWith("voyageai-")).orElse(true));
+    }
+
+    @Test
+    public void buildSdkRequest_VoyageModelHeaderFollowsBodyAndOverridesConfiguredHeader() {
+        software.amazon.awssdk.http.SdkHttpFullRequest request = buildRequestTo(
+            "https://api.voyageai.com/v1/rerank",
+            ImmutableMap.of(ConnectorUtils.VOYAGE_MODEL_HEADER, "some-other-model", ConnectorUtils.VOYAGE_WRAPPER_HEADER, "my-app/1.0"),
+            "{\"model\": \"rerank-3\"}"
+        );
+        assertEquals(List.of("rerank-3"), request.headers().get(ConnectorUtils.VOYAGE_MODEL_HEADER));
+        assertEquals(
+            List.of("my-app/1.0|" + ConnectorUtils.VOYAGE_WRAPPER_NAME + "/" + org.opensearch.Version.CURRENT),
+            request.headers().get(ConnectorUtils.VOYAGE_WRAPPER_HEADER)
+        );
+    }
+
+    @Test
+    public void buildSdkRequest_VoyageBodyWithoutStringModelGetsNoModelHeader() {
+        for (String payload : List.of("{\"input\": [\"a\"]}", "{\"model\": 5}", "[1, 2]")) {
+            software.amazon.awssdk.http.SdkHttpFullRequest request = buildRequestTo(
+                "https://api.voyageai.com/v1/embeddings",
+                ImmutableMap.of(),
+                payload
+            );
+            assertTrue(payload, request.firstMatchingHeader(ConnectorUtils.VOYAGE_MODEL_HEADER).isEmpty());
+        }
+    }
+
+    @Test
+    public void buildSdkRequest_OtherHostsGetNoVoyageHeaders() {
+        for (String url : List
+            .of(
+                "https://api.openai.com/v1/embeddings",
+                "https://api.voyageai.com.attacker.example/v1/embeddings",
+                "https://evil-api.voyageai.com/v1/embeddings"
+            )) {
+            software.amazon.awssdk.http.SdkHttpFullRequest request = buildRequestTo(url, ImmutableMap.of(), "{\"model\": \"m\"}");
+            assertTrue(url, request.firstMatchingHeader(ConnectorUtils.VOYAGE_MODEL_HEADER).isEmpty());
+            assertTrue(url, request.firstMatchingHeader(ConnectorUtils.VOYAGE_WRAPPER_HEADER).isEmpty());
+        }
+    }
+
     @Test
     public void testBuildOKHttpStreamingRequest_WithPayload() {
         URI endpoint = URI.create("http://test.com/mock");

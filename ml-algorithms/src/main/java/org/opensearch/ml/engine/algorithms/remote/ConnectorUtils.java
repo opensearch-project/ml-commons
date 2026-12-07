@@ -39,6 +39,7 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.text.StringSubstitutor;
+import org.opensearch.Version;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.MLPostProcessFunction;
@@ -80,6 +81,10 @@ public class ConnectorUtils {
 
     private static final AwsV4HttpSigner signer;
     public static final String SKIP_VALIDATE_MISSING_PARAMETERS = "skip_validating_missing_parameters";
+    public static final String VOYAGE_API_HOST = "api.voyageai.com";
+    public static final String VOYAGE_MODEL_HEADER = "X-Voyage-Model";
+    public static final String VOYAGE_WRAPPER_HEADER = "X-Voyage-Wrapper";
+    public static final String VOYAGE_WRAPPER_NAME = "ml-commons";
     public static final String BEDROCK_NOVA_MODEL = "amazon.nova-2-multimodal-embeddings-v1:0";
     // Matches the Vertex AI API version segment, e.g. "/v1/" or "/v1beta1/", including the trailing slash.
     private static final Pattern VERTEX_API_VERSION_PATTERN = Pattern.compile("/v1(beta\\d+)?/");
@@ -343,6 +348,35 @@ public class ConnectorUtils {
         return (SdkHttpFullRequest) signedRequest.request();
     }
 
+    /**
+     * Adds the headers Voyage AI expects from integrations: {@code X-Voyage-Model}, always equal to the
+     * {@code model} of the request body, and {@code X-Voyage-Wrapper} naming this project and its version.
+     * The request keeps its own User-Agent. A body without a string {@code model} gets no model header, so
+     * the header can never differ from the body.
+     */
+    private static void addVoyageHeaders(SdkHttpFullRequest.Builder builder, String payload) {
+        String model = null;
+        if (payload != null) {
+            try {
+                JsonElement body = JsonParser.parseString(payload);
+                if (body.isJsonObject() && body.getAsJsonObject().has("model")) {
+                    JsonElement modelElement = body.getAsJsonObject().get("model");
+                    if (modelElement.isJsonPrimitive() && modelElement.getAsJsonPrimitive().isString()) {
+                        model = modelElement.getAsString();
+                    }
+                }
+            } catch (RuntimeException e) {
+                // not a JSON object body, so there is no model to report
+            }
+        }
+        if (model != null) {
+            builder.putHeader(VOYAGE_MODEL_HEADER, model);
+        }
+        String wrapper = VOYAGE_WRAPPER_NAME + "/" + Version.CURRENT;
+        List<String> existingWrappers = builder.matchingHeaders(VOYAGE_WRAPPER_HEADER);
+        builder.putHeader(VOYAGE_WRAPPER_HEADER, existingWrappers.isEmpty() ? wrapper : existingWrappers.get(0) + "|" + wrapper);
+    }
+
     public static SdkHttpFullRequest buildSdkRequest(
         String action,
         URI endpoint,
@@ -376,6 +410,9 @@ public class ConnectorUtils {
             for (String key : headers.keySet()) {
                 builder.putHeader(key, headers.get(key));
             }
+        }
+        if (VOYAGE_API_HOST.equalsIgnoreCase(endpoint.getHost())) {
+            addVoyageHeaders(builder, payload);
         }
         if (builder.matchingHeaders("Content-Type").isEmpty()) {
             builder.putHeader("Content-Type", "application/json");
