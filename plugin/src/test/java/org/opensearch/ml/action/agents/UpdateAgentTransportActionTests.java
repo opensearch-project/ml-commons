@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -345,6 +346,22 @@ public class UpdateAgentTransportActionTests {
         OpenSearchStatusException exception = (OpenSearchStatusException) argumentCaptor.getValue();
         assertEquals(RestStatus.NOT_FOUND, exception.status());
         assertEquals("Failed to get agent with ID " + agentId, exception.getMessage());
+    }
+
+    @Test
+    public void testDoExecute_NoGetResponse() {
+        String agentId = "test_agent_id";
+        MLAgentUpdateRequest updateRequest = mock(MLAgentUpdateRequest.class);
+        when(updateRequest.getMlAgentUpdateInput()).thenReturn(MLAgentUpdateInput.builder().agentId(agentId).name("agent").build());
+        doReturn(CompletableFuture.completedFuture(null)).when(sdkClient).getDataObjectAsync(any());
+
+        updateAgentTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener, times(1)).onFailure(argumentCaptor.capture());
+        verify(actionListener, never()).onResponse(any());
+        assertEquals(RestStatus.NOT_FOUND, argumentCaptor.getValue().status());
+        assertEquals("Failed to get agent with ID " + agentId, argumentCaptor.getValue().getMessage());
     }
 
     @Test

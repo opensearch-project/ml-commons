@@ -123,7 +123,7 @@ public class UpdateAgentTransportAction extends HandledTransportAction<ActionReq
                     }
                 } else {
                     try {
-                        GetResponse getResponse = r.getResponse();
+                        GetResponse getResponse = r == null ? null : r.getResponse();
                         if (getResponse == null || !getResponse.isExists()) {
                             wrappedListener
                                 .onFailure(new OpenSearchStatusException("Failed to get agent with ID " + agentId, RestStatus.NOT_FOUND));
