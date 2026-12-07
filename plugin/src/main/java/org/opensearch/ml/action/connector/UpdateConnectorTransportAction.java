@@ -477,7 +477,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
                 listener.onFailure(SdkClientUtils.unwrapAndConvertToException(getThrowable));
                 return;
             }
-            GetResponse storedConnector = getDataObjectResponse.getResponse();
+            GetResponse storedConnector = getDataObjectResponse == null ? null : getDataObjectResponse.getResponse();
             if (storedConnector == null || !storedConnector.isExists()) {
                 listener
                     .onFailure(

@@ -1708,4 +1708,33 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
             argumentCaptor.getValue().getMessage()
         );
     }
+
+    @Test
+    public void testUpdateWithCredential_NoGetResponse() {
+        stubCredentialUpdate();
+        SdkClient mockSdkClient = mock(SdkClient.class);
+        when(mockSdkClient.searchDataObjectAsync(any()))
+            .thenAnswer(invocation -> sdkClient.searchDataObjectAsync(invocation.getArgument(0)));
+        when(mockSdkClient.getDataObjectAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        UpdateConnectorTransportAction action = new UpdateConnectorTransportAction(
+            transportService,
+            actionFilters,
+            client,
+            mockSdkClient,
+            connectorAccessControlHelper,
+            mlModelManager,
+            settings,
+            clusterService,
+            mlEngine,
+            mlFeatureEnabledSetting,
+            mlIndicesHandler
+        );
+
+        action.doExecute(task, updateRequest, actionListener);
+
+        verify(mockSdkClient, never()).putDataObjectAsync(any());
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals(RestStatus.NOT_FOUND, argumentCaptor.getValue().status());
+    }
 }
