@@ -385,6 +385,29 @@ public class UpdateAgentTransportActionTests {
     }
 
     @Test
+    public void testDoExecute_NoUpdateResponse() throws IOException {
+        String agentId = "test_agent_id";
+        MLAgentUpdateRequest updateRequest = mock(MLAgentUpdateRequest.class);
+        when(updateRequest.getMlAgentUpdateInput()).thenReturn(MLAgentUpdateInput.builder().agentId(agentId).name("agent").build());
+
+        GetResponse getResponse = prepareMLAgentGetResponse(agentId, false, null);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+        doReturn(CompletableFuture.completedFuture(null)).when(sdkClient).updateDataObjectAsync(any());
+
+        updateAgentTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener, times(1)).onFailure(argumentCaptor.capture());
+        verify(actionListener, never()).onResponse(any());
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, argumentCaptor.getValue().status());
+        assertEquals("Failed to update agent with ID " + agentId, argumentCaptor.getValue().getMessage());
+    }
+
+    @Test
     public void testDoExecute_NoopUpdateStillResponds() throws IOException {
         String agentId = "test_agent_id";
         MLAgentUpdateRequest updateRequest = mock(MLAgentUpdateRequest.class);

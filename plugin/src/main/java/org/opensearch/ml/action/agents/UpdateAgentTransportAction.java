@@ -191,7 +191,14 @@ public class UpdateAgentTransportAction extends HandledTransportAction<ActionReq
                 wrappedListener.onFailure(cause);
             } else {
                 try {
-                    UpdateResponse updateResponse = r.updateResponse();
+                    UpdateResponse updateResponse = r == null ? null : r.updateResponse();
+                    if (updateResponse == null) {
+                        wrappedListener
+                            .onFailure(
+                                new OpenSearchStatusException("Failed to update agent with ID " + agentId, RestStatus.INTERNAL_SERVER_ERROR)
+                            );
+                        return;
+                    }
                     if (updateResponse.getResult() == DocWriteResponse.Result.UPDATED) {
                         log.info("Successfully updated ML agent {}", agentId);
                     } else {
