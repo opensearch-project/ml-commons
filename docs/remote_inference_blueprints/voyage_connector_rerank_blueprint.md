@@ -6,6 +6,8 @@ Models: `rerank-3`, `rerank-3-lite`, `rerank-2.5`, `rerank-2.5-lite`. The model 
 
 See [Voyage AI's /v1/rerank API docs](https://docs.voyageai.com/reference/reranker-api) for the request and response fields. `documents` takes at most 1000 items.
 
+For every request to `api.voyageai.com`, ML Commons adds the `X-Voyage-Model` header (always the `model` of the request body) and the `X-Voyage-Wrapper` header (`ml-commons/<version>`). You do not set them in the connector.
+
 There are two ways to use the connector.
 
 #### A. With the `rerank` search processor (`text_similarity`)
