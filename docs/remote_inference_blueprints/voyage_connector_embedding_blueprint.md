@@ -21,6 +21,10 @@ A single `/v1/embeddings` request accepts at most 1000 inputs. The total number 
 
 When the inputs arrive as text documents (the `text_embedding` processor, or `text_docs` in the `_predict/TEXT_EMBEDDING` API), ML Commons splits them into requests by count only, using the `input_docs_processed_step_size` connector parameter (the blueprint sets it to 128). It does not count tokens, and the results come back in the order of the inputs. Lower the step size if your documents are long enough that 128 of them can exceed the token cap of your model; the Voyage API rejects a request over the cap with HTTP 400. If you send `parameters.input` directly to `_predict`, the whole list goes in one request, so keep it under the limits yourself.
 
+#### Headers
+
+For every request to `api.voyageai.com`, ML Commons adds the `X-Voyage-Model` header (always the `model` of the request body) and the `X-Voyage-Wrapper` header (`ml-commons/<version>`), which Voyage AI uses to identify integrations. You do not set them in the connector.
+
 #### 1. Create a connector and model group
 
 ##### 1a. Register model group
