@@ -109,8 +109,11 @@ public class ModelHelper {
                     ? (String) config.get("function_name")
                     : (String) config.get("model_task_type");
                 // The model's own function name decides how its model_config is parsed, not the request's, which
-                // defaults to TEXT_EMBEDDING when the request leaves it out.
-                FunctionName configFunctionName = FunctionName.from(functionName);
+                // defaults to TEXT_EMBEDDING when the request leaves it out. The request's is used only when the
+                // config names none.
+                FunctionName configFunctionName = functionName != null
+                    ? FunctionName.from(functionName)
+                    : registerModelInput.getFunctionName();
 
                 builder
                     .modelName(modelName)
