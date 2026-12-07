@@ -93,7 +93,7 @@ dependencies {
     }
     // needed by aws-encryption-sdk-java
     // When building with -Pcrypto.standard=FIPS-140-3, bcFips jars are provided by OpenSearch
-    if (FipsBuildParams.isInFipsMode()) {
+    if (FipsBuildParams.isFipsBuild()) {
         compileOnly "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
     } else {
         implementation "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
