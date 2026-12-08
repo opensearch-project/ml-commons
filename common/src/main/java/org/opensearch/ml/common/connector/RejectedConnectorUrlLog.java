@@ -22,11 +22,12 @@ final class RejectedConnectorUrlLog {
     private static final Logger LOGGER = LogManager.getLogger(Connector.class);
 
     /**
-     * Connector name and action pairs this node has already warned about for an unpinned origin. Bounded so that a churn of
-     * connector names cannot grow it without limit; once full it starts over and each connector warns once more.
+     * Connector name and action pairs this node has already warned about, one set per warning. Bounded so that a churn of
+     * connector names cannot grow them without limit; once full a set starts over and each connector warns once more.
      */
-    private static final int UNPINNED_ORIGIN_WARNED_LIMIT = 1_024;
+    private static final int WARNED_LIMIT = 1_024;
     private static final Set<String> UNPINNED_ORIGIN_WARNED = ConcurrentHashMap.newKeySet();
+    private static final Set<String> HOST_CHANGED_WARNED = ConcurrentHashMap.newKeySet();
 
     private RejectedConnectorUrlLog() {}
 
@@ -52,18 +53,48 @@ final class RejectedConnectorUrlLog {
             );
     }
 
+    /**
+     * A request refused because its URL resolved to another origin than the one the connector's own parameters give.
+     * Written once per connector name and action on this node, like the unpinned-origin warning, so that a connector behind
+     * an ingest pipeline does not repeat it for each document. Scheme, host and port only: the rest of a resolved URL may
+     * carry a credential.
+     */
+    static void warnHostChanged(String connectorName, String action, String storedOrigin, String requestedOrigin) {
+        if (!shouldWarnHostChanged(connectorName, action)) {
+            return;
+        }
+        LOGGER
+            .warn(
+                "Connector [{}] action [{}] refused a request: its URL resolves to {} but the connector's parameters give {}. The scheme, host and port of an action URL come from the connector's own parameters; update the connector to move it.",
+                connectorName,
+                action,
+                requestedOrigin,
+                storedOrigin
+            );
+    }
+
     /** True the first time a connector name and action pair is seen since the set was last cleared, false on a repeat. */
     static boolean shouldWarnUnpinnedOrigin(String connectorName, String action) {
-        boolean first = UNPINNED_ORIGIN_WARNED.add(connectorName + "|" + action);
-        if (UNPINNED_ORIGIN_WARNED.size() > UNPINNED_ORIGIN_WARNED_LIMIT) {
-            UNPINNED_ORIGIN_WARNED.clear();
+        return first(UNPINNED_ORIGIN_WARNED, connectorName, action);
+    }
+
+    /** As {@link #shouldWarnUnpinnedOrigin}, for the host-changed warning; the two are counted apart. */
+    static boolean shouldWarnHostChanged(String connectorName, String action) {
+        return first(HOST_CHANGED_WARNED, connectorName, action);
+    }
+
+    private static boolean first(Set<String> warned, String connectorName, String action) {
+        boolean first = warned.add(connectorName + "|" + action);
+        if (warned.size() > WARNED_LIMIT) {
+            warned.clear();
         }
         return first;
     }
 
     /** Forgets which connectors have been warned about, so tests do not depend on one another. */
-    static void resetUnpinnedOriginWarnings() {
+    static void resetWarnings() {
         UNPINNED_ORIGIN_WARNED.clear();
+        HOST_CHANGED_WARNED.clear();
     }
 
     /** "scheme://host (length N)" when the URL parses with a scheme and host, otherwise "unparseable (length N)". */

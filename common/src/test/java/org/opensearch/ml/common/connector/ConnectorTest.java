@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -25,6 +26,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Rule;
@@ -42,6 +45,7 @@ import org.opensearch.ml.common.TestHelper;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.common.utils.StringUtils;
 import org.opensearch.search.SearchModule;
+import org.opensearch.test.MockLogAppender;
 
 public class ConnectorTest {
     @Rule
@@ -507,6 +511,57 @@ public class ConnectorTest {
             IllegalArgumentException.class,
             () -> connectorWithUrl(ENDPOINT_URL, Map.of()).resolveActionEndpoint(PREDICT, Map.of(), ANY_URL)
         );
+    }
+
+    @Test
+    public void resolveActionEndpoint_logsARefusedHostChangeOncePerConnectorAndAction() throws Exception {
+        RejectedConnectorUrlLog.resetWarnings();
+        HttpConnector connector = connectorWithUrl(ENDPOINT_URL, STORED_ENDPOINT);
+        Map<String, String> moved = Map.of("endpoint", "evil.example:8443");
+
+        List<String> lines = logged(() -> {
+            for (int i = 0; i < 2; i++) {
+                IllegalArgumentException e = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> connector.resolveActionEndpoint(PREDICT, moved, ANY_URL)
+                );
+                assertEquals(Connector.ACTION_URL_HOST_CHANGED_MESSAGE, e.getMessage());
+            }
+        });
+
+        // Once, with the origins only: the path of the resolved URL is not written.
+        assertEquals(
+            List
+                .of(
+                    "WARN Connector [n] action [PREDICT] refused a request: its URL resolves to https://evil.example:8443 but the "
+                        + "connector's parameters give https://api.openai.com:443. The scheme, host and port of an action URL come "
+                        + "from the connector's own parameters; update the connector to move it."
+                ),
+            lines
+        );
+        assertFalse(lines.get(0).contains("/v1/"));
+    }
+
+    /** The lines the connector logger writes while {@code action} runs, each as its level, a space and the message. */
+    private static List<String> logged(ThrowingRunnable action) throws Exception {
+        List<String> lines = new ArrayList<>();
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(Connector.class))) {
+            appender.addExpectation(new MockLogAppender.LoggingExpectation() {
+                @Override
+                public void match(LogEvent event) {
+                    lines.add(event.getLevel() + " " + event.getMessage().getFormattedMessage());
+                }
+
+                @Override
+                public void assertMatched() {}
+            });
+            try {
+                action.run();
+            } catch (Throwable t) {
+                throw new AssertionError(t);
+            }
+        }
+        return lines;
     }
 
     @Test
