@@ -940,8 +940,7 @@ public class TransportCreateConnectorActionTests extends OpenSearchTestCase {
         verify(actionListener).onFailure(argCaptor.capture());
         assertTrue(argCaptor.getValue() instanceof IllegalArgumentException);
         assertEquals(
-            "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment, got: "
-                + "https://api.openai.com/projects/p/locations/l/batchPredictionJobs",
+            "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment",
             argCaptor.getValue().getMessage()
         );
         verify(mlIndicesHandler, never()).initMLConnectorIndex(any());

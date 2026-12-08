@@ -207,7 +207,7 @@ public class GoogleCloudConnector extends HttpConnector {
                 String url = Connector.substituteParameters(action.getUrl(), parameters);
                 if (!VERTEX_API_VERSION_PATTERN.matcher(url).find()) {
                     throw new IllegalArgumentException(
-                        "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment, got: " + url
+                        "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment"
                     );
                 }
             }
