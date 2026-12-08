@@ -92,8 +92,6 @@ allprojects {
 }
 
 subprojects {
-    apply from: "$rootDir/build-tools/test-jvm-security.gradle"
-
     plugins.withId('java') {
         configurations {
             testImplementation.extendsFrom compileOnly
