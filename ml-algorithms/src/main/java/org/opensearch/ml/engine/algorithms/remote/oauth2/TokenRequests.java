@@ -33,7 +33,9 @@ final class TokenRequests {
         if (config.getTokenRequestParams() != null) {
             config.getTokenRequestParams().forEach(form::add);
         }
-        Request.Builder request = new Request.Builder().url(url).header("Accept", "application/json");
+        // The response is read as received, so its size cap applies to the bytes on the wire: a compressed body would be
+        // capped only after inflation.
+        Request.Builder request = new Request.Builder().url(url).header("Accept", "application/json").header("Accept-Encoding", "identity");
         String clientId = credentials.resolve(config.getClientId());
         String clientSecret = credentials.resolve(config.getClientSecret());
         if (OAuth2AuthConfig.CLIENT_AUTH_METHOD_CLIENT_SECRET_BASIC.equals(config.getClientAuthMethod())) {

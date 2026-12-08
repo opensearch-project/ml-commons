@@ -256,7 +256,7 @@ public final class OAuth2TokenClient {
         public void onResponse(Call call, Response response) {
             byte[] body;
             try (response) {
-                body = read(response.body().source());
+                body = read(call, response.body().source());
             } catch (IOException e) {
                 onFailure(call, e);
                 return;
@@ -308,8 +308,16 @@ public final class OAuth2TokenClient {
         }
     }
 
-    /** At most {@link #MAX_RESPONSE_BYTES} + 1 bytes of the body: enough to tell that a larger body is too large. */
-    private static byte[] read(BufferedSource source) throws IOException {
-        return source.request(MAX_RESPONSE_BYTES + 1L) ? source.readByteArray(MAX_RESPONSE_BYTES + 1L) : source.getBuffer().readByteArray();
+    /**
+     * At most {@link #MAX_RESPONSE_BYTES} + 1 bytes of the body: enough to tell that a larger body is too large. A call with
+     * a larger body is cancelled first, so that closing the response does not wait for the rest of it; the bytes already
+     * buffered are read without touching the connection again.
+     */
+    private static byte[] read(Call call, BufferedSource source) throws IOException {
+        if (source.request(MAX_RESPONSE_BYTES + 1L)) {
+            call.cancel();
+            return source.getBuffer().readByteArray(MAX_RESPONSE_BYTES + 1L);
+        }
+        return source.getBuffer().readByteArray();
     }
 }

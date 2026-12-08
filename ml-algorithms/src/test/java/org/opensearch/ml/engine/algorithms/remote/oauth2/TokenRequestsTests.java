@@ -69,8 +69,9 @@ public class TokenRequestsTests {
 
         assertEquals("POST", request.method());
         assertSame(URL, request.url());
-        assertEquals(Set.of("Accept", "Authorization"), request.headers().names());
+        assertEquals(Set.of("Accept", "Accept-Encoding", "Authorization"), request.headers().names());
         assertEquals("application/json", request.header("Accept"));
+        assertEquals("identity", request.header("Accept-Encoding"));
         assertEquals(TokenRequests.basicAuthorization(CLIENT_ID, "s3cr3t"), request.header("Authorization"));
         assertEquals(MediaType.get("application/x-www-form-urlencoded"), request.body().contentType());
         assertEquals(List.of("grant_type=client_credentials"), form(request));
@@ -82,7 +83,7 @@ public class TokenRequestsTests {
             .build(URL, config(CLIENT_AUTH_METHOD_CLIENT_SECRET_POST), snapshot(Map.of("client_secret", "s3cr3t")));
 
         assertEquals("POST", request.method());
-        assertEquals(Set.of("Accept"), request.headers().names());
+        assertEquals(Set.of("Accept", "Accept-Encoding"), request.headers().names());
         assertEquals(List.of("grant_type=client_credentials", "client_id=" + CLIENT_ID, "client_secret=s3cr3t"), form(request));
     }
 

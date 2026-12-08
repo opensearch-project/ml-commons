@@ -7,6 +7,7 @@ package org.opensearch.ml.engine.algorithms.remote.oauth2;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -42,9 +43,11 @@ import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -71,6 +74,7 @@ import org.opensearch.threadpool.ThreadPool;
 
 import com.sun.net.httpserver.HttpServer;
 
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -411,6 +415,36 @@ public class OAuth2TokenClientTests {
         );
         // The token client applies the lifetime cap it reads.
         assertEquals(3600, request(client, POST, clientSecret(), allowAll()).get(10, TimeUnit.SECONDS).lifetimeSeconds());
+    }
+
+    @Test
+    public void requestToken_cancelsACallWhoseBodyIsLargerThanTheCap() throws Exception {
+        // Cancelled before the response is closed, so that closing does not wait for the rest of the body; a body within
+        // the cap leaves its call alone.
+        Queue<OAuth2TestFixtures.Reply> replies = new ArrayDeque<>(
+            List.of(reply(200, new byte[OAuth2TokenClient.MAX_RESPONSE_BYTES + 1]), reply(200, TOKEN_RESPONSE))
+        );
+        List<Call> calls = new CopyOnWriteArrayList<>();
+        OkHttpClient transport = new OkHttpClient.Builder().addInterceptor(chain -> {
+            calls.add(chain.call());
+            return replies.remove().answer(chain.request());
+        }).build();
+        OAuth2TokenClient client = tokenClient(transport, threadPool);
+
+        Exception tooLarge = failure(request(client, POST, clientSecret(), allowAll()));
+        request(client, POST, clientSecret(), allowAll()).get(10, TimeUnit.SECONDS);
+
+        assertEquals(
+            failureMessage(
+                PUBLIC_TOKEN_HOST,
+                String.format(Locale.ROOT, TokenResponses.INVALID_RESPONSE_DETAIL, TokenResponses.RESPONSE_TOO_LARGE)
+            ),
+            tooLarge.getMessage()
+        );
+        assertEquals(2, calls.size());
+        assertTrue(calls.get(0).isCanceled());
+        assertFalse(calls.get(1).isCanceled());
+        assertEquals("identity", calls.get(0).request().header("Accept-Encoding"));
     }
 
     @Test
