@@ -109,6 +109,8 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
     private final AtomicReference<AuthorizationProvider> authorizationProvider = new AtomicReference<>();
     /** True when the connector's effective auth_config has a type that attaches a token. */
     private final boolean declaresAuthorization;
+    /** True when the connector's own auth_config attaches it; the derived configuration of a legacy google_cloud connector does not count. */
+    private final boolean declaresAuthConfig;
 
     private final CertificateProcessor certificateProcessor = new CertificateProcessor();
     // Cache manager for client lifecycle management
@@ -123,6 +125,8 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         this.connector = (HttpConnector) connector;
         OAuth2AuthConfig authConfig = this.connector.getEffectiveAuthConfig();
         this.declaresAuthorization = authConfig != null && authConfig.getType().isActive();
+        OAuth2AuthConfig ownAuthConfig = this.connector.getAuthConfig();
+        this.declaresAuthConfig = ownAuthConfig != null && ownAuthConfig.getType().isActive();
     }
 
     @Override
@@ -237,11 +241,12 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
 
     /**
      * Whether a connector whose own parameters give no origin for the action may still send under the deprecated setting.
-     * Never for a connector that attaches a token: no such connector predates the origin check, and the token must not
-     * follow a host the request picks.
+     * Never for a connector whose auth_config attaches a token: no such connector predates the origin check, and the
+     * token must not follow a host the request picks. A legacy google_cloud connector may predate the check, so its
+     * derived configuration does not forfeit the allowance.
      */
     private boolean legacyOriginAllowed() {
-        return !declaresAuthorization && legacyActionUrlOriginEnabled.getAsBoolean();
+        return !declaresAuthConfig && legacyActionUrlOriginEnabled.getAsBoolean();
     }
 
     /** The provider of this executor's connector, built on first use; the first instance published is the one kept. */

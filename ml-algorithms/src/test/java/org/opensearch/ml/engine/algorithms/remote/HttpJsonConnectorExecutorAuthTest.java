@@ -358,6 +358,26 @@ public class HttpJsonConnectorExecutorAuthTest extends MLStaticMockBase {
     }
 
     @Test
+    public void aLegacyGoogleCloudConnectorKeepsTheLegacyOriginAllowance() {
+        // Its derived configuration attaches a token, but such a connector may predate the origin check, so the deprecated
+        // setting decides for it as for an http connector without an auth_config: the request goes to the host the
+        // request's parameters give, once it passes the trusted endpoint patterns, and carries the token.
+        HttpJsonConnectorExecutor executor = executor(
+            googleServiceAccountConnector("https://${parameters.endpoint}/v1/chat/completions"),
+            new FakeAuthorizationProvider("tok-1")
+        );
+        executor.setLegacyActionUrlOriginEnabled(() -> true);
+        ActionListener<Tuple<Integer, ModelTensors>> l = listener();
+
+        predict(executor, new HashMap<>(Map.of("endpoint", "203.0.113.20")), l);
+
+        assertSucceeded(l);
+        assertEquals(1, sent.size());
+        assertEquals("203.0.113.20", sent.get(0).host());
+        assertEquals(List.of("Bearer tok-1"), authorization(sent.get(0)));
+    }
+
+    @Test
     public void aTokenObtainedBeforeConnectorAuthWasDisabledIsNotSent() {
         FakeAuthorizationProvider provider = new FakeAuthorizationProvider(() -> false, "tok-1", "tok-2");
         HttpJsonConnectorExecutor executor = executor(oauth2Connector(ACTION_URL), provider);
