@@ -276,6 +276,8 @@ public class MachineLearningPluginTests {
         assertNotNull(settings);
         assertFalse(settings.isEmpty());
         assertTrue(settings.size() > 40); // Plugin has many settings
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX));
     }
 
     @Test
