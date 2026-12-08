@@ -1,0 +1,56 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Test JVMs run with the JDK's security providers followed by BouncyCastle FIPS unless FIPS mode is switched on with
+ * OPENSEARCH_FIPS_MODE=true.
+ *
+ * gradle.properties sets crypto.standard=FIPS-140-3 for every build so that bc-fips comes from the OpenSearch
+ * distribution instead of the plugin bundle. Since opensearch-project/OpenSearch#23634 the build tools give every test
+ * JVM of such a build the distribution's fips_java.security (BouncyCastle FIPS providers only, approved-only mode,
+ * keystore.type=BCFKS). The REST clients of the integration tests then cannot load the JDK's PKCS12 cacerts and fail
+ * with "could not create the default ssl context". opensearch-project/OpenSearch#23823 limits the FIPS file to builds
+ * that also set OPENSEARCH_FIPS_MODE=true. Until a build-tools snapshot carries that change, this script applies the
+ * same rule here, the way the build tools do it: a generated file replaces the JDK's java.security
+ * (-Djava.security.properties==<file>), set through the nonInputProperties JVM argument provider of the build tools so
+ * that it replaces their value. Remove this script once #23823 is in the build-tools snapshot.
+ */
+
+// Runs after the build tools configured the test tasks of this project, so that the values set here win.
+project.afterEvaluate {
+    tasks.withType(Test).configureEach { Test task ->
+        // Only test tasks configured by the build tools carry this extension, and only they get the FIPS file.
+        def nonInputProperties = task.extensions.findByName('nonInputProperties')
+        if (nonInputProperties == null) {
+            return
+        }
+        // Looked up through the build script's class loader: a script plugin cannot import build-tools classes directly.
+        def fipsBuildParams = Class.forName('org.opensearch.gradle.info.FipsBuildParams', true, project.buildscript.classLoader)
+        if (!fipsBuildParams.isFipsBuild() || fipsBuildParams.isFipsModeEnabled()) {
+            return
+        }
+        File securityFile = project.layout.buildDirectory.file("java-security/${task.name}-default.security").get().asFile
+        task.doFirst {
+            // The java.security of the JDK that runs the tests, with BouncyCastle FIPS declared after the JDK's own
+            // providers. The JDK skips a declared provider whose class is not on the class path.
+            File jdkSecurity = new File(task.javaLauncher.get().metadata.installationPath.asFile, 'conf/security/java.security')
+            Properties properties = new Properties()
+            jdkSecurity.withInputStream { properties.load(it) }
+            int providers = 0
+            while (properties.getProperty("security.provider.${providers + 1}") != null) {
+                providers++
+            }
+            properties.setProperty("security.provider.${providers + 1}",
+                'org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider C:HYBRID;ENABLE{All};')
+            securityFile.parentFile.mkdirs()
+            securityFile.withOutputStream {
+                properties.store(it, "Generated from ${jdkSecurity} by build-tools/test-jvm-security.gradle")
+            }
+        }
+        // The leading "=" makes the file replace the JDK's java.security instead of amending it.
+        nonInputProperties.systemProperty('java.security.properties', "=${securityFile}".toString())
+        task.systemProperty('org.bouncycastle.fips.approved_only', 'false')
+    }
+}
