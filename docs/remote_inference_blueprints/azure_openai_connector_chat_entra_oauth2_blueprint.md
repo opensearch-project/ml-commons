@@ -64,8 +64,7 @@ POST /_plugins/_ml/connectors/_create
   "parameters": {
     "endpoint": "<YOUR RESOURCE NAME>.openai.azure.com",
     "deployment": "<YOUR DEPLOYMENT NAME>",
-    "api_version": "<YOUR API VERSION>",
-    "temperature": 0.7
+    "api_version": "<YOUR API VERSION>"
   },
   "credential": {
     "client_secret": "<YOUR CLIENT SECRET>"
@@ -78,7 +77,7 @@ POST /_plugins/_ml/connectors/_create
       "headers": {
         "Content-Type": "application/json"
       },
-      "request_body": "{ \"messages\": ${parameters.messages}, \"temperature\": ${parameters.temperature} }"
+      "request_body": "{ \"messages\": ${parameters.messages} }"
     }
   ]
 }
