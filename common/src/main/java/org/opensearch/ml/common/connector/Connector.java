@@ -311,8 +311,12 @@ public interface Connector extends ToXContentObject, Writeable {
             RejectedConnectorUrlLog.warnUnpinnedOrigin(getName(), action, origin(endpoint));
             return endpoint;
         }
-        if (stored == null || !origin(endpoint).equals(origin(stored))) {
+        if (stored == null) {
             logRejectedUrl(endpoint.toString());
+            throw new IllegalArgumentException(ACTION_URL_HOST_CHANGED_MESSAGE);
+        }
+        if (!origin(endpoint).equals(origin(stored))) {
+            RejectedConnectorUrlLog.warnHostChanged(getName(), action, origin(stored), origin(endpoint));
             throw new IllegalArgumentException(ACTION_URL_HOST_CHANGED_MESSAGE);
         }
         return endpoint;

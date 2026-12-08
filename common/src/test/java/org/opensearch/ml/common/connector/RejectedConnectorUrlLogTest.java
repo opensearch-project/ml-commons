@@ -16,12 +16,12 @@ public class RejectedConnectorUrlLogTest {
 
     @Before
     public void resetWarnings() {
-        RejectedConnectorUrlLog.resetUnpinnedOriginWarnings();
+        RejectedConnectorUrlLog.resetWarnings();
     }
 
     @After
     public void clearWarnings() {
-        RejectedConnectorUrlLog.resetUnpinnedOriginWarnings();
+        RejectedConnectorUrlLog.resetWarnings();
     }
 
     @Test
@@ -47,6 +47,24 @@ public class RejectedConnectorUrlLogTest {
         assertTrue(RejectedConnectorUrlLog.shouldWarnUnpinnedOrigin("connector-1024", "PREDICT"));
         assertTrue(RejectedConnectorUrlLog.shouldWarnUnpinnedOrigin("connector-0", "PREDICT"));
         assertFalse(RejectedConnectorUrlLog.shouldWarnUnpinnedOrigin("connector-0", "PREDICT"));
+    }
+
+    @Test
+    public void shouldWarnHostChanged_oncePerConnectorAndActionApartFromTheUnpinnedOriginWarning() {
+        assertTrue(RejectedConnectorUrlLog.shouldWarnUnpinnedOrigin("embedding", "PREDICT"));
+        assertTrue(RejectedConnectorUrlLog.shouldWarnHostChanged("embedding", "PREDICT"));
+        assertFalse(RejectedConnectorUrlLog.shouldWarnHostChanged("embedding", "PREDICT"));
+
+        assertTrue(RejectedConnectorUrlLog.shouldWarnHostChanged("embedding", "BATCH_PREDICT"));
+        assertTrue(RejectedConnectorUrlLog.shouldWarnHostChanged("chat", "PREDICT"));
+        assertFalse(RejectedConnectorUrlLog.shouldWarnHostChanged("chat", "PREDICT"));
+    }
+
+    @Test
+    public void warnHostChanged_repeatsAreDroppedWithoutError() {
+        RejectedConnectorUrlLog.warnHostChanged("embedding", "PREDICT", "https://api.example:443", "https://evil.example:443");
+        RejectedConnectorUrlLog.warnHostChanged("embedding", "PREDICT", "https://api.example:443", "https://evil.example:443");
+        assertFalse(RejectedConnectorUrlLog.shouldWarnHostChanged("embedding", "PREDICT"));
     }
 
     @Test

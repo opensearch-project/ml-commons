@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.utils;
 
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,6 +23,7 @@ import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.node.DiscoveryNodeRole;
 import org.opensearch.cluster.node.DiscoveryNodes;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.ToXContentObject;
@@ -34,6 +37,7 @@ import org.opensearch.ml.common.connector.McpConnector;
 import org.opensearch.ml.common.connector.McpStreamableHttpConnector;
 import org.opensearch.ml.common.connector.auth.ConnectorAuthType;
 import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
+import org.opensearch.ml.common.connector.auth.TokenEndpointAllowlist;
 import org.opensearch.ml.common.connector.auth.TokenResponseSpec;
 import org.opensearch.ml.common.utils.StringUtils;
 import org.opensearch.test.MockLogAppender;
@@ -49,7 +53,8 @@ public final class AuthConfigTestFixtures {
 
     private AuthConfigTestFixtures() {}
 
-    public static final String TOKEN_URL = "https://login.example.com/t";
+    /** A token URL the default token endpoint patterns admit. */
+    public static final String TOKEN_URL = "https://login.microsoftonline.com/t/oauth2/v2.0/token";
     /** The credential key {@link #oauth2()} references. */
     public static final String SECRET_KEY = "api_key";
     /** The node version {@link #oldNodeCluster()} holds, below the version the guard requires. */
@@ -57,6 +62,10 @@ public final class AuthConfigTestFixtures {
     public static final String ACTION_URL = "https://api.openai.com/v1/chat/completions";
     /** The value a stored credential holds: already encrypted, never a plaintext the request supplies. */
     public static final String STORED_CIPHERTEXT = "ciphertext";
+    /** The token endpoint patterns of a node with default settings. */
+    public static final TokenEndpointAllowlist DEFAULT_TOKEN_ALLOWLIST = new TokenEndpointAllowlist(
+        ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX.getDefault(Settings.EMPTY)
+    );
     /** The document {@link OAuth2AuthConfig#NONE} emits. */
     public static final JsonNode NONE_DOCUMENT = tree("{\"type\":\"none\"}");
     /** The document a {@code none} update over {@link #fullOauth2()} writes: every stored member marked as removed. */
@@ -65,7 +74,7 @@ public final class AuthConfigTestFixtures {
             + "\"scope\":[],\"audience\":[],\"token_request_params\":[],\"token_response\":[]}"
     );
 
-    /** An oauth2 configuration that passes the parse; every write site rejects it as an active type. */
+    /** An oauth2 configuration that passes every write check with the default token endpoint patterns. */
     public static OAuth2AuthConfig oauth2() {
         return oauth2Builder()
             .tokenUrl(TOKEN_URL)
@@ -76,8 +85,7 @@ public final class AuthConfigTestFixtures {
     }
 
     /**
-     * {@link #oauth2()} with every optional member set. The update and supplied-connector tests store it; they build
-     * it in code, since no request can write an active type in this version.
+     * {@link #oauth2()} with every optional member set; the update and supplied-connector tests store it.
      */
     public static OAuth2AuthConfig fullOauth2() {
         return oauth2()
@@ -99,8 +107,8 @@ public final class AuthConfigTestFixtures {
     }
 
     /**
-     * {@link #oauth2()} with credential {@code key} as its only reference. It stands for a stored configuration that
-     * fails validation, which no write of this release leaves behind.
+     * {@link #oauth2()} with credential {@code key} as its only reference. With a key the connector credential lacks, it
+     * is refused at every write site, and in the update tests it stands for a stored configuration that fails validation.
      */
     public static OAuth2AuthConfig oauth2Referencing(String key) {
         return oauth2().toBuilder().clientSecret("${credential." + key + "}").build();
@@ -196,6 +204,25 @@ public final class AuthConfigTestFixtures {
             .actions(actions(ACTION_URL))
             .authConfig(authConfig)
             .build();
+    }
+
+    /**
+     * An http connector holding {@link #oauth2()}, its credential decrypted, and one action of {@code type} to
+     * {@link #ACTION_URL}: a connector whose requests carry an OAuth2 token.
+     */
+    public static HttpConnector oauth2Http(ConnectorAction.ActionType type) {
+        HttpConnector connector = HttpConnector
+            .builder()
+            .name("c")
+            .version("1")
+            .protocol(ConnectorProtocols.HTTP)
+            .parameters(parameters())
+            .credential(Map.of(SECRET_KEY, STORED_CIPHERTEXT))
+            .actions(List.of(ConnectorAction.builder().actionType(type).method("POST").url(ACTION_URL).requestBody("{}").build()))
+            .authConfig(oauth2())
+            .build();
+        connector.setDecryptedCredential(Map.of(SECRET_KEY, "secret"));
+        return connector;
     }
 
     /** An MCP connector of {@code protocol} without parameters, as MCP connectors are often stored; it never holds {@code auth_config}. */
