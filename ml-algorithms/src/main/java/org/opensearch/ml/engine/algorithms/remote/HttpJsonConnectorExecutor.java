@@ -13,12 +13,14 @@ import static software.amazon.awssdk.http.SdkHttpMethod.GET;
 import static software.amazon.awssdk.http.SdkHttpMethod.POST;
 import static software.amazon.awssdk.http.SdkHttpMethod.PUT;
 
+import java.net.URI;
 import java.security.AccessController;
 import java.security.PrivilegedExceptionAction;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import org.apache.commons.text.StringEscapeUtils;
@@ -87,6 +89,8 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
     @Setter
     @Getter
     private volatile List<String> trustedConnectorEndpointsRegex;
+    @Setter
+    private volatile BooleanSupplier legacyActionUrlOriginEnabled = () -> false;
 
     private final CertificateProcessor certificateProcessor = new CertificateProcessor();
     // Cache manager for client lifecycle management
@@ -117,23 +121,25 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         ActionListener<Tuple<Integer, ModelTensors>> actionListener
     ) {
         try {
-            // Re-validate the resolved URL against the trusted-connector-endpoints
-            connector.validateResolvedEndpoint(connector.getActionEndpoint(action, parameters), trustedConnectorEndpointsRegex);
+            // The request is built from this URI, which passed the connector's URL checks.
+            URI endpoint = connector
+                .resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyActionUrlOriginEnabled.getAsBoolean());
+            Map<String, String> headers = connector.getHeadersWithRuntimeParameters(parameters);
 
             SdkHttpFullRequest request;
             switch (connector.getActionHttpMethod(action).toUpperCase(Locale.ROOT)) {
                 case "POST":
                     log.debug("original payload to remote model: " + payload);
-                    request = ConnectorUtils.buildSdkRequest(action, connector, parameters, payload, POST);
+                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, POST);
                     break;
                 case "GET":
-                    request = ConnectorUtils.buildSdkRequest(action, connector, parameters, payload, GET);
+                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, GET);
                     break;
                 case "PUT":
-                    request = ConnectorUtils.buildSdkRequest(action, connector, parameters, payload, PUT);
+                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, PUT);
                     break;
                 case "DELETE":
-                    request = ConnectorUtils.buildSdkRequest(action, connector, parameters, payload, DELETE);
+                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, DELETE);
                     break;
                 default:
                     throw new IllegalArgumentException("unsupported http method");
@@ -181,8 +187,9 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         StreamPredictActionListener<MLTaskResponse, ?> actionListener
     ) {
         try {
-            // Re-validate the resolved URL against the trusted-connector-endpoints allowlist
-            connector.validateResolvedEndpoint(connector.getActionEndpoint(action, parameters), trustedConnectorEndpointsRegex);
+            // The request is built from this URI, which passed the connector's URL checks.
+            URI endpoint = connector
+                .resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyActionUrlOriginEnabled.getAsBoolean());
 
             String llmInterface = parameters.get(LLM_INTERFACE);
             llmInterface = llmInterface.trim().toLowerCase(Locale.ROOT);
@@ -202,7 +209,7 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
                         connectorRestrictedIpPatterns
                     )
                 );
-            handler.startStream(action, parameters, payload, actionListener);
+            handler.startStream(endpoint, connector.getHeadersWithRuntimeParameters(parameters), parameters, payload, actionListener);
         } catch (Exception e) {
             log.error("Failed to execute streaming", e);
             actionListener.onFailure(new MLException("Fail to execute streaming", e));
