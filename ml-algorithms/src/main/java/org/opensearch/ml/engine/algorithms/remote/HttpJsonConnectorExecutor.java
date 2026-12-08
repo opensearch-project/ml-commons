@@ -139,8 +139,7 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
     ) {
         try {
             // The request is built from this URI, which passed the connector's URL checks.
-            URI endpoint = connector
-                .resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyActionUrlOriginEnabled.getAsBoolean());
+            URI endpoint = connector.resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyOriginAllowed());
             Map<String, String> headers = connector.getHeadersWithRuntimeParameters(parameters);
             if (!declaresAuthorization) {
                 send(action, endpoint, headers, parameters, payload, executionContext, actionListener);
@@ -234,6 +233,15 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         }
     }
 
+    /**
+     * Whether a connector whose own parameters give no origin for the action may still send under the deprecated setting.
+     * Never for a connector that attaches a token: no such connector predates the origin check, and the token must not
+     * follow a host the request picks.
+     */
+    private boolean legacyOriginAllowed() {
+        return !declaresAuthorization && legacyActionUrlOriginEnabled.getAsBoolean();
+    }
+
     /** The provider of this executor's connector, built on first use. */
     private AuthorizationProvider authorizationProvider() {
         AuthorizationProvider provider = authorizationProvider;
@@ -286,8 +294,7 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
     ) {
         try {
             // The request is built from this URI, which passed the connector's URL checks.
-            URI endpoint = connector
-                .resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyActionUrlOriginEnabled.getAsBoolean());
+            URI endpoint = connector.resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyOriginAllowed());
 
             String llmInterface = StringEscapeUtils.unescapeJava(parameters.get(LLM_INTERFACE).trim().toLowerCase(Locale.ROOT));
             validateLLMInterface(llmInterface);

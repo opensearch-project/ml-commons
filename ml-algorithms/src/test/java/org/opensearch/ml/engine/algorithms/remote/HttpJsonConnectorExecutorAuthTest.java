@@ -67,6 +67,7 @@ import org.opensearch.common.util.concurrent.OpenSearchExecutors;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.HttpConnector;
 import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
@@ -285,6 +286,34 @@ public class HttpJsonConnectorExecutorAuthTest extends MLStaticMockBase {
         for (Exception e : List.of(failureOf(l), streamFailureOf(streamListener))) {
             assertSame(IllegalArgumentException.class, e.getClass());
             assertEquals(AuthConfigValidator.CLEARTEXT_ACTION_URL_MESSAGE, e.getMessage());
+        }
+        verifyNoInteractions(factory);
+        assertEquals(List.of(), sent);
+    }
+
+    @Test
+    public void theLegacyOriginAllowanceNeverAppliesToAConnectorThatAttachesAToken() {
+        // The connector stores no host for its action: under the deprecated setting a connector without auth_config sends
+        // to whatever host the request's parameters give, once it passes the trusted endpoint patterns. One that attaches a
+        // token is refused before the token is requested, so the token cannot follow the request's host.
+        AuthorizationProviderFactory factory = mock(AuthorizationProviderFactory.class);
+        HttpJsonConnectorExecutor executor = executor(oauth2Connector("https://${parameters.endpoint}/v1/chat/completions"), factory);
+        executor.setLegacyActionUrlOriginEnabled(() -> true);
+        Map<String, String> parameters = new HashMap<>(
+            Map.of("endpoint", "203.0.113.20", LLM_INTERFACE, LLM_INTERFACE_OPENAI_V1_CHAT_COMPLETIONS)
+        );
+        ActionListener<Tuple<Integer, ModelTensors>> l = listener();
+        StreamPredictActionListener<MLTaskResponse, ?> streamListener = mock(StreamPredictActionListener.class);
+
+        predict(executor, parameters, l);
+        try (MockedStatic<StreamingHandlerFactory> handlers = mockStatic(StreamingHandlerFactory.class)) {
+            executor.invokeRemoteServiceStream(PREDICT.name(), null, parameters, "{}", new ExecutionContext(0), streamListener);
+            handlers.verifyNoInteractions();
+        }
+
+        for (Exception e : List.of(failureOf(l), streamFailureOf(streamListener))) {
+            assertSame(IllegalArgumentException.class, e.getClass());
+            assertEquals(Connector.ACTION_URL_HOST_CHANGED_MESSAGE, e.getMessage());
         }
         verifyNoInteractions(factory);
         assertEquals(List.of(), sent);
