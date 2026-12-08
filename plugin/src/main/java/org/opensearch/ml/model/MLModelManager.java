@@ -2843,6 +2843,86 @@ public class MLModelManager {
     }
 
     /**
+     * Records a failed deploy on the model unless the model was undeployed meanwhile. An undeploy during a deploy removes
+     * the model's cache entry, which fails the deploy on every node. Writing DEPLOY_FAILED then would overwrite the
+     * undeploy's UNDEPLOYED, and the sync up job doesn't repair a DEPLOY_FAILED model. The write is gated on the read, so
+     * an undeploy that lands between the read and the write wins as well.
+     *
+     * @param modelId       model id
+     * @param tenantId      tenant id
+     * @param updatedFields fields to write, including the DEPLOY_FAILED model state
+     * @param onDone        runs once the model is updated, or left as is
+     */
+    public void markDeployFailedUnlessUndeployed(String modelId, String tenantId, Map<String, Object> updatedFields, Runnable onDone) {
+        GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
+            .builder()
+            .index(ML_MODEL_INDEX)
+            .id(modelId)
+            .tenantId(tenantId)
+            .build();
+        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
+            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, getThrowable) -> {
+                context.restore();
+                try {
+                    if (getThrowable != null) {
+                        log.error("Failed to read model {} before marking it DEPLOY_FAILED", modelId, getThrowable);
+                        onDone.run();
+                        return;
+                    }
+                    GetResponse storedModel = getDataObjectResponse == null ? null : getDataObjectResponse.getResponse();
+                    if (storedModel == null || !storedModel.isExists()) {
+                        log.info("Model {} no longer exists, not marking it DEPLOY_FAILED", modelId);
+                        onDone.run();
+                        return;
+                    }
+                    if (MLModelState.UNDEPLOYED.name().equals(storedModel.getSourceAsMap().get(MLModel.MODEL_STATE_FIELD))) {
+                        log.info("Model {} was undeployed while it was deploying, keeping it UNDEPLOYED", modelId);
+                        onDone.run();
+                        return;
+                    }
+                    Map<String, Object> fields = new HashMap<>(updatedFields);
+                    fields.put(MLModel.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+                    UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
+                        .builder()
+                        .index(ML_MODEL_INDEX)
+                        .id(modelId)
+                        .tenantId(tenantId)
+                        .ifSeqNo(storedModel.getSeqNo())
+                        .ifPrimaryTerm(storedModel.getPrimaryTerm())
+                        .dataObject(fields)
+                        .build();
+                    try (ThreadContext.StoredContext innerContext = client.threadPool().getThreadContext().stashContext()) {
+                        sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, updateThrowable) -> {
+                            innerContext.restore();
+                            try {
+                                if (updateThrowable == null) {
+                                    log.debug("Marked model {} DEPLOY_FAILED", modelId);
+                                    return;
+                                }
+                                Exception cause = SdkClientUtils.unwrapAndConvertToException(updateThrowable);
+                                if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT) {
+                                    // A newer write, such as an undeploy, landed after the read and has the current state.
+                                    log.info("Model {} was updated while its failed deploy was being recorded, leaving it as is", modelId);
+                                } else {
+                                    log.error("Failed to mark model {} DEPLOY_FAILED", modelId, cause);
+                                }
+                            } finally {
+                                onDone.run();
+                            }
+                        });
+                    }
+                } catch (Exception e) {
+                    log.error("Failed to mark model {} DEPLOY_FAILED", modelId, e);
+                    onDone.run();
+                }
+            });
+        } catch (Exception e) {
+            log.error("Failed to mark model {} DEPLOY_FAILED", modelId, e);
+            onDone.run();
+        }
+    }
+
+    /**
      * Update model with build-in listener.
      *
      * TODO: Will remove this method later. Currently it's being used by multiple classes.

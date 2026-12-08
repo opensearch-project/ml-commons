@@ -26,6 +26,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.MLTask.FUNCTION_NAME_FIELD;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_BATCH_INGESTION_BULK_SIZE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_RESTRICTED_IP_PATTERNS;
@@ -95,6 +96,7 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.Version;
 import org.opensearch.action.DocWriteRequest;
+import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexRequest;
@@ -125,6 +127,7 @@ import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
+import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.ml.breaker.MLCircuitBreakerService;
 import org.opensearch.ml.breaker.ThresholdCircuitBreaker;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
@@ -2890,6 +2893,128 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());
         assertEquals("failed to stashContext", failure.getValue().getMessage());
+    }
+
+    private void stubStoredModelState(String modelState) {
+        GetResult getResult = modelState == null
+            ? new GetResult(
+                ML_MODEL_INDEX,
+                modelId,
+                SequenceNumbers.UNASSIGNED_SEQ_NO,
+                SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                -1,
+                false,
+                null,
+                null,
+                null
+            )
+            : new GetResult(ML_MODEL_INDEX, modelId, 5, 2, 3, true, new BytesArray("{\"model_state\":\"" + modelState + "\"}"), null, null);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> getListener = invocation.getArgument(1);
+            getListener.onResponse(new GetResponse(getResult));
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+    }
+
+    private void stubModelStateUpdate(Exception failure) {
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> updateListener = invocation.getArgument(1);
+            if (failure != null) {
+                updateListener.onFailure(failure);
+            } else {
+                updateListener
+                    .onResponse(
+                        new UpdateResponse(new ShardId(ML_MODEL_INDEX, "_na_", 0), modelId, 6, 2, 4, DocWriteResponse.Result.UPDATED)
+                    );
+            }
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+    }
+
+    private static final Map<String, Object> DEPLOY_FAILED_FIELDS = Map
+        .of(MLModel.MODEL_STATE_FIELD, MLModelState.DEPLOY_FAILED, MLModel.CURRENT_WORKER_NODE_COUNT_FIELD, 0);
+
+    public void testMarkDeployFailedUnlessUndeployed_UndeployedModelIsLeftAsIs() {
+        stubStoredModelState("UNDEPLOYED");
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_WriteIsGatedOnTheRead() {
+        stubStoredModelState("DEPLOYING");
+        stubModelStateUpdate(null);
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(updateCaptor.capture(), any());
+        UpdateRequest updateRequest = updateCaptor.getValue();
+        assertEquals(5, updateRequest.ifSeqNo());
+        assertEquals(2, updateRequest.ifPrimaryTerm());
+        Map<String, Object> doc = updateRequest.doc().sourceAsMap();
+        assertEquals("DEPLOY_FAILED", doc.get(MLModel.MODEL_STATE_FIELD));
+        assertEquals(0, doc.get(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD));
+        assertNotNull(doc.get(MLModel.LAST_UPDATED_TIME_FIELD));
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_ConcurrentWriteWins() {
+        stubStoredModelState("DEPLOYING");
+        stubModelStateUpdate(new VersionConflictEngineException(new ShardId(ML_MODEL_INDEX, "_na_", 0), modelId, "version conflict"));
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client).update(any(UpdateRequest.class), any());
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_UpdateFailure() {
+        stubStoredModelState("DEPLOYING");
+        stubModelStateUpdate(new RuntimeException("update failure"));
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_ModelDeleted() {
+        stubStoredModelState(null);
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_ReadFailure() {
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> getListener = invocation.getArgument(1);
+            getListener.onFailure(new RuntimeException("read failure"));
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        verify(onDone).run();
+    }
+
+    public void testMarkDeployFailedUnlessUndeployed_ThreadPoolException() {
+        mock_client_ThreadContext_Exception(client, threadPool, threadContext);
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(onDone).run();
     }
 
     public void testSyncModelWorkerNodes() {
