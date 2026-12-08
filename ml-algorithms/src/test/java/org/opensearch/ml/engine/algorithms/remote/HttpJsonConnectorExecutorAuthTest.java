@@ -29,10 +29,12 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CON
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_INTERFACE_OPENAI_V1_CHAT_COMPLETIONS;
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.LLM_INTERFACE;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.ACTION_HEADERS;
+import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.CLIENT_SECRET;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.PUBLIC_TOKEN_URL;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.TOKEN_RESPONSE;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.block;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.clusterSettings;
+import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.config;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.connector;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.featureSettings;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.oauth2Connector;
@@ -68,6 +70,7 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.HttpConnector;
 import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
@@ -287,6 +290,32 @@ public class HttpJsonConnectorExecutorAuthTest extends MLStaticMockBase {
             assertSame(IllegalArgumentException.class, e.getClass());
             assertEquals(AuthConfigValidator.CLEARTEXT_ACTION_URL_MESSAGE, e.getMessage());
         }
+        verifyNoInteractions(factory);
+        assertEquals(List.of(), sent);
+    }
+
+    @Test
+    public void anUnsupportedMethodIsRefusedBeforeATokenIsRequested() {
+        AuthorizationProviderFactory factory = mock(AuthorizationProviderFactory.class);
+        ConnectorAction patch = oauth2Connector(ACTION_URL).getActions().get(0).toBuilder().method("PATCH").build();
+        HttpConnector connector = HttpConnector
+            .builder()
+            .name("c")
+            .version("1")
+            .protocol("http")
+            .parameters(new HashMap<>())
+            .credential(Map.of("client_secret", CLIENT_SECRET))
+            .authConfig(config(CLIENT_AUTH_METHOD_CLIENT_SECRET_POST))
+            .actions(List.of(patch))
+            .build();
+        HttpJsonConnectorExecutor executor = executor(connector, factory);
+        ActionListener<Tuple<Integer, ModelTensors>> l = listener();
+
+        predict(executor, l);
+
+        Exception e = failureOf(l);
+        assertSame(IllegalArgumentException.class, e.getClass());
+        assertEquals("unsupported http method", e.getMessage());
         verifyNoInteractions(factory);
         assertEquals(List.of(), sent);
     }

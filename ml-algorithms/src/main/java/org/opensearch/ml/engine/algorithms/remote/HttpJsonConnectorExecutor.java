@@ -62,6 +62,7 @@ import lombok.Setter;
 import lombok.extern.log4j.Log4j2;
 import software.amazon.awssdk.core.internal.http.async.SimpleHttpContentPublisher;
 import software.amazon.awssdk.http.SdkHttpFullRequest;
+import software.amazon.awssdk.http.SdkHttpMethod;
 import software.amazon.awssdk.http.async.AsyncExecuteRequest;
 import software.amazon.awssdk.http.async.SdkAsyncHttpClient;
 
@@ -140,9 +141,11 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         try {
             // The request is built from this URI, which passed the connector's URL checks.
             URI endpoint = connector.resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyOriginAllowed());
+            // Resolved before a token is requested: an action with an unsupported method costs no call to the identity provider.
+            SdkHttpMethod method = httpMethod(action);
             Map<String, String> headers = connector.getHeadersWithRuntimeParameters(parameters);
             if (!declaresAuthorization) {
-                send(action, endpoint, headers, parameters, payload, executionContext, actionListener);
+                send(action, method, endpoint, headers, parameters, payload, executionContext, actionListener);
                 return;
             }
             // Checked before a token is requested, so a request that cannot be sent costs no call to the identity provider.
@@ -161,7 +164,7 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
                     executionContext,
                     actionListener
                 );
-                send(action, endpoint, authorized, parameters, payload, executionContext, responseListener);
+                send(action, method, endpoint, authorized, parameters, payload, executionContext, responseListener);
             }, actionListener::onFailure);
             provider.authorizationValue(ActionListener.runBefore(sendWithToken, context::restore));
         } catch (RuntimeException e) {
@@ -174,6 +177,7 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
     @SuppressWarnings("removal")
     private void send(
         String action,
+        SdkHttpMethod method,
         URI endpoint,
         Map<String, String> headers,
         Map<String, String> parameters,
@@ -182,24 +186,10 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
         ActionListener<Tuple<Integer, ModelTensors>> actionListener
     ) {
         try {
-            SdkHttpFullRequest request;
-            switch (connector.getActionHttpMethod(action).toUpperCase(Locale.ROOT)) {
-                case "POST":
-                    log.debug("original payload to remote model: " + payload);
-                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, POST);
-                    break;
-                case "GET":
-                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, GET);
-                    break;
-                case "PUT":
-                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, PUT);
-                    break;
-                case "DELETE":
-                    request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, DELETE);
-                    break;
-                default:
-                    throw new IllegalArgumentException("unsupported http method");
+            if (method == POST) {
+                log.debug("original payload to remote model: " + payload);
             }
+            SdkHttpFullRequest request = ConnectorUtils.buildSdkRequest(action, endpoint, headers, parameters, payload, method);
             ThreadContext.StoredContext storedContext = client.threadPool().getThreadContext().newStoredContext(true);
 
             // TODO: We should have an idea to identify the source of the request(predict/agent execution),
@@ -231,6 +221,17 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
             log.error("Fail to execute http connector", e);
             actionListener.onFailure(new MLException("Fail to execute http connector", e));
         }
+    }
+
+    /** The method of {@code action} as the SDK names it; any other method is refused. */
+    private SdkHttpMethod httpMethod(String action) {
+        return switch (connector.getActionHttpMethod(action).toUpperCase(Locale.ROOT)) {
+            case "POST" -> POST;
+            case "GET" -> GET;
+            case "PUT" -> PUT;
+            case "DELETE" -> DELETE;
+            default -> throw new IllegalArgumentException("unsupported http method");
+        };
     }
 
     /**
