@@ -162,6 +162,7 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                 AuthConfigValidator
                     .validate(
                         supplied,
+                        supplied.getAuthConfig(),
                         AuthConfigValidator.keysOf(supplied.getCredential()),
                         mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints()
                     );
@@ -490,10 +491,11 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     // Before update(), which changes the connector in place. The stored credential values are
                     // ciphertext; only their keys are needed.
                     boolean authOrProtocolTouched = ConnectorProtocolValidator
-                        .touchesAuthOrProtocol(updateModelInput.getConnector().getAuthConfig(), updatedProtocol, connector.getProtocol());
+                        .touchesAuthOrProtocol(updateModelInput.getConnector().getAuthConfig(), updatedProtocol, connector.getProtocol())
+                        || AuthConfigValidator.actionsAreJudgedAsNew(connector, updateModelInput.getConnector().getActions() != null);
                     Set<String> storedKeys = AuthConfigValidator.keysOf(connector.getCredential());
                     TokenEndpointAllowlist allowlist = mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints();
-                    boolean storedPassed = AuthConfigValidator.passes(connector, storedKeys, allowlist);
+                    boolean storedPassed = AuthConfigValidator.passes(connector, connector.getAuthConfig(), storedKeys, allowlist);
                     connector.update(updateModelInput.getConnector());
 
                     // Only validate headers if connector actions were modified in this update
@@ -508,13 +510,23 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     // A supplied credential replaces the stored one, so its keys are the ones the references must name.
                     Set<String> keyView = hasSuppliedCredential ? AuthConfigValidator.keysOf(suppliedCredential) : storedKeys;
                     try {
-                        if (AuthConfigValidator.validateOrGrandfather(connector, keyView, allowlist, authOrProtocolTouched, storedPassed)) {
+                        if (AuthConfigValidator
+                            .validateOrGrandfather(
+                                connector,
+                                connector.getAuthConfig(),
+                                keyView,
+                                allowlist,
+                                authOrProtocolTouched,
+                                storedPassed
+                            )) {
                             log
                                 .warn(
                                     "Model {} keeps a stored inline auth_config that fails validation; this update leaves it unchanged",
                                     modelId
                                 );
                         }
+                        // A private key the supplied credential holds is parsed while it is plaintext.
+                        AuthConfigValidator.validatePrivateKey(connector.getAuthConfig(), suppliedCredential);
                     } catch (IllegalArgumentException e) {
                         log.error("Rejected inline connector update for model {}", modelId, e);
                         wrappedListener.onFailure(e);

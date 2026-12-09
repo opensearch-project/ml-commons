@@ -459,9 +459,7 @@ public class ConnectorUtils {
                 Matcher vertexVersionMatcher = VERTEX_API_VERSION_PATTERN.matcher(predictEndpoint);
                 if (!vertexVersionMatcher.find()) {
                     throw new IllegalArgumentException(
-                        "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment to "
-                            + "derive the status/cancel URL, got: "
-                            + predictEndpoint
+                        "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment to derive the status/cancel URL"
                     );
                 }
                 String vertexBaseUrl = predictEndpoint.substring(0, vertexVersionMatcher.end());
