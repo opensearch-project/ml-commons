@@ -81,6 +81,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -155,6 +156,7 @@ import org.opensearch.ml.common.model.MetricsCorrelationModelConfig;
 import org.opensearch.ml.common.model.TextEmbeddingModelConfig;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.deploy.MLDeployModelAction;
+import org.opensearch.ml.common.transport.deploy.MLDeployModelRequest;
 import org.opensearch.ml.common.transport.register.MLRegisterModelInput;
 import org.opensearch.ml.common.transport.register.MLRegisterModelResponse;
 import org.opensearch.ml.common.transport.upload_chunk.MLRegisterModelMetaInput;
@@ -729,6 +731,24 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         verify(mlTaskManager).updateMLTask(anyString(), any(), anyMap(), anyLong(), anyBoolean());
         verify(modelManager).deployModelAfterRegistering(any(), anyString());
 
+    }
+
+    @Test
+    public void testDeployModelAfterRegistering_RunsWithoutCallerAndIsNotUserInitiated() {
+        MLRegisterModelInput input = mockRemoteModelInput(true);
+        threadContext.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, "alice||");
+        AtomicReference<Object> userAtExecute = new AtomicReference<>("not executed");
+        ArgumentCaptor<MLDeployModelRequest> requestCaptor = ArgumentCaptor.forClass(MLDeployModelRequest.class);
+        doAnswer(invocation -> {
+            userAtExecute.set(threadContext.getTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT));
+            return null;
+        }).when(client).execute(eq(MLDeployModelAction.INSTANCE), requestCaptor.capture(), any());
+
+        modelManager.deployModelAfterRegistering(input, "model_id");
+
+        assertNull(userAtExecute.get());
+        assertFalse(requestCaptor.getValue().isUserInitiatedDeployRequest());
+        assertEquals("alice||", threadContext.getTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT));
     }
 
     @Test

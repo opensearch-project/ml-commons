@@ -1270,10 +1270,21 @@ public class MLModelManager {
     void deployModelAfterRegistering(MLRegisterModelInput registerModelInput, String modelId) {
         String[] modelNodeIds = registerModelInput.getModelNodeIds();
         log.debug("start deploying model after registering, modelId: {} on nodes: {}", modelId, Arrays.toString(modelNodeIds));
-        MLDeployModelRequest request = new MLDeployModelRequest(modelId, registerModelInput.getTenantId(), modelNodeIds, false, true, true);
+        // Registration already authorized the caller on the model group. The model's own sharing record is written
+        // asynchronously after the model is indexed, so a deploy checked as the caller can arrive before it exists.
+        MLDeployModelRequest request = new MLDeployModelRequest(
+            modelId,
+            registerModelInput.getTenantId(),
+            modelNodeIds,
+            false,
+            true,
+            false
+        );
         ActionListener<MLDeployModelResponse> listener = ActionListener
             .wrap(r -> log.debug("model deployed, response {}", r), e -> log.error("Failed to deploy model", e));
-        client.execute(MLDeployModelAction.INSTANCE, request, listener);
+        try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
+            client.execute(MLDeployModelAction.INSTANCE, request, listener);
+        }
     }
 
     private void deleteModel(String modelId, MLRegisterModelInput registerModelInput, String modelVersion) {
