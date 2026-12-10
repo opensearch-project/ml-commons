@@ -57,7 +57,7 @@ Other OpenSearch plugins build on ML Commons:
 
 ## Background
 
-ML Commons started as a shared library for ML features in OpenSearch. The original problem statement and design are in the [ML Commons RFC](docs/ml-rfc.md).
+ML Commons started as a shared library so that OpenSearch features could use machine learning without each building its own. It was motivated by use cases such as forecasting, root cause analysis in DevOps, and machine learning in SIEM. The original problem statement and design are in the [ML Commons RFC](docs/ml-rfc.md).
 
 ## Contributing
 
