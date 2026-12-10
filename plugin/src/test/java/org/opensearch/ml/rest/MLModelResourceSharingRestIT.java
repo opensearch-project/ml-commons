@@ -63,6 +63,8 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     private static final String OPENAI_URL = "https://api.openai.com/v1/chat/completions";
     // Port 9 on loopback accepts no connections, so a predict that passes authorization fails on the call instead.
     private static final String UNREACHABLE_URL = "https://127.0.0.1:9/v1/chat/completions";
+    // The connector checks its URL when it runs, after the predict is authorized
+    private static final String ENDPOINT_FAILURE = "Connector URL is not matching the trusted connector endpoint regex";
 
     private final String owner = "rs_model_owner";
     private final String other = "rs_model_other";
@@ -320,23 +322,76 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         TestHelper.makeRequest(adminClient(), "POST", "_plugins/_ml/models/" + hiddenModelId + "/_deploy", null, "", null);
         awaitModelState(adminClient(), hiddenModelId, "DEPLOYED");
 
-        int status;
-        String body;
-        try {
-            Response predicted = predict(otherClient, hiddenModelId);
-            status = predicted.getStatusLine().getStatusCode();
-            body = TestHelper.httpEntityToString(predicted.getEntity());
-        } catch (ResponseException e) {
-            status = e.getResponse().getStatusLine().getStatusCode();
-            body = e.getMessage();
-        }
-        assertNotEquals("predict on a hidden model was denied: " + body, RestStatus.FORBIDDEN.getStatus(), status);
+        assertReachedTheEndpoint(otherClient, hiddenModelId);
 
         Response visible = TestHelper
             .makeRequest(ownerClient, "POST", "_plugins/_ml/models/_register", Map.of("deploy", "true"), remoteModelBody(OPENAI_URL), null);
         String visibleModelId = (String) parseResponse(visible).get("model_id");
         awaitModelState(ownerClient, visibleModelId, "DEPLOYED");
         assertForbidden(() -> predict(otherClient, visibleModelId));
+    }
+
+    public void testShareeCanPredictASharedModel() throws IOException {
+        Response registered = TestHelper
+            .makeRequest(ownerClient, "POST", "_plugins/_ml/models/_register", null, remoteModelBody(OPENAI_URL), null);
+        String modelId = (String) parseResponse(registered).get("model_id");
+        awaitModelState(ownerClient, modelId, "REGISTERED");
+        // A deploy copies the trusted endpoints into the model, so this model's predicts stop at the URL check and never
+        // leave the cluster
+        setTrustedEndpoints("[\"^https://untrusted\\\\.invalid/.*$\"]");
+        try {
+            TestHelper.makeRequest(ownerClient, "POST", "_plugins/_ml/models/" + modelId + "/_deploy", null, "", null);
+            awaitModelState(ownerClient, modelId, "DEPLOYED");
+        } finally {
+            setTrustedEndpoints("null");
+        }
+        assertForbidden(() -> predict(otherClient, modelId));
+
+        shareModel(modelId, READ_ONLY, other);
+
+        assertReachedTheEndpoint(otherClient, modelId);
+    }
+
+    public void testHiddenModelIsDeployedByAPredict() throws IOException {
+        Response registered = TestHelper
+            .makeRequest(adminClient(), "POST", "_plugins/_ml/models/_register", null, remoteModelBody(UNREACHABLE_URL), null);
+        String hiddenModelId = (String) parseResponse(registered).get("model_id");
+        awaitModelState(adminClient(), hiddenModelId, "REGISTERED");
+
+        try {
+            predict(otherClient, hiddenModelId);
+        } catch (ResponseException e) {
+            // The predict that starts the deploy fails, because the model is not deployed yet
+        }
+
+        awaitModelState(adminClient(), hiddenModelId, "DEPLOYED");
+    }
+
+    private void setTrustedEndpoints(String value) throws IOException {
+        TestHelper
+            .makeRequest(
+                adminClient(),
+                "PUT",
+                "_cluster/settings",
+                null,
+                "{\"persistent\":{\"plugins.ml_commons.trusted_connector_endpoints_regex\":" + value + "}}",
+                null
+            );
+    }
+
+    /** Predicts and checks that the request passed authorization: the connector then fails to reach its endpoint. */
+    private void assertReachedTheEndpoint(RestClient client, String modelId) throws IOException {
+        String body = predictBody(client, modelId);
+        assertTrue("predict did not reach the connector: " + body, body.contains(ENDPOINT_FAILURE));
+    }
+
+    /** Predicts and returns the response body, or the error message when the predict fails. */
+    private String predictBody(RestClient client, String modelId) throws IOException {
+        try {
+            return TestHelper.httpEntityToString(predict(client, modelId).getEntity());
+        } catch (ResponseException e) {
+            return e.getMessage();
+        }
     }
 
     /**

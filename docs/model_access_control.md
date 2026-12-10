@@ -42,7 +42,7 @@ PUT /_cluster/settings
 }
 ```
 
-Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy and cancel a batch job) and `ml_full_access` (adds delete and the ability to share).
+Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy and cancel a batch job) and `ml_full_access` (adds delete and the ability to share). A predict is authorized in two steps: the caller's roles must grant `cluster:admin/opensearch/ml/predict`, as on a cluster without resource sharing, and the model must be shared with the caller at a level that includes predict. A hidden model is not checked against a sharing record.
 
 ### Migrating existing models
 
