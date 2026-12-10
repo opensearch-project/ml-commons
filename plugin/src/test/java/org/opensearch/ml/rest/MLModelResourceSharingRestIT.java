@@ -60,6 +60,9 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     private static final String MODEL_RESOURCE_TYPE = "ml-model";
     private static final String GROUP_RESOURCE_TYPE = "ml-model-group";
     private static final String READ_ONLY = "ml_read_only";
+    private static final String OPENAI_URL = "https://api.openai.com/v1/chat/completions";
+    // Port 9 on loopback accepts no connections, so a predict that passes authorization fails on the call instead.
+    private static final String UNREACHABLE_URL = "https://127.0.0.1:9/v1/chat/completions";
 
     private final String owner = "rs_model_owner";
     private final String other = "rs_model_other";
@@ -266,6 +269,77 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     }
 
     /**
+     * The model's sharing record takes its parent group when it is created and keeps it, so a move would leave the old
+     * group's sharees with access. The update API rejects the move while the type is protected.
+     */
+    public void testMovingAModelToAnotherGroupIsRejected() throws IOException {
+        String modelId = registerModelAs(ownerClient);
+        String otherGroupId = registerModelGroupAs(ownerClient);
+
+        try {
+            TestHelper
+                .makeRequest(
+                    ownerClient,
+                    "PUT",
+                    "_plugins/_ml/models/" + modelId,
+                    null,
+                    "{\"model_group_id\":\"" + otherGroupId + "\"}",
+                    null
+                );
+            fail("a model group change must be rejected while ml-model is protected");
+        } catch (ResponseException e) {
+            assertEquals(RestStatus.BAD_REQUEST.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+            assertTrue(e.getMessage(), e.getMessage().contains("Moving a model to another model group is not supported"));
+        }
+        assertEquals(RestStatus.OK, TestHelper.restStatus(updateModel(ownerClient, modelId, "renamed_in_place")));
+    }
+
+    /** Registering with deploy=true must deploy the model, even though its sharing record is written asynchronously. */
+    public void testRegisterWithDeployDeploysTheModel() throws IOException {
+        Response response = TestHelper
+            .makeRequest(ownerClient, "POST", "_plugins/_ml/models/_register", Map.of("deploy", "true"), remoteModelBody(OPENAI_URL), null);
+        String modelId = (String) parseResponse(response).get("model_id");
+        assertNotNull(modelId);
+        awaitModelState(ownerClient, modelId, "DEPLOYED");
+    }
+
+    /**
+     * A hidden model is registered by the super admin and has no sharing record that grants other users, so predict
+     * must not be checked against one. A visible model that is not shared stays denied.
+     */
+    public void testHiddenModelPredictIsNotDeniedByResourceSharing() throws IOException {
+        Response registered = TestHelper
+            .makeRequest(adminClient(), "POST", "_plugins/_ml/models/_register", null, remoteModelBody(UNREACHABLE_URL), null);
+        String hiddenModelId = (String) parseResponse(registered).get("model_id");
+        assertNotNull(hiddenModelId);
+        assertEquals(
+            Boolean.TRUE,
+            parseResponse(TestHelper.makeRequest(adminClient(), "GET", "_plugins/_ml/models/" + hiddenModelId, null, "", null))
+                .get("is_hidden")
+        );
+        TestHelper.makeRequest(adminClient(), "POST", "_plugins/_ml/models/" + hiddenModelId + "/_deploy", null, "", null);
+        awaitModelState(adminClient(), hiddenModelId, "DEPLOYED");
+
+        int status;
+        String body;
+        try {
+            Response predicted = predict(otherClient, hiddenModelId);
+            status = predicted.getStatusLine().getStatusCode();
+            body = TestHelper.httpEntityToString(predicted.getEntity());
+        } catch (ResponseException e) {
+            status = e.getResponse().getStatusLine().getStatusCode();
+            body = e.getMessage();
+        }
+        assertNotEquals("predict on a hidden model was denied: " + body, RestStatus.FORBIDDEN.getStatus(), status);
+
+        Response visible = TestHelper
+            .makeRequest(ownerClient, "POST", "_plugins/_ml/models/_register", Map.of("deploy", "true"), remoteModelBody(OPENAI_URL), null);
+        String visibleModelId = (String) parseResponse(visible).get("model_id");
+        awaitModelState(ownerClient, visibleModelId, "DEPLOYED");
+        assertForbidden(() -> predict(otherClient, visibleModelId));
+    }
+
+    /**
      * Sharing records are stored with the resource id as the document id, so existence is a get. The sharing index is a
      * protected system index, which is why this needs the super-admin certificate client.
      */
@@ -396,6 +470,69 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
                 TestHelper.toHttpEntity(TestHelper.toJsonString(input)),
                 null
             );
+    }
+
+    private String registerModelGroupAs(RestClient client) throws IOException {
+        MLRegisterModelGroupInput groupInput = createRegisterModelGroupInput(
+            "rs_group_" + randomAlphaOfLength(6).toLowerCase(Locale.ROOT),
+            null,
+            null,
+            null
+        );
+        Response groupResponse = TestHelper
+            .makeRequest(client, "POST", "_plugins/_ml/model_groups/_register", null, TestHelper.toHttpEntity(groupInput), null);
+        String modelGroupId = (String) parseResponse(groupResponse).get("model_group_id");
+        assertNotNull(modelGroupId);
+        awaitReadable(client, "_plugins/_ml/model_groups/" + modelGroupId, modelGroupId);
+        return modelGroupId;
+    }
+
+    /**
+     * A remote model with an inline connector; deploying it does not call the endpoint. The name is random because a
+     * registration without a group joins the auto-created group of the same name, which may belong to another user.
+     */
+    private String remoteModelBody(String url) {
+        return "{\"name\":\"rs_remote_"
+            + randomAlphaOfLength(8).toLowerCase(Locale.ROOT)
+            + "\",\"function_name\":\"remote\",\"connector\":{\"name\":\"rs_connector\","
+            + "\"description\":\"test connector\",\"version\":1,\"protocol\":\"http\",\"parameters\":{\"model\":\"gpt-3.5-turbo\"},"
+            + "\"credential\":{\"openAI_key\":\"not-a-key\"},\"actions\":[{\"action_type\":\"predict\",\"method\":\"POST\",\"url\":\""
+            + url
+            + "\",\"headers\":{\"Authorization\":\"Bearer ${credential.openAI_key}\"},"
+            + "\"request_body\":\"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages} }\"}]}}";
+    }
+
+    private Response predict(RestClient client, String modelId) throws IOException {
+        return TestHelper
+            .makeRequest(
+                client,
+                "POST",
+                "_plugins/_ml/models/" + modelId + "/_predict",
+                null,
+                "{\"parameters\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}}",
+                null
+            );
+    }
+
+    private void awaitModelState(RestClient client, String modelId, String state) throws IOException {
+        Object last = "no response captured";
+        for (int attempt = 0; attempt < 40; attempt++) {
+            try {
+                last = parseResponse(getModel(client, modelId)).get("model_state");
+                if (state.equals(last)) {
+                    return;
+                }
+            } catch (ResponseException e) {
+                last = e.getMessage();
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted waiting for model " + modelId, e);
+            }
+        }
+        fail("model " + modelId + " did not reach " + state + " within 20s. last state: " + last);
     }
 
     private Response getModel(RestClient client, String modelId) throws IOException {
