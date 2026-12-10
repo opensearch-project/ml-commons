@@ -25,6 +25,8 @@
 
 ML Commons is the machine learning plugin for OpenSearch. It lets you connect to externally hosted models such as Amazon Bedrock, OpenAI and Cohere, run models inside your cluster, and build AI agents that use your OpenSearch data. Features such as semantic search, conversational search, and retrieval-augmented generation (RAG) are built on top of it.
 
+For developers, it gives a common way to add ML features to OpenSearch: it builds on open-source ML libraries and manages ML tasks and resources, so each feature does not have to build its own.
+
 ## Features
 
 * **Remote models**: Connect to externally hosted models, such as Amazon Bedrock, Amazon SageMaker, OpenAI, and Cohere, through connectors. Ready-to-use connector blueprints are in [docs/remote_inference_blueprints](docs/remote_inference_blueprints).
