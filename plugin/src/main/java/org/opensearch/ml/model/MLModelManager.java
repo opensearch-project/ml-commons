@@ -1281,7 +1281,10 @@ public class MLModelManager {
             false
         );
         ActionListener<MLDeployModelResponse> listener = ActionListener
-            .wrap(r -> log.debug("model deployed, response {}", r), e -> log.error("Failed to deploy model", e));
+            .wrap(
+                r -> log.debug("model deployed, response {}", r),
+                e -> log.error("Failed to deploy model {} after registering it", modelId, e)
+            );
         try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
             client.execute(MLDeployModelAction.INSTANCE, request, listener);
         }
