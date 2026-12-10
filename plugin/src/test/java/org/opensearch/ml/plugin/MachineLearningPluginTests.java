@@ -20,16 +20,27 @@ package org.opensearch.ml.plugin;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -38,19 +49,29 @@ import org.junit.rules.ExpectedException;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.action.get.GetAction;
+import org.opensearch.action.get.GetRequest;
+import org.opensearch.common.CheckedRunnable;
 import org.opensearch.common.lifecycle.LifecycleComponent;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.json.JsonXContent;
+import org.opensearch.common.xcontent.yaml.YamlXContent;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
+import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.identity.PluginSubject;
 import org.opensearch.indices.SystemIndexDescriptor;
 import org.opensearch.ingest.Processor;
 import org.opensearch.jobscheduler.spi.JobDocVersion;
 import org.opensearch.jobscheduler.spi.utils.LockService;
 import org.opensearch.ml.common.CommonValue;
+import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.common.spi.MLCommonsExtension;
 import org.opensearch.ml.common.spi.tools.Tool;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TokenCache;
 import org.opensearch.ml.engine.tools.MLModelTool;
 import org.opensearch.ml.jobs.MLJobRunner;
 import org.opensearch.ml.jobs.processors.MemoryRetentionJobProcessor;
@@ -58,6 +79,10 @@ import org.opensearch.ml.processor.MLInferenceIngestProcessor;
 import org.opensearch.ml.processor.MLInferenceSearchRequestProcessor;
 import org.opensearch.ml.processor.MLInferenceSearchResponseProcessor;
 import org.opensearch.ml.searchext.MLInferenceRequestParametersExtBuilder;
+import org.opensearch.ml.stats.MLNodeLevelStat;
+import org.opensearch.ml.stats.MLStat;
+import org.opensearch.ml.stats.MLStats;
+import org.opensearch.ml.stats.suppliers.CounterSupplier;
 import org.opensearch.plugins.ActionPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
 import org.opensearch.plugins.SearchPipelinePlugin;
@@ -68,6 +93,7 @@ import org.opensearch.searchpipelines.questionanswering.generative.GenerativeQAR
 import org.opensearch.searchpipelines.questionanswering.generative.GenerativeQAResponseProcessor;
 import org.opensearch.searchpipelines.questionanswering.generative.ext.GenerativeQAParamExtBuilder;
 import org.opensearch.threadpool.ExecutorBuilder;
+import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 
 public class MachineLearningPluginTests {
@@ -256,6 +282,10 @@ public class MachineLearningPluginTests {
         assertNotNull(settings);
         assertFalse(settings.isEmpty());
         assertTrue(settings.size() > 40); // Plugin has many settings
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS));
     }
 
     @Test
@@ -270,6 +300,57 @@ public class MachineLearningPluginTests {
         for (SystemIndexDescriptor descriptor : descriptors) {
             assertNotNull(descriptor.getIndexPattern());
             assertTrue(descriptor.getIndexPattern().startsWith(".plugins-ml") || descriptor.getIndexPattern().startsWith(".plugins-mcp"));
+        }
+    }
+
+    @Test
+    public void testAssignSubjectSetsTheSubjectOfThePluginClient() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(threadContext);
+        when(client.threadPool()).thenReturn(threadPool);
+        AtomicReference<String> subjectSeenByDelegate = new AtomicReference<>();
+        doAnswer(invocation -> {
+            subjectSeenByDelegate.set(threadContext.getTransient(TestSubject.MARKER));
+            return null;
+        }).when(client).execute(any(), any(), any());
+        // createComponents builds the client before it reads the environment, which this test leaves null.
+        assertThrows(
+            NullPointerException.class,
+            () -> plugin.createComponents(client, null, threadPool, null, null, null, null, null, null, null, null, null, null)
+        );
+
+        plugin.assignSubject(new TestSubject(threadContext));
+        plugin.pluginClient
+            .execute(GetAction.INSTANCE, new GetRequest(CommonValue.ML_MODEL_INDEX, "model-id"), ActionListener.wrap(r -> {}, e -> {}));
+
+        assertEquals("the action must run as the assigned subject", "ml-test-subject", subjectSeenByDelegate.get());
+    }
+
+    @Test
+    public void testAdditionalPermissionsNameOnlyKnownIndices() throws Exception {
+        Set<String> knownIndices = new HashSet<>();
+        for (Field field : CommonValue.class.getFields()) {
+            if (Modifier.isStatic(field.getModifiers()) && field.get(null) instanceof String value && value.startsWith(".")) {
+                knownIndices.add(value);
+            }
+        }
+        Map<String, Object> permissions;
+        try (
+            InputStream in = MachineLearningPlugin.class.getResourceAsStream("/plugin-additional-permissions.yml");
+            XContentParser parser = YamlXContent.yamlXContent
+                .createParser(NamedXContentRegistry.EMPTY, DeprecationHandler.THROW_UNSUPPORTED_OPERATION, in)
+        ) {
+            permissions = parser.map();
+        }
+
+        assertTrue(permissions.containsKey("cluster_permissions"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, List<String>>> indexPermissions = (List<Map<String, List<String>>>) permissions.get("index_permissions");
+        for (Map<String, List<String>> entry : indexPermissions) {
+            for (String pattern : entry.get("index_patterns")) {
+                assertTrue("not an ML Commons index: " + pattern, knownIndices.contains(pattern));
+            }
         }
     }
 
@@ -365,6 +446,114 @@ public class MachineLearningPluginTests {
             holder.close();
         } finally {
             MemoryRetentionJobProcessor.reset();
+        }
+    }
+
+    @Test
+    public void testToolSelectionSettingsRegisteredWithSafeDefaults() {
+        List<org.opensearch.common.settings.Setting<?>> settings = plugin.getSettings();
+
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_ENABLED));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID));
+        assertTrue(settings.contains(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT));
+
+        assertFalse(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_ENABLED.getDefault(Settings.EMPTY));
+        assertEquals("", MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID.getDefault(Settings.EMPTY));
+        assertEquals(5000L, MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT.getDefault(Settings.EMPTY).millis());
+    }
+
+    @Test
+    public void testOnlyTheSwitchModelAndTimeoutAreClusterSettings() {
+        // Pinned tools, top_k, min_pool_size and the growth cap are per agent, not cluster-wide.
+        long clusterLevel = plugin
+            .getSettings()
+            .stream()
+            .filter(setting -> setting.getKey().startsWith("plugins.ml_commons.tool_selection."))
+            .count();
+        assertEquals(3, clusterLevel);
+    }
+
+    @Test
+    public void testToolSelectionSettingKeys() {
+        assertEquals("plugins.ml_commons.tool_selection.enabled", MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_ENABLED.getKey());
+        assertEquals(
+            "plugins.ml_commons.tool_selection.embedding_model_id",
+            MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID.getKey()
+        );
+        assertEquals(
+            "plugins.ml_commons.tool_selection.search_timeout",
+            MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT.getKey()
+        );
+    }
+
+    @Test
+    public void testToolSelectionSettingsAreDynamic() {
+        assertTrue(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_ENABLED.isDynamic());
+        assertTrue(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID.isDynamic());
+        assertTrue(MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT.isDynamic());
+    }
+
+    @Test
+    public void testToolSelectionSearchTimeoutRejectsTooSmall() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT
+                .get(Settings.builder().put("plugins.ml_commons.tool_selection.search_timeout", "10ms").build())
+        );
+    }
+
+    @Test
+    public void incrementOAuth2Stat_countsEachTokenCacheEventInItsNodeLevelStat() {
+        Map<OAuth2TokenCache.Stat, MLNodeLevelStat> nodeLevelStats = Map
+            .of(
+                OAuth2TokenCache.Stat.TOKEN_REQUEST,
+                MLNodeLevelStat.ML_OAUTH2_TOKEN_REQUEST_COUNT,
+                OAuth2TokenCache.Stat.TOKEN_FAILURE,
+                MLNodeLevelStat.ML_OAUTH2_TOKEN_FAILURE_COUNT,
+                OAuth2TokenCache.Stat.CACHE_HIT,
+                MLNodeLevelStat.ML_OAUTH2_TOKEN_CACHE_HIT_COUNT,
+                OAuth2TokenCache.Stat.UNAUTHORIZED_RESPONSE,
+                MLNodeLevelStat.ML_OAUTH2_UNAUTHORIZED_RESPONSE_COUNT
+            );
+        Map<Enum, MLStat<?>> stats = new HashMap<>();
+        nodeLevelStats.values().forEach(stat -> stats.put(stat, new MLStat<>(false, new CounterSupplier())));
+        MLStats mlStats = new MLStats(stats);
+
+        // A different count per event, so that each event shows up in its own stat only.
+        OAuth2TokenCache.Stat[] events = OAuth2TokenCache.Stat.values();
+        for (int i = 0; i < events.length; i++) {
+            for (int j = 0; j <= i; j++) {
+                MachineLearningPlugin.incrementOAuth2Stat(mlStats, events[i]);
+            }
+        }
+
+        for (int i = 0; i < events.length; i++) {
+            assertEquals((long) i + 1, mlStats.getStat(nodeLevelStats.get(events[i])).getValue());
+        }
+    }
+
+    /** Runs its body in a stashed context that carries a marker, as a real plugin subject runs it as the plugin. */
+    private static final class TestSubject implements PluginSubject {
+
+        static final String MARKER = "ml-test-subject-marker";
+
+        private final ThreadContext threadContext;
+
+        TestSubject(ThreadContext threadContext) {
+            this.threadContext = threadContext;
+        }
+
+        @Override
+        public Principal getPrincipal() {
+            return () -> "plugin:ml-test";
+        }
+
+        @Override
+        public <E extends Exception> void runAs(CheckedRunnable<E> runnable) throws E {
+            try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+                threadContext.putTransient(MARKER, "ml-test-subject");
+                runnable.run();
+            }
         }
     }
 }

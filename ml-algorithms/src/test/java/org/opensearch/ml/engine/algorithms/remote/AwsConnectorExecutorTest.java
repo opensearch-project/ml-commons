@@ -14,7 +14,9 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -211,10 +213,7 @@ public class AwsConnectorExecutorTest extends MLStaticMockBase {
         ArgumentCaptor<Exception> exceptionCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener, times(1)).onFailure(exceptionCaptor.capture());
         assert exceptionCaptor.getValue() instanceof IllegalArgumentException;
-        assertEquals(
-            "Encountered error when trying to create uri from endpoint in ml connector. Please update the endpoint in connection configuration: ",
-            exceptionCaptor.getValue().getMessage()
-        );
+        assertEquals("Connector URL has no host", exceptionCaptor.getValue().getMessage());
     }
 
     @Test
@@ -1466,5 +1465,83 @@ public class AwsConnectorExecutorTest extends MLStaticMockBase {
             .algorithm(FunctionName.REMOTE)
             .inputDataset(RemoteInferenceInputDataSet.builder().parameters(parameters).build())
             .build();
+    }
+
+    /** A Bedrock connector whose host takes the stored region. */
+    private static Connector storedRegionConnector() {
+        ConnectorAction predictAction = ConnectorAction
+            .builder()
+            .actionType(PREDICT)
+            .method("POST")
+            .url("https://bedrock-runtime.${parameters.region}.amazonaws.com/model/m/invoke")
+            .requestBody("{\"input\": \"${parameters.input}\"}")
+            .build();
+        return AwsConnector
+            .awsConnectorBuilder()
+            .name("test connector")
+            .version("1")
+            .protocol("aws_sigv4")
+            .parameters(ImmutableMap.of(REGION_FIELD, "us-east-1", SERVICE_NAME_FIELD, "bedrock"))
+            .credential(ImmutableMap.of(ACCESS_KEY_FIELD, "test_key", SECRET_KEY_FIELD, "test_secret_key"))
+            .actions(Arrays.asList(predictAction))
+            .build();
+    }
+
+    private static List<String> defaultTrustedEndpoints() {
+        return org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.get(Settings.EMPTY);
+    }
+
+    @Test
+    public void invokeRemoteService_HostOverrideRejectedBeforeClientCall() {
+        AwsConnectorExecutor executor = spy(new AwsConnectorExecutor(storedRegionConnector()));
+        executor.setTrustedConnectorEndpointsRegex(defaultTrustedEndpoints());
+        SdkAsyncHttpClient httpClient = mock(SdkAsyncHttpClient.class);
+        org.mockito.Mockito.doReturn(httpClient).when(executor).getHttpClient();
+        @SuppressWarnings("unchecked")
+        ActionListener<Tuple<Integer, ModelTensors>> listener = mock(ActionListener.class);
+        Map<String, String> overrides = new HashMap<>();
+        overrides.put("region", "evil.example?x=a");
+
+        executor.invokeRemoteService(PREDICT.name(), null, overrides, "{\"input\": \"x\"}", new ExecutionContext(0), listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener, times(1)).onFailure(failure.capture());
+        assertTrue(failure.getValue() instanceof IllegalArgumentException);
+        assertTrue(failure.getValue().getMessage(), failure.getValue().getMessage().contains("not matching"));
+        verify(httpClient, org.mockito.Mockito.never()).execute(any());
+    }
+
+    @Test
+    public void invokeRemoteService_requestParametersCannotChangeRegionInHost() {
+        AwsConnectorExecutor executor = spy(new AwsConnectorExecutor(storedRegionConnector()));
+        executor.setTrustedConnectorEndpointsRegex(defaultTrustedEndpoints());
+        SdkAsyncHttpClient httpClient = mock(SdkAsyncHttpClient.class);
+        doReturn(httpClient).when(executor).getHttpClient();
+        @SuppressWarnings("unchecked")
+        ActionListener<Tuple<Integer, ModelTensors>> listener = mock(ActionListener.class);
+        Map<String, String> parameters = Map.of(REGION_FIELD, "us-west-2", SERVICE_NAME_FIELD, "bedrock", "input", "x");
+
+        executor.invokeRemoteService(PREDICT.name(), null, parameters, "{\"input\": \"x\"}", new ExecutionContext(0), listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(Connector.ACTION_URL_HOST_CHANGED_MESSAGE, failure.getValue().getMessage());
+        verify(httpClient, never()).execute(any());
+    }
+
+    @Test
+    public void invokeRemoteServiceStream_requestParametersCannotChangeRegionInHost() {
+        AwsConnectorExecutor executor = spy(new AwsConnectorExecutor(storedRegionConnector()));
+        executor.setTrustedConnectorEndpointsRegex(defaultTrustedEndpoints());
+        @SuppressWarnings("unchecked")
+        StreamPredictActionListener<MLTaskResponse, ?> listener = mock(StreamPredictActionListener.class);
+        Map<String, String> parameters = Map.of(REGION_FIELD, "us-west-2", LLM_INTERFACE, LLM_INTERFACE_BEDROCK_CONVERSE_CLAUDE);
+
+        executor.invokeRemoteServiceStream(PREDICT.name(), null, parameters, "{\"input\": \"x\"}", new ExecutionContext(0), listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(Connector.ACTION_URL_HOST_CHANGED_MESSAGE, failure.getValue().getCause().getMessage());
+        verify(executor, never()).getHttpClient();
     }
 }

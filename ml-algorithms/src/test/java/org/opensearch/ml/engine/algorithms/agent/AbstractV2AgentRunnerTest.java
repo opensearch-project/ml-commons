@@ -23,7 +23,9 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.CommonValue;
+import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.MLMemoryType;
+import org.opensearch.ml.common.agent.LLMSpec;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLAgentModelSpec;
 import org.opensearch.ml.common.agent.TokenUsage;
@@ -117,6 +119,8 @@ public class AbstractV2AgentRunnerTest {
     @Before
     public void setUp() {
         MockitoAnnotations.openMocks(this);
+        // parseToUnifiedMessages is concrete: let it delegate to the stubbed parseToUnifiedMessage, as in production.
+        when(modelProvider.parseToUnifiedMessages(anyString())).thenCallRealMethod();
         settings = Settings.builder().build();  // Create real Settings instance - cannot mock final class
         runner = new TestV2AgentRunner(client, settings, clusterService, xContentRegistry, toolFactories, sdkClient, encryptor);
     }
@@ -661,7 +665,42 @@ public class AbstractV2AgentRunnerTest {
     }
 
     @Test
-    public void testExtractAssistantMessage_ParseToUnifiedFails() {
+    public void testExtractAssistantMessage_NoMessageIsAnEmptyReplyWhenTheProviderSaysSo() {
+        Map<String, Object> dataMap = new HashMap<>();
+        ModelTensor tensor = ModelTensor.builder().dataAsMap(dataMap).build();
+        ModelTensors tensors = ModelTensors.builder().mlModelTensors(List.of(tensor)).build();
+        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(List.of(tensors)).build();
+
+        when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(null);
+        when(modelProvider.isEmptyReply(dataMap)).thenReturn(true);
+        when(modelProvider.extractFinishReason(dataMap)).thenReturn("length");
+
+        try {
+            runner.extractAssistantMessage(output, modelProvider);
+            fail("Should throw EmptyModelResponseException when the provider reports an empty reply");
+        } catch (EmptyModelResponseException e) {
+            assertEquals("length", e.getFinishReason());
+            assertFalse(e.isRetryable());
+        }
+    }
+
+    @Test
+    public void testExtractAssistantMessage_NoMessageWithAFinishReasonIsStillAFormatError() {
+        // e.g. llm_response_exclude_path stripped the message: the provider doesn't call that an empty reply
+        Map<String, Object> dataMap = new HashMap<>();
+        ModelTensor tensor = ModelTensor.builder().dataAsMap(dataMap).build();
+        ModelTensors tensors = ModelTensors.builder().mlModelTensors(List.of(tensor)).build();
+        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(List.of(tensors)).build();
+
+        when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(null);
+        when(modelProvider.extractFinishReason(dataMap)).thenReturn("stop");
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> runner.extractAssistantMessage(output, modelProvider));
+        assertTrue(e.getMessage().contains("ModelProvider failed to extract message from response"));
+    }
+
+    @Test
+    public void testExtractAssistantMessage_EmptyReply() {
         // Arrange
         Map<String, Object> dataMap = new HashMap<>();
         ModelTensor tensor = ModelTensor.builder().dataAsMap(dataMap).build();
@@ -671,14 +710,35 @@ public class AbstractV2AgentRunnerTest {
         String messageJson = "{\"role\":\"assistant\",\"content\":[]}";
         when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(messageJson);
         when(modelProvider.parseToUnifiedMessage(messageJson)).thenReturn(null);
+        when(modelProvider.isEmptyReply(dataMap)).thenReturn(true);
 
-        // Act & Assert
+        when(modelProvider.extractFinishReason(dataMap)).thenReturn("stop");
+
+        // Act & Assert: a parsed-but-empty reply is reported as an empty response, with the provider's finish reason
         try {
             runner.extractAssistantMessage(output, modelProvider);
-            fail("Should throw IllegalStateException when parsing fails");
-        } catch (IllegalStateException e) {
-            assertTrue(e.getMessage().contains("ModelProvider failed to parse message JSON"));
+            fail("Should throw EmptyModelResponseException when the reply has no text and no tool calls");
+        } catch (EmptyModelResponseException e) {
+            assertEquals("stop", e.getFinishReason());
+            assertTrue(e.getMessage().startsWith("The model returned an empty response"));
+            assertTrue(e.isRetryable());
         }
+    }
+
+    @Test
+    public void testExtractAssistantMessage_UnparseableMessageIsAFormatError() {
+        // e.g. an OpenAI-compatible server returning content as an array of parts
+        Map<String, Object> dataMap = new HashMap<>();
+        ModelTensor tensor = ModelTensor.builder().dataAsMap(dataMap).build();
+        ModelTensors tensors = ModelTensors.builder().mlModelTensors(List.of(tensor)).build();
+        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(List.of(tensors)).build();
+
+        String messageJson = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}";
+        when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(messageJson);
+        when(modelProvider.parseToUnifiedMessage(messageJson)).thenReturn(null);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> runner.extractAssistantMessage(output, modelProvider));
+        assertTrue(e.getMessage().contains("ModelProvider failed to parse message JSON"));
     }
 
     // ==================== Tests for buildLLMParams ====================
@@ -1008,5 +1068,46 @@ public class AbstractV2AgentRunnerTest {
         runner.runV2(mlAgent, params, listener, channel, null, new ArrayList<>());
 
         verify(listener).onFailure(any(IllegalStateException.class));
+    }
+
+    // ==================== Tests for applyPromptCache ====================
+
+    @Test
+    public void testApplyPromptCache_FlagSet_DelegatesToProvider() {
+        Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
+        when(mlAgent.getLlm()).thenReturn(LLMSpec.builder().modelId("model-id").parameters(modelParameters).build());
+        when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
+        Map<String, String> llmParams = new HashMap<>();
+        List<Message> messages = List.of(new Message());
+
+        runner.applyPromptCache(mlAgent, llmParams, messages, modelProvider);
+
+        verify(modelProvider).applyPromptCache(llmParams, messages, MLAgentType.CONVERSATIONAL_V2, modelParameters);
+    }
+
+    @Test
+    public void testApplyPromptCache_NoFlag_StillDelegatesSoProviderValidates() {
+        // The provider gates each flag and validates the cache settings, so the runner always delegates.
+        Map<String, String> modelParameters = Map.of("max_tokens", "100");
+        when(mlAgent.getLlm()).thenReturn(LLMSpec.builder().modelId("model-id").parameters(modelParameters).build());
+        when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
+        Map<String, String> llmParams = new HashMap<>();
+        List<Message> messages = List.of(new Message());
+
+        runner.applyPromptCache(mlAgent, llmParams, messages, modelProvider);
+
+        verify(modelProvider).applyPromptCache(llmParams, messages, MLAgentType.CONVERSATIONAL_V2, modelParameters);
+    }
+
+    @Test
+    public void testApplyPromptCache_NoLlmSpec_DelegatesWithNullParameters() {
+        when(mlAgent.getLlm()).thenReturn(null);
+        when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
+        Map<String, String> llmParams = new HashMap<>();
+        List<Message> messages = List.of(new Message());
+
+        runner.applyPromptCache(mlAgent, llmParams, messages, modelProvider);
+
+        verify(modelProvider).applyPromptCache(llmParams, messages, MLAgentType.CONVERSATIONAL_V2, null);
     }
 }
