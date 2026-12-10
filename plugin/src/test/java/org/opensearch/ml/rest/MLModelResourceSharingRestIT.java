@@ -411,23 +411,8 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     }
 
     private String registerModelAs(RestClient client) throws IOException {
-        // No legacy access-mode parameters: ml-commons rejects them unless model_access_control_enabled is on, and
-        // under resource sharing the model's own sharing record authorizes access, so the legacy mode is irrelevant.
-        MLRegisterModelGroupInput groupInput = createRegisterModelGroupInput(
-            "rs_group_" + randomAlphaOfLength(6).toLowerCase(Locale.ROOT),
-            null,
-            null,
-            null
-        );
-        Response groupResponse = TestHelper
-            .makeRequest(client, "POST", "_plugins/_ml/model_groups/_register", null, TestHelper.toHttpEntity(groupInput), null);
-        String modelGroupId = (String) parseResponse(groupResponse).get("model_group_id");
-        assertNotNull(modelGroupId);
+        String modelGroupId = registerModelGroupAs(client);
         lastModelGroupId = modelGroupId;
-        // The group's sharing record is written by an index listener after the REST call returns. Registering a model
-        // into the group authorizes against that record, and a missing one surfaces as a 500 rather than a deny, so
-        // wait for the group to be readable by its owner before continuing.
-        awaitReadable(client, "_plugins/_ml/model_groups/" + modelGroupId, modelGroupId);
 
         TextEmbeddingModelConfig config = TextEmbeddingModelConfig
             .builder()
@@ -527,7 +512,10 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
             );
     }
 
+    /** Registers a model group and waits until its sharing record, which an index listener writes, lets the owner read it. */
     private String registerModelGroupAs(RestClient client) throws IOException {
+        // No legacy access-mode parameters: ml-commons rejects them unless model_access_control_enabled is on, and
+        // under resource sharing the model's own sharing record authorizes access, so the legacy mode is irrelevant.
         MLRegisterModelGroupInput groupInput = createRegisterModelGroupInput(
             "rs_group_" + randomAlphaOfLength(6).toLowerCase(Locale.ROOT),
             null,

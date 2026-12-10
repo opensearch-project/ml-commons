@@ -343,8 +343,7 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         }
         String newModelGroupId = (Strings.hasLength(updateModelInput.getModelGroupId())
             && !Objects.equals(updateModelInput.getModelGroupId(), mlModel.getModelGroupId())) ? updateModelInput.getModelGroupId() : null;
-        // The model's sharing record takes its parent group when the record is created and keeps it on update, so a move
-        // would leave the old group's sharees with access and deny the new group's.
+        // The security plugin keeps a model's sharing record on its original group, so a move would not move its access
         if (newModelGroupId != null && shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
             wrappedListener
                 .onFailure(
