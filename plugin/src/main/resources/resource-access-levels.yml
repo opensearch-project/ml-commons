@@ -21,6 +21,7 @@ resource_types:
         - "cluster:admin/opensearch/ml/models/get"
         - "cluster:admin/opensearch/ml/predict"
         - "cluster:admin/opensearch/ml/predict/stream"
+        - "cluster:admin/opensearch/ml/tasks/get"
 
     ml_read_write:
       allowed_actions:
@@ -32,6 +33,8 @@ resource_types:
         - "cluster:admin/opensearch/ml/deploy_model"
         - "cluster:admin/opensearch/ml/undeploy_model"
         - "cluster:admin/opensearch/ml/undeploy_models"
+        - "cluster:admin/opensearch/ml/tasks/get"
+        - "cluster:admin/opensearch/ml/tasks/cancel"
 
     ml_full_access:
       allowed_actions:
