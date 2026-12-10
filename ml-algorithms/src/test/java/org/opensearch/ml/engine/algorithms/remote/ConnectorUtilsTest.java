@@ -502,6 +502,40 @@ public class ConnectorUtilsTest {
     }
 
     @Test
+    public void testGetTask_vertexAIBatchEndpointMissingV1_doesNotEchoTheEndpoint() {
+        // The endpoint is resolved against the connector parameters, so it can carry a secret.
+        Connector connector = HttpConnector
+            .builder()
+            .name("test")
+            .protocol("google_cloud")
+            .version("1")
+            .credential(Map.of("private_key", "pk", "client_email", "sa@p.iam.gserviceaccount.com"))
+            .parameters(Map.of("api_key", "SECRET"))
+            .actions(
+                new ArrayList<>(
+                    List
+                        .of(
+                            ConnectorAction
+                                .builder()
+                                .actionType(ConnectorAction.ActionType.BATCH_PREDICT)
+                                .method("POST")
+                                .url("https://us-central1-aiplatform.googleapis.com/batchPredictionJobs?key=${parameters.api_key}")
+                                .requestBody("{}")
+                                .build()
+                        )
+                )
+            )
+            .build();
+
+        IllegalArgumentException e = org.junit.Assert
+            .assertThrows(IllegalArgumentException.class, () -> ConnectorUtils.createConnectorAction(connector, BATCH_PREDICT_STATUS));
+        assertEquals(
+            "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment to derive the status/cancel URL",
+            e.getMessage()
+        );
+    }
+
+    @Test
     public void createConnectorAction_statusAndCancelUseTheBatchPredictHost() throws IOException {
         String bedrockUrl = "https://bedrock.${parameters.region}.amazonaws.com/model-invocation-job";
         Map<String, String> job = Map.of("id", "batch_1", "region", "us-west-2", "processedJobArn", "job-1");
