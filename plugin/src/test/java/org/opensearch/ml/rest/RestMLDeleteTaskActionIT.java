@@ -6,10 +6,13 @@
 package org.opensearch.ml.rest;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Rule;
 import org.junit.rules.ExpectedException;
+import org.opensearch.client.ResponseException;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.utils.TestHelper;
 
 public class RestMLDeleteTaskActionIT extends MLCommonsRestTestCase {
 
@@ -32,5 +35,28 @@ public class RestMLDeleteTaskActionIT extends MLCommonsRestTestCase {
                 assertNull(e);
             }
         }, true);
+    }
+
+    public void testDeleteRunningTask_ReturnsBadRequest() throws IOException, InterruptedException {
+        AtomicReference<String> taskId = new AtomicReference<>();
+        trainAsyncWithSample(trainResult -> taskId.set((String) trainResult.get("task_id")), true);
+        assertNotNull(taskId.get());
+        waitForTask(taskId.get(), MLTaskState.COMPLETED);
+        // Put the task back in RUNNING, as a task is while its work is in progress.
+        TestHelper
+            .makeRequest(
+                client(),
+                "POST",
+                "/.plugins-ml-task/_update/" + taskId.get() + "?refresh=true",
+                null,
+                "{\"doc\": {\"state\": \"RUNNING\"}}",
+                null
+            );
+
+        ResponseException e = expectThrows(ResponseException.class, () -> deleteTask(client(), taskId.get(), r -> {}));
+
+        assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(TestHelper.httpEntityToString(e.getResponse().getEntity()).contains("Task cannot be deleted in running state"));
+        getTask(client(), taskId.get(), task -> assertEquals(MLTaskState.RUNNING.name(), task.get("state")));
     }
 }
