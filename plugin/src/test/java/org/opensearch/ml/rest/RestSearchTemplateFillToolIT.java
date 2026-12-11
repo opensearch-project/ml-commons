@@ -66,6 +66,9 @@ public class RestSearchTemplateFillToolIT extends MLCommonsRestTestCase {
     private static final String OPENAI_FILTER = "$.choices[0].message.content";
 
     private static final String FALLBACK_MARKER = "FALLBACK_DSL_WRITTEN_BY_MODEL";
+    // A question with this word makes the mock write a bare match_all in the direct-DSL fallback.
+    private static final String MATCH_ALL_MARKER = "matchall";
+    private static final String MATCH_ALL_DSL = "{\"size\":3,\"query\":{\"match_all\":{}}}";
     private static final String FALLBACK_DSL = "{\"query\":{\"match\":{\"title\":\"" + FALLBACK_MARKER + "\"}},\"size\":3}";
 
     // The blog's product template: required query_text and size, optional category filter and sort.
@@ -159,6 +162,41 @@ public class RestSearchTemplateFillToolIT extends MLCommonsRestTestCase {
         // The forced fill call, then the fallback call with no tool config.
         assertEquals(2, llmRequests.size());
         assertFalse(llmRequests.get(1).containsKey("toolConfig"));
+    }
+
+    public void testDecline_lexicalFallbackPolicy_replacesMatchAll() throws IOException {
+        String question = MATCH_ALL_MARKER + " average price of shoes";
+
+        // Default policy: the model's match_all is returned as is.
+        String agentId = registerFillAgent(bedrockModelId, BEDROCK, List.of(PRODUCT_TEMPLATE), BEDROCK_FILTER);
+        assertEquals(JSON.fromJson(MATCH_ALL_DSL, Map.class), JSON.fromJson(execute(agentId, question, INDEX), Map.class));
+
+        // Lexical policy: the template tool passes it to its fallback, which searches for the question instead.
+        agentId = registerFillAgent(
+            bedrockModelId,
+            BEDROCK,
+            List.of(PRODUCT_TEMPLATE),
+            BEDROCK_FILTER,
+            Map.of("fallback_policy", "lexical")
+        );
+        String result = execute(agentId, question, INDEX);
+        Map<String, Object> expected = JSON
+            .fromJson(
+                "{\"size\":3,\"query\":{\"multi_match\":{\"query\":\"" + question + "\",\"_name\":\"query_planning_lexical_fallback\"}}}",
+                Map.class
+            );
+        assertEquals(expected, JSON.fromJson(result, Map.class));
+
+        // The query names no fields, so it also runs against the keyword and float fields, and it still
+        // returns only the documents that match the question, each marked with the fallback's name.
+        Response response = TestHelper.makeRequest(client(), "POST", "/" + INDEX + "/_search", null, result, null);
+        List<Map<String, Object>> hits = (List<Map<String, Object>>) ((Map<String, Object>) parseResponseToMap(response).get("hits"))
+            .get("hits");
+        assertEquals(3, hits.size());
+        for (Map<String, Object> hit : hits) {
+            assertTrue(((String) ((Map<String, Object>) hit.get("_source")).get("title")).contains("shoes"));
+            assertEquals(List.of("query_planning_lexical_fallback"), hit.get("matched_queries"));
+        }
     }
 
     public void testInvalidFill_fallsBack() throws IOException {
@@ -468,7 +506,17 @@ public class RestSearchTemplateFillToolIT extends MLCommonsRestTestCase {
 
     private String registerFillAgent(String modelId, String llmInterface, List<String> templateIds, String responseFilter)
         throws IOException {
-        Map<String, String> parameters = new LinkedHashMap<>();
+        return registerFillAgent(modelId, llmInterface, templateIds, responseFilter, Map.of());
+    }
+
+    private String registerFillAgent(
+        String modelId,
+        String llmInterface,
+        List<String> templateIds,
+        String responseFilter,
+        Map<String, String> extraParameters
+    ) throws IOException {
+        Map<String, String> parameters = new LinkedHashMap<>(extraParameters);
         parameters.put("model_id", modelId);
         parameters.put("_llm_interface", llmInterface);
         if (responseFilter != null) {
@@ -579,7 +627,7 @@ public class RestSearchTemplateFillToolIT extends MLCommonsRestTestCase {
             reply = Map.of("toolUse", Map.of("toolUseId", "tooluse_1", "name", tool, "input", fill(userText, schema)));
             stopReason = "tool_use";
         } else {
-            reply = Map.of("text", FALLBACK_DSL);
+            reply = Map.of("text", userText.contains(MATCH_ALL_MARKER) ? MATCH_ALL_DSL : FALLBACK_DSL);
             stopReason = "end_turn";
         }
         return Map

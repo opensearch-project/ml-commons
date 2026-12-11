@@ -1903,4 +1903,74 @@ public class QueryPlanningToolTests {
         assertNull(tool.getFallbackQuery());
     }
 
+    private String runWithLexicalPolicy(String modelOutput, boolean withParser) throws Exception {
+        mockSampleDoc();
+        mockGetIndexMapping();
+        doAnswer(invocation -> {
+            ActionListener<String> listener = invocation.getArgument(1);
+            listener.onResponse(modelOutput);
+            return null;
+        }).when(queryGenerationTool).run(any(), any());
+
+        QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
+        tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
+        // The factory's parser extracts a JSON object and defaults to match_all when there is none
+        tool.setOutputParser(withParser ? factory.create(new HashMap<>(Map.of(MODEL_ID_FIELD, "test_model_id"))).getOutputParser() : null);
+        final CompletableFuture<Object> future = new CompletableFuture<>();
+        ActionListener<Object> listener = ActionListener.wrap(future::complete, future::completeExceptionally);
+        validParams.put("question", "大别山位于哪个省？");
+        validParams.put(INDEX_NAME_FIELD, "testIndex");
+        tool.run(validParams, listener);
+        actionListenerCaptor.getValue().onResponse(getIndexResponse);
+        Object result = future.get();
+        return result instanceof String ? (String) result : gson.toJson(result);
+    }
+
+    private static final String LEXICAL_QUERY = "{\"multi_match\":{\"query\":\"大别山位于哪个省？\",\"_name\":\"query_planning_lexical_fallback\"}}";
+
+    private static void assertLexicalFallback(String result, int size) {
+        Map<String, Object> expected = gson.fromJson("{\"size\":" + size + ",\"query\":" + LEXICAL_QUERY + "}", Map.class);
+        assertEquals(expected, gson.fromJson(result, Map.class));
+    }
+
+    @Test
+    public void testLexicalPolicy_ModelReturnsMatchAll_ReplacedAndRestOfBodyKept() throws Exception {
+        assertLexicalFallback(runWithLexicalPolicy("{\"size\":5,\"query\":{\"match_all\":{}}}", true), 5);
+        assertLexicalFallback(runWithLexicalPolicy("{\"size\":5,\"query\":{\"match_all\":{}}}", false), 5);
+    }
+
+    @Test
+    public void testLexicalPolicy_ModelReturnsNothingOrNoJson_Replaced() throws Exception {
+        assertLexicalFallback(runWithLexicalPolicy("", true), 10);
+        assertLexicalFallback(runWithLexicalPolicy("I could not find a relevant field.", true), 10);
+    }
+
+    @Test
+    public void testLexicalPolicy_PlannedQueryIsKept() throws Exception {
+        String planned = "{\"size\":10,\"query\":{\"match\":{\"text\":\"大别山\"}}}";
+        assertEquals(planned, runWithLexicalPolicy(planned, false));
+        // match_all inside a larger query is a planned query, not a fallback
+        String filtered = "{\"query\":{\"bool\":{\"must\":[{\"match_all\":{}}],\"filter\":[{\"term\":{\"lang\":\"zh\"}}]}}}";
+        assertEquals(filtered, runWithLexicalPolicy(filtered, false));
+    }
+
+    @Test
+    public void testLexicalPolicy_BlankQuestion_MatchAllIsKept() {
+        QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
+        tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
+        String matchAll = "{\"size\":10,\"query\":{\"match_all\":{}}}";
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, " "));
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, null));
+    }
+
+    @Test
+    public void testFactory_FallbackPolicy() {
+        Map<String, Object> params = new HashMap<>();
+        params.put(MODEL_ID_FIELD, "test_model_id");
+        assertEquals(QueryPlanningTool.FALLBACK_POLICY_MATCH_ALL, factory.create(new HashMap<>(params)).getFallbackPolicy());
+        params.put(QueryPlanningTool.FALLBACK_POLICY_FIELD, "lexical");
+        assertEquals(QueryPlanningTool.FALLBACK_POLICY_LEXICAL, factory.create(new HashMap<>(params)).getFallbackPolicy());
+        params.put(QueryPlanningTool.FALLBACK_POLICY_FIELD, "bm25");
+        assertThrows(IllegalArgumentException.class, () -> factory.create(new HashMap<>(params)));
+    }
 }
