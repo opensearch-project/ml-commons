@@ -6,6 +6,7 @@
 package org.opensearch.ml.engine.algorithms.remote.oauth2;
 
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 
 import java.util.function.BooleanSupplier;
@@ -17,7 +18,8 @@ import org.opensearch.core.rest.RestStatus;
  * The cluster setting, or settings, a token request and the token it obtains are subject to, read live: before a
  * credential is read, before the token request is sent, when its token arrives and whenever a handle's value is read.
  * Closed, it names the setting that is off. Which setting that is depends on the connector: {@code connector.auth_enabled}
- * for an {@code auth_config} a request wrote, {@code connector.vertexai_enabled} for a legacy {@code google_cloud} identity.
+ * for an {@code auth_config} a request wrote, {@code connector.vertexai_enabled} for a legacy {@code google_cloud} identity,
+ * and {@code connector.vertexai_adc_enabled} as well when that identity is the node's application default credentials.
  */
 @FunctionalInterface
 public interface Gate {
@@ -44,6 +46,9 @@ public interface Gate {
         }
         if (ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE.equals(refusal.getMessage())) {
             return "vertexai_disabled";
+        }
+        if (ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE.equals(refusal.getMessage())) {
+            return "vertexai_adc_disabled";
         }
         return "gate_closed";
     }

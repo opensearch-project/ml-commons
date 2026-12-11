@@ -12,6 +12,7 @@ import static org.opensearch.ml.common.CommonValue.BACKEND_ROLES_FIELD;
 import static org.opensearch.ml.common.CommonValue.DESCRIPTION_FIELD;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_ACCESS_CONTROL_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.utils.TestHelper.clusterSetting;
 
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -1093,6 +1095,79 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
                 );
             return null;
         }).when(connectorAccessControlHelper).getConnector(any(), any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    /** An update that sets only parameters, so no protocol, and turns a service account connector into an ADC one. */
+    private static MLCreateConnectorInput switchToAdc() {
+        return MLCreateConnectorInput
+            .builder()
+            .updateConnector(true)
+            .parameters(Map.of(GoogleCloudConnector.AUTH_MODE_FIELD, GoogleCloudConnector.AUTH_MODE_ADC))
+            .credential(Map.of("note", "x"))
+            .build();
+    }
+
+    @Test
+    public void testUpdateConnectorRejectsParametersOnlySwitchToAdcWhileAdcSettingOff() {
+        stubStoredGoogleCloudConnector(null);
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(false);
+        when(updateRequest.getUpdateContent()).thenReturn(switchToAdc());
+        doReturn(true).when(connectorAccessControlHelper).validateConnectorAccess(any(Client.class), any(Connector.class));
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertTrue(captor.getValue() instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) captor.getValue()).status());
+        assertEquals(ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE, captor.getValue().getMessage());
+        verify(client, never()).update(any(UpdateRequest.class), isA(ActionListener.class));
+        verify(client, never()).index(any(IndexRequest.class), isA(ActionListener.class));
+    }
+
+    @Test
+    public void testUpdateConnectorAllowsParametersOnlySwitchToAdcWhileAdcSettingOn() {
+        stubStoredGoogleCloudConnector(null);
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(true);
+        when(updateRequest.getUpdateContent()).thenReturn(switchToAdc());
+        doReturn(true).when(connectorAccessControlHelper).validateConnectorAccess(any(Client.class), any(Connector.class));
+        stubSearchReturnsNoModels();
+        stubUpdateSucceeds();
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        verify(actionListener).onResponse(any(UpdateResponse.class));
+    }
+
+    /** A stored ADC connector is left alone while the setting is off; it is refused before every token request instead. */
+    @Test
+    public void testUpdateConnectorAllowsUnrelatedUpdateToStoredAdcConnectorWhileAdcSettingOff() {
+        when(mlFeatureEnabledSetting.isVertexAIConnectorEnabled()).thenReturn(true);
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(false);
+        doAnswer(invocation -> {
+            ActionListener<Connector> listener = invocation.getArgument(5);
+            listener
+                .onResponse(
+                    GoogleCloudConnector
+                        .googleCloudConnectorBuilder()
+                        .name("gcp")
+                        .version("1")
+                        .protocol(ConnectorProtocols.GOOGLE_CLOUD)
+                        .parameters(new HashMap<>(Map.of(GoogleCloudConnector.AUTH_MODE_FIELD, GoogleCloudConnector.AUTH_MODE_ADC)))
+                        .actions(googleCloudActions(null))
+                        .build()
+                );
+            return null;
+        }).when(connectorAccessControlHelper).getConnector(any(), any(), any(), any(), any(), any(), anyBoolean());
+        when(updateRequest.getUpdateContent())
+            .thenReturn(MLCreateConnectorInput.builder().updateConnector(true).description("an unrelated edit").build());
+        doReturn(true).when(connectorAccessControlHelper).validateConnectorAccess(any(Client.class), any(Connector.class));
+        stubSearchReturnsNoModels();
+        stubUpdateSucceeds();
+
+        updateConnectorTransportAction.doExecute(task, updateRequest, actionListener);
+
+        verify(actionListener).onResponse(any(UpdateResponse.class));
     }
 
     @Test

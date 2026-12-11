@@ -124,6 +124,23 @@ For ADC / Workload Identity mode, set `"auth_mode": "adc"` in `parameters` and l
 expressed only with the `protocol: google_cloud` form and `auth_mode: adc`; it has no `auth_config`
 form.
 
+ADC also needs `plugins.ml_commons.connector.vertexai_adc_enabled`, which is off by default, on top of
+`plugins.ml_commons.connector.vertexai_enabled`. ADC mints tokens for the node's own identity, so it is
+turned on separately by whoever manages the cluster settings:
+
+```json
+PUT /_cluster/settings
+{
+    "persistent": {
+        "plugins.ml_commons.connector.vertexai_adc_enabled": true
+    }
+}
+```
+
+While it is off, creating an ADC connector, or updating a connector to `auth_mode: adc`, fails with
+`403`, and an existing ADC connector fails with `403` on every request. A service-account connector
+does not need it.
+
 ## 3. Register and deploy the model
 
 Register and deploy the model as in the

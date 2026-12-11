@@ -47,7 +47,8 @@ public final class GoogleAdcAuthorizationProvider implements AuthorizationProvid
 
     /**
      * @param scopes the scopes the credentials are created for
-     * @param gate the setting the connector runs under, {@code plugins.ml_commons.connector.vertexai_enabled}
+     * @param gate the settings the connector runs under, {@code plugins.ml_commons.connector.vertexai_enabled} and
+     *     {@code plugins.ml_commons.connector.vertexai_adc_enabled}
      */
     public GoogleAdcAuthorizationProvider(List<String> scopes, Gate gate) {
         this(scopes, gate, System::nanoTime);

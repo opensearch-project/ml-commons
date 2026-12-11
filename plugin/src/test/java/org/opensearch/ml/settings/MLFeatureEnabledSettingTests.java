@@ -42,6 +42,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_STR
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_UNIFIED_AGENT_API_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED;
 
 import java.util.Set;
@@ -96,6 +97,7 @@ public class MLFeatureEnabledSettingTests {
                             ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED,
                             ML_COMMONS_MEMORY_RETENTION_ENABLED,
                             ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED,
+                            ML_COMMONS_VERTEXAI_ADC_ENABLED,
                             ML_COMMONS_MUTUAL_TLS_ENABLED,
                             ML_COMMONS_MCP_CONNECTOR_ENABLED,
                             ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED,

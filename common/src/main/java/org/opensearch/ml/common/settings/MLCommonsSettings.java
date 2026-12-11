@@ -662,6 +662,20 @@ public final class MLCommonsSettings {
         "The Vertex AI (google_cloud) connector is not enabled. To enable it, please update the cluster setting "
             + ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.getKey();
 
+    // Feature flag for application default credentials on google_cloud connectors (auth_mode: adc). Disabled by
+    // default (opt-in), and needed on top of connector.vertexai_enabled: ADC mints tokens for the node's own identity,
+    // so whoever controls cluster settings, not the connector author, decides whether connectors may use it.
+    public static final Setting<Boolean> ML_COMMONS_VERTEXAI_ADC_ENABLED = Setting
+        .boolSetting(
+            ML_PLUGIN_SETTING_PREFIX + "connector.vertexai_adc_enabled",
+            false,
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+    public static final String ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE =
+        "Application default credentials (auth_mode: adc) are not enabled for google_cloud connectors. To enable them, please update the cluster setting "
+            + ML_COMMONS_VERTEXAI_ADC_ENABLED.getKey();
+
     // Feature flag for connector mutual TLS. Disabled by default (opt-in).
     //
     // Support for mutual_tls_enabled is not complete: it is not applied on the streaming path, and some

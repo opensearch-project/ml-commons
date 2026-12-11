@@ -50,6 +50,7 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
     private static final String CONNECTOR_INDEX = ".plugins-ml-connector";
     private static final String AUTH_ENABLED = "plugins.ml_commons.connector.auth_enabled";
     private static final String VERTEXAI_ENABLED = "plugins.ml_commons.connector.vertexai_enabled";
+    private static final String VERTEXAI_ADC_ENABLED = "plugins.ml_commons.connector.vertexai_adc_enabled";
     private static final String MCP_CONNECTOR_ENABLED = "plugins.ml_commons.mcp_connector_enabled";
 
     // Rejection messages; the text comes from the request parsers and the validators.
@@ -58,6 +59,7 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
     private static final String SCOPE_NOT_A_STRING = "auth_config.scope must be a string";
     private static final String AUTH_DISABLED = MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE;
     private static final String VERTEXAI_DISABLED = MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
+    private static final String VERTEXAI_ADC_DISABLED = MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
     private static final String NONE_WITH_FIELDS = OAuth2AuthConfig.NONE_WITH_FIELDS_MESSAGE;
     private static final String TOKEN_URL_NOT_ALLOWED = TokenEndpointAllowlist.NOT_ALLOWED_MESSAGE;
     private static final String CLIENT_SECRET_KEY_MISSING = AuthConfigValidator.missingCredentialKeyMessage("client_secret");
@@ -678,6 +680,48 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
                 assertNull(getConnector(c1).get("auth_config"));
             } finally {
                 updateClusterSettings(AUTH_ENABLED, (Object) null);
+            }
+        } finally {
+            updateClusterSettings(VERTEXAI_ENABLED, (Object) null);
+        }
+    }
+
+    /**
+     * A google_cloud connector on application default credentials also needs connector.vertexai_adc_enabled: creating
+     * one, or an update that turns a service account connector into one, is refused while it is off, before anything is
+     * written. A stored ADC connector is left alone on an unrelated update; it is refused before every token request.
+     */
+    @SuppressWarnings("unchecked")
+    public void testGoogleCloudApplicationDefaultCredentialsNeedTheirOwnSetting() throws Exception {
+        String pem = pem("PRIVATE KEY", generatedKey("RSA", 2048));
+        String serviceAccount = "{\"private_key\": \""
+            + pem.replace("\n", "\\n")
+            + "\", \"client_email\": \""
+            + ISSUER
+            + "\", \"token_uri\": \"https://oauth2.googleapis.com/token\"}";
+        String legacy = connectorBody("google_cloud", VERTEX_PARAMETERS, null, serviceAccount, VERTEX_ACTIONS);
+        String adcParameters = VERTEX_PARAMETERS.replace("}", ", \"auth_mode\": \"adc\"}");
+        String adc = connectorBody("google_cloud", adcParameters, null, "{}", VERTEX_ACTIONS);
+
+        updateClusterSettings(VERTEXAI_ENABLED, true);
+        try {
+            assertRejected(RestStatus.FORBIDDEN, VERTEXAI_ADC_DISABLED, () -> createConnector(adc));
+            String c1 = registerConnector(legacy);
+            // A parameters-only update sets no protocol, and still turns ADC on.
+            String toAdc = "{\"parameters\": {\"auth_mode\": \"adc\"}, \"credential\": {\"note\": \"x\"}}";
+            assertRejected(RestStatus.FORBIDDEN, VERTEXAI_ADC_DISABLED, () -> updateConnector(c1, toAdc));
+            assertNull(((Map<String, Object>) getConnector(c1).get("parameters")).get("auth_mode"));
+            assertEquals(Set.of("private_key", "client_email", "token_uri"), storedCredential(c1).keySet());
+
+            updateClusterSettings(VERTEXAI_ADC_ENABLED, true);
+            try {
+                String c2 = registerConnector(adc);
+                assertEquals("adc", ((Map<String, Object>) getConnector(c2).get("parameters")).get("auth_mode"));
+                updateClusterSettings(VERTEXAI_ADC_ENABLED, (Object) null);
+                updateConnector(c2, "{\"description\": \"an unrelated edit\"}");
+                assertEquals("an unrelated edit", getConnector(c2).get("description"));
+            } finally {
+                updateClusterSettings(VERTEXAI_ADC_ENABLED, (Object) null);
             }
         } finally {
             updateClusterSettings(VERTEXAI_ENABLED, (Object) null);
