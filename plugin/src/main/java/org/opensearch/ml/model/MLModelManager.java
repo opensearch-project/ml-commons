@@ -634,19 +634,28 @@ public class MLModelManager {
                             updatedVersion
                         );
                         try (ThreadContext.StoredContext threadContext = client.threadPool().getThreadContext().stashContext()) {
-                            client
-                                .update(
-                                    updateModelGroupRequest,
-                                    ActionListener.wrap(r -> { uploadModel(registerModelInput, mlTask, updatedVersion + ""); }, e -> {
-                                        log.error("Failed to update model group", e);
-                                        handleException(
-                                            registerModelInput.getFunctionName(),
-                                            mlTask.getTaskId(),
-                                            registerModelInput.getTenantId(),
-                                            e
-                                        );
-                                    })
+                            client.update(updateModelGroupRequest, ActionListener.wrap(r -> {
+                                try {
+                                    uploadModel(registerModelInput, mlTask, updatedVersion + "");
+                                } catch (Exception e) {
+                                    log.error("Failed to register model", e);
+                                    handleFailureBeforeModelDoc(
+                                        registerModelInput,
+                                        registerModelInput.getFunctionName(),
+                                        mlTask.getTaskId(),
+                                        updatedVersion + "",
+                                        e
+                                    );
+                                }
+                            }, e -> {
+                                log.error("Failed to update model group", e);
+                                handleException(
+                                    registerModelInput.getFunctionName(),
+                                    mlTask.getTaskId(),
+                                    registerModelInput.getTenantId(),
+                                    e
                                 );
+                            }));
                         }
                     } else {
                         log.error("Model group not found");
@@ -830,7 +839,7 @@ public class MLModelManager {
                 }, e -> {
                     log.error("Failed to encrypt credentials in connector", e);
                     logException("Failed to upload model", e, log);
-                    handleException(mlTask.getFunctionName(), mlTask.getTaskId(), registerModelInput.getTenantId(), e);
+                    handleFailureBeforeModelDoc(registerModelInput, mlTask.getFunctionName(), mlTask.getTaskId(), modelVersion, e);
                 });
                 registerModelInput.getConnector().encrypt(mlEngine::encrypt, registerModelInput.getTenantId(), encryptSuccessfulListener);
             } else {
@@ -838,7 +847,7 @@ public class MLModelManager {
             }
         } catch (Exception e) {
             logException("Failed to upload model", e, log);
-            handleException(mlTask.getFunctionName(), mlTask.getTaskId(), registerModelInput.getTenantId(), e);
+            handleFailureBeforeModelDoc(registerModelInput, mlTask.getFunctionName(), mlTask.getTaskId(), modelVersion, e);
         }
     }
 
@@ -855,10 +864,11 @@ public class MLModelManager {
         Instant now = Instant.now();
         mlIndicesHandler.initModelIndexIfAbsent(ActionListener.runBefore(ActionListener.wrap(res -> {
             if (!res) {
-                handleException(
+                handleFailureBeforeModelDoc(
+                    registerModelInput,
                     functionName,
                     taskId,
-                    registerModelInput.getTenantId(),
+                    modelVersion,
                     new RuntimeException("No response to create ML Model index")
                 );
                 return;
@@ -925,10 +935,11 @@ public class MLModelManager {
                 }
             }, e -> {
                 log.error("Failed to index model meta doc", e);
-                handleException(
+                handleFailureBeforeModelDoc(
+                    registerModelInput,
                     functionName,
                     taskId,
-                    registerModelInput.getTenantId(),
+                    modelVersion,
                     MLResourceIdUtils.toDocumentAlreadyExistsException(customDocumentId, "model id", e)
                 );
             });
@@ -938,7 +949,7 @@ public class MLModelManager {
 
         }, e -> {
             log.error("Failed to init model index", e);
-            handleException(functionName, taskId, registerModelInput.getTenantId(), e);
+            handleFailureBeforeModelDoc(registerModelInput, functionName, taskId, modelVersion, e);
         }), context::restore));
     }
 
@@ -962,10 +973,11 @@ public class MLModelManager {
             Instant now = Instant.now();
             mlIndicesHandler.initModelIndexIfAbsent(ActionListener.runBefore(ActionListener.wrap(res -> {
                 if (!res) {
-                    handleException(
+                    handleFailureBeforeModelDoc(
+                        registerModelInput,
                         functionName,
                         taskId,
-                        registerModelInput.getTenantId(),
+                        modelVersion,
                         new RuntimeException("No response to create ML Model index")
                     );
                     return;
@@ -1012,21 +1024,22 @@ public class MLModelManager {
                     registerModel(registerModelInput, taskId, functionName, modelName, version, modelId);
                 }, e -> {
                     log.error("Failed to index model meta doc", e);
-                    handleException(
+                    handleFailureBeforeModelDoc(
+                        registerModelInput,
                         functionName,
                         taskId,
-                        registerModelInput.getTenantId(),
+                        modelVersion,
                         MLResourceIdUtils.toDocumentAlreadyExistsException(customDocumentId, "model id", e)
                     );
                 });
                 client.index(indexModelMetaRequest, threadedActionListener(REGISTER_THREAD_POOL, listener));
             }, e -> {
                 log.error("Failed to init model index", e);
-                handleException(functionName, taskId, registerModelInput.getTenantId(), e);
+                handleFailureBeforeModelDoc(registerModelInput, functionName, taskId, modelVersion, e);
             }), context::restore));
         } catch (Exception e) {
             logException("Failed to register model", e, log);
-            handleException(functionName, taskId, registerModelInput.getTenantId(), e);
+            handleFailureBeforeModelDoc(registerModelInput, functionName, taskId, modelVersion, e);
         }
     }
 
@@ -1149,7 +1162,7 @@ public class MLModelManager {
             registerModelFromUrl(mlRegisterModelInput, mlTask, modelVersion);
         }, e -> {
             log.error("Failed to register prebuilt model", e);
-            handleException(registerModelInput.getFunctionName(), taskId, registerModelInput.getTenantId(), e);
+            handleFailureBeforeModelDoc(registerModelInput, registerModelInput.getFunctionName(), taskId, modelVersion, e);
         }));
     }
 
@@ -1291,33 +1304,87 @@ public class MLModelManager {
     private void deleteOrUpdateModelGroup(String modelGroupID, Boolean doesVersionCreateModelGroup, String modelVersion) {
         // This checks if model group is created when registering the version. If yes,
         // model group is deleted since the version registration
-        // had failed. Else model group latest version is decremented by 1
+        // had failed. Else the version is handed back to the model group.
         if (Boolean.TRUE.equals(doesVersionCreateModelGroup)) {
             DeleteRequest deleteModelGroupRequest = new DeleteRequest();
             deleteModelGroupRequest.index(ML_MODEL_GROUP_INDEX).id(modelGroupID).setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
             client.delete(deleteModelGroupRequest);
         } else {
-            updateLatestVersionInModelGroup(
-                modelGroupID,
-                Integer.parseInt(modelVersion) - 1,
-                ActionListener
-                    .wrap(r -> log.debug("model group updated, response {}", r), e -> log.error("Failed to update model group", e))
-            );
+            handBackModelGroupVersion(modelGroupID, Integer.parseInt(modelVersion));
         }
     }
 
-    private void updateLatestVersionInModelGroup(String modelGroupID, Integer latestVersion, ActionListener<UpdateResponse> listener) {
-        Map<String, Object> updatedFields = new HashMap<>();
-        updatedFields.put(MLModelGroup.LATEST_VERSION_FIELD, latestVersion);
-        updatedFields.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
-        UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_GROUP_INDEX, modelGroupID);
-        updateRequest.doc(updatedFields);
-        updateRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+    /**
+     * Sets the model group's latest version back to {@code failedVersion - 1}, but only while {@code failedVersion} is
+     * still the latest one. Once another registration has taken a newer version, lowering it would hand that version out
+     * again.
+     */
+    private void handBackModelGroupVersion(String modelGroupID, int failedVersion) {
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            client.update(updateRequest, ActionListener.runBefore(listener, context::restore));
+            client.get(new GetRequest(ML_MODEL_GROUP_INDEX).id(modelGroupID), ActionListener.runBefore(ActionListener.wrap(modelGroup -> {
+                Object latestVersion = modelGroup.isExists() ? modelGroup.getSourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD) : null;
+                if (latestVersion == null || Integer.parseInt(latestVersion.toString()) != failedVersion) {
+                    log
+                        .debug(
+                            "Model group {} no longer has version {} as its latest version, leaving it as is",
+                            modelGroupID,
+                            failedVersion
+                        );
+                    return;
+                }
+                Map<String, Object> updatedFields = new HashMap<>();
+                updatedFields.put(MLModelGroup.LATEST_VERSION_FIELD, failedVersion - 1);
+                updatedFields.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+                UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_GROUP_INDEX, modelGroupID)
+                    .doc(updatedFields)
+                    .setIfSeqNo(modelGroup.getSeqNo())
+                    .setIfPrimaryTerm(modelGroup.getPrimaryTerm())
+                    .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                try (ThreadContext.StoredContext updateContext = client.threadPool().getThreadContext().stashContext()) {
+                    client
+                        .update(
+                            updateRequest,
+                            ActionListener
+                                .runBefore(
+                                    ActionListener
+                                        .wrap(
+                                            r -> log.debug("Handed version {} back to model group {}", failedVersion, modelGroupID),
+                                            e -> log
+                                                .error("Failed to hand version {} back to model group {}", failedVersion, modelGroupID, e)
+                                        ),
+                                    updateContext::restore
+                                )
+                        );
+                }
+            }, e -> log.error("Failed to get model group {} to hand back version {}", modelGroupID, failedVersion, e)), context::restore));
         } catch (Exception e) {
-            listener.onFailure(e);
+            log.error("Failed to hand version {} back to model group {}", failedVersion, modelGroupID, e);
         }
+    }
+
+    /**
+     * Fails a register task that stopped before its model document was written, and hands back the model group version it
+     * took, so the next registration in the group gets that version.
+     */
+    private void handleFailureBeforeModelDoc(
+        MLRegisterModelInput registerModelInput,
+        FunctionName functionName,
+        String taskId,
+        String modelVersion,
+        Exception e
+    ) {
+        if (modelVersion != null && registerModelInput.getModelGroupId() != null) {
+            try {
+                deleteOrUpdateModelGroup(
+                    registerModelInput.getModelGroupId(),
+                    registerModelInput.getDoesVersionCreateModelGroup(),
+                    modelVersion
+                );
+            } catch (Exception rollbackException) {
+                log.error("Failed to roll back model group {}", registerModelInput.getModelGroupId(), rollbackException);
+            }
+        }
+        handleException(functionName, taskId, registerModelInput.getTenantId(), e);
     }
 
     // I will raise another PR where tenantId will be provided to the task manager. That time
