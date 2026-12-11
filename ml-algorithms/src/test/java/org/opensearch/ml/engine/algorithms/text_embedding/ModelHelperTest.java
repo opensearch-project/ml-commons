@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.security.PrivilegedActionException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -35,8 +36,10 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.model.MLModelConfig;
 import org.opensearch.ml.common.model.MLModelFormat;
+import org.opensearch.ml.common.model.QuestionAnsweringModelConfig;
 import org.opensearch.ml.common.transport.register.MLRegisterModelInput;
 import org.opensearch.ml.engine.MLEngine;
 import org.opensearch.ml.engine.ModelHelper;
@@ -373,6 +376,55 @@ public class ModelHelperTest {
         MLModelConfig modelConfig = argumentCaptor.getValue().getModelConfig();
         assertNotNull(modelConfig);
         assertEquals("mpnet", modelConfig.getModelType());
+    }
+
+    @Test
+    public void testDownloadPrebuiltModelConfig_UsesConfigFunctionNameForModelConfig() {
+        // The request leaves function_name out, so it defaults to TEXT_EMBEDDING. The model's config.json says
+        // QUESTION_ANSWERING, and its model_config has no embedding_dimension.
+        MLRegisterModelInput registerModelInput = MLRegisterModelInput
+            .builder()
+            .modelName("amazon/sentence-highlighting/opensearch-semantic-highlighter-v1")
+            .version("1.0.0")
+            .modelGroupId("mockGroupId")
+            .modelFormat(modelFormat)
+            .deployModel(false)
+            .build();
+        assertEquals(FunctionName.TEXT_EMBEDDING, registerModelInput.getFunctionName());
+
+        modelHelper.downloadPrebuiltModelConfig("test_task_id", registerModelInput, registerModelListener);
+
+        ArgumentCaptor<MLRegisterModelInput> argumentCaptor = ArgumentCaptor.forClass(MLRegisterModelInput.class);
+        verify(registerModelListener).onResponse(argumentCaptor.capture());
+        MLRegisterModelInput input = argumentCaptor.getValue();
+        assertEquals(FunctionName.QUESTION_ANSWERING, input.getFunctionName());
+        assertTrue(input.getModelConfig() instanceof QuestionAnsweringModelConfig);
+        assertEquals("sentence_highlighting", input.getModelConfig().getModelType());
+    }
+
+    @Test
+    public void testDownloadPrebuiltModelConfig_KeepsDescriptionIsEnabledAndRateLimiter() {
+        MLRateLimiter rateLimiter = MLRateLimiter.builder().limit("2").unit(TimeUnit.MINUTES).build();
+        MLRegisterModelInput registerModelInput = MLRegisterModelInput
+            .builder()
+            .modelName("huggingface/sentence-transformers/all-mpnet-base-v2")
+            .version("1.0.1")
+            .modelGroupId("mockGroupId")
+            .modelFormat(modelFormat)
+            .deployModel(false)
+            .description("my description")
+            .isEnabled(false)
+            .rateLimiter(rateLimiter)
+            .build();
+
+        modelHelper.downloadPrebuiltModelConfig("test_task_id", registerModelInput, registerModelListener);
+
+        ArgumentCaptor<MLRegisterModelInput> argumentCaptor = ArgumentCaptor.forClass(MLRegisterModelInput.class);
+        verify(registerModelListener).onResponse(argumentCaptor.capture());
+        MLRegisterModelInput input = argumentCaptor.getValue();
+        assertEquals("my description", input.getDescription());
+        assertEquals(Boolean.FALSE, input.getIsEnabled());
+        assertEquals(rateLimiter, input.getRateLimiter());
     }
 
     @Test
