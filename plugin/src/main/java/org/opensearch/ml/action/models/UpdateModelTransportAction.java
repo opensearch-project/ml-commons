@@ -1010,8 +1010,12 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             Object newCredential = updatesCredential ? ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD) : null;
             XContentHelper.update(source, changes, false);
             Object mergedConnector = source.get(MLUpdateModelInput.CONNECTOR_FIELD);
-            if (updatesCredential && mergedConnector instanceof Map) {
-                ((Map<String, Object>) mergedConnector).put(CREDENTIAL_FIELD, newCredential);
+            if (updatesCredential) {
+                if (mergedConnector instanceof Map) {
+                    ((Map<String, Object>) mergedConnector).put(CREDENTIAL_FIELD, newCredential);
+                } else {
+                    log.warn("Model {} has no connector object after the merge, so its credential was not replaced", modelId);
+                }
             }
             PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
                 .builder()
@@ -1027,10 +1031,12 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                 if (throwable != null) {
                     Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
                     if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT) {
-                        throw new OpenSearchStatusException(
-                            "Model " + modelId + " was updated concurrently. Retry the update.",
-                            RestStatus.CONFLICT,
-                            cause
+                        throw new CompletionException(
+                            new OpenSearchStatusException(
+                                "Model " + modelId + " was updated concurrently. Retry the update.",
+                                RestStatus.CONFLICT,
+                                cause
+                            )
                         );
                     }
                     throw new CompletionException(cause);
