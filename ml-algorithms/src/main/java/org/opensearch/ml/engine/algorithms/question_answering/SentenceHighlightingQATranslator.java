@@ -6,7 +6,6 @@
 package org.opensearch.ml.engine.algorithms.question_answering;
 
 import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.ATTENTION_MASK;
-import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.CONTEXT_START_DEFAULT_INDEX;
 import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.DEFAULT_PADDING;
 import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.DEFAULT_TOKEN_MAX_LENGTH;
 import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.DEFAULT_TOKEN_OVERLAP_STRIDE_LENGTH;
@@ -53,6 +52,7 @@ import org.opensearch.ml.engine.algorithms.question_answering.sentence.SentenceS
 
 import ai.djl.huggingface.tokenizers.Encoding;
 import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.djl.huggingface.tokenizers.jni.CharSpan;
 import ai.djl.modality.Input;
 import ai.djl.modality.Output;
 import ai.djl.ndarray.NDArray;
@@ -203,16 +203,13 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
             List<Sentence> sentences = segmenter.segment(context);
             ctx.setAttachment(KEY_SENTENCES, sentences);
 
-            // Step 2: Create word-level sentence IDs from full context
-            int[] wordLevelSentenceIds = createWordLevelSentenceIds(sentences, context);
-
-            // Step 3: Get the target chunk's encoding
+            // Step 2: Get the target chunk's encoding
             Encoding targetEncoding = getChunkEncoding(question, context, chunkNumber);
 
-            // Step 4: Create sentence IDs array for this chunk
-            int[] sentenceIdsArray = createSentenceIdsArray(targetEncoding, wordLevelSentenceIds, chunkNumber);
+            // Step 3: Map each context token to its sentence by character offset
+            int[] sentenceIdsArray = createSentenceIdsArray(targetEncoding, context, sentences);
 
-            // Step 5: Create NDArrays for model input
+            // Step 4: Create NDArrays for model input
             return createModelInputs(manager, targetEncoding, sentenceIdsArray);
 
         } catch (Exception e) {
@@ -240,38 +237,53 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
     }
 
     /**
-     * Create sentence IDs array for the given chunk
+     * Create the sentence IDs array for the given chunk. Each context token gets the ID of the
+     * sentence containing its first character; question, special, and padding tokens get
+     * IGNORE_TOKEN_ID. Context token offsets are relative to the context, including in overflow chunks.
+     * The context is located after the question's separator rather than by token type IDs, because
+     * some tokenizers (for example ModernBERT-style templates) give both sequences type ID 0.
      */
-    private int[] createSentenceIdsArray(Encoding encoding, int[] wordLevelSentenceIds, int chunkNumber) {
-        long[] wordIds = encoding.getWordIds();
-        int[] sentenceIdsArray = new int[wordIds.length];
-        Arrays.fill(sentenceIdsArray, IGNORE_TOKEN_ID); // Initialize with ignore token
+    int[] createSentenceIdsArray(Encoding encoding, String context, List<Sentence> sentences) {
+        long[] specialTokenMask = encoding.getSpecialTokenMask();
+        CharSpan[] spans = encoding.getCharTokenSpans();
+        int[] sentenceIdsArray = new int[specialTokenMask.length];
+        Arrays.fill(sentenceIdsArray, IGNORE_TOKEN_ID);
 
-        // Find where the context starts in this chunk
-        long[] typeIds = encoding.getTypeIds();
-        int contextStartIndex = findContextStartIndex(typeIds);
-
-        // Map word IDs to sentence IDs
-        for (int i = contextStartIndex; i < wordIds.length; i++) {
-            long wordId = wordIds[i];
-            if (wordId != -1 && wordId < wordLevelSentenceIds.length) {
-                sentenceIdsArray[i] = wordLevelSentenceIds[(int) wordId];
+        int sentenceId = 0;
+        // Token spans count code points, sentence indices count UTF-16 chars, so they differ after any non-BMP char
+        // (an emoji is two chars). Context tokens arrive in offset order, so both walks only move forward.
+        int codePoint = 0;
+        int start = 0;
+        for (int i = findContextStartIndex(specialTokenMask); i < specialTokenMask.length; i++) {
+            if (specialTokenMask[i] == 1 || spans[i] == null) {
+                continue;
             }
+            start = context.offsetByCodePoints(start, spans[i].getStart() - codePoint);
+            codePoint = spans[i].getStart();
+            while (sentenceId < sentences.size() - 1 && start >= sentences.get(sentenceId).getEndIndex()) {
+                sentenceId++;
+            }
+            sentenceIdsArray[i] = sentenceId;
         }
 
         return sentenceIdsArray;
     }
 
     /**
-     * Find where the context starts in the token sequence
+     * Find the first context token: skip leading special tokens, the question, and the separator(s) after it.
      */
-    private int findContextStartIndex(long[] typeIds) {
-        for (int i = 0; i < typeIds.length; i++) {
-            if (typeIds[i] == 1) {
-                return i;
-            }
+    private static int findContextStartIndex(long[] specialTokenMask) {
+        int i = 0;
+        while (i < specialTokenMask.length && specialTokenMask[i] == 1) {
+            i++;
         }
-        return CONTEXT_START_DEFAULT_INDEX;  // Default to 0 if not found
+        while (i < specialTokenMask.length && specialTokenMask[i] == 0) {
+            i++;
+        }
+        while (i < specialTokenMask.length && specialTokenMask[i] == 1) {
+            i++;
+        }
+        return i;
     }
 
     /**
@@ -289,37 +301,6 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
         tokenTypeIds.setName(TOKEN_TYPE_IDS);
 
         return new NDList(inputIds, attentionMask, tokenTypeIds, sentenceIdsNDArray);
-    }
-
-    /**
-     * Creates an array mapping each word in the context to its sentence ID
-     */
-    private int[] createWordLevelSentenceIds(List<Sentence> sentences, String context) {
-        String[] contextWords = context.split("\\s+");
-        int[] wordSentenceIds = new int[contextWords.length];
-
-        // For each sentence
-        for (int sentIdx = 0; sentIdx < sentences.size(); sentIdx++) {
-            Sentence sentence = sentences.get(sentIdx);
-            int startIndex = sentence.getStartIndex();
-            int endIndex = sentence.getEndIndex();
-
-            // Find all words within the sentence's start and end indices
-            for (int wordIdx = 0; wordIdx < contextWords.length; wordIdx++) {
-                int wordStart = 0;
-                for (int i = 0; i < wordIdx; i++) {
-                    wordStart += contextWords[i].length() + 1; // +1 for space
-                }
-                int wordEnd = wordStart + contextWords[wordIdx].length();
-
-                // If word is within sentence boundaries, assign it this sentence ID
-                if (wordStart >= startIndex && wordEnd <= endIndex) {
-                    wordSentenceIds[wordIdx] = sentIdx;
-                }
-            }
-        }
-
-        return wordSentenceIds;
     }
 
     /**
