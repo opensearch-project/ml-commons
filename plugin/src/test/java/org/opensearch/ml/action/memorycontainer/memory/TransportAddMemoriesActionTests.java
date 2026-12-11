@@ -32,10 +32,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
-import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
+import org.opensearch.action.update.UpdateRequest;
+import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -120,6 +121,12 @@ public class TransportAddMemoriesActionTests {
     @Before
     public void setup() throws Exception {
         MockitoAnnotations.openMocks(this);
+        // The backing-session upsert succeeds by default.
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(2);
+            listener.onResponse(mock(UpdateResponse.class));
+            return null;
+        }).when(memoryContainerHelper).updateData(any(MemoryConfiguration.class), any(UpdateRequest.class), any());
 
         // Mock ThreadPool and create real ThreadContext for RestActionUtils.getUserContext
         ThreadPool threadPool = mock(ThreadPool.class);
@@ -311,8 +318,8 @@ public class TransportAddMemoriesActionTests {
 
         // Verify the full flow
         verify(memoryContainerHelper).getMemoryContainer(eq("container-123"), any(), any());
-        // Two indexData calls: the lazy backing-session upsert (client-supplied session_id) and the working-memory write.
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2)).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        // indexData only writes the working memory; the session goes through updateData.
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
     }
 
@@ -359,9 +366,8 @@ public class TransportAddMemoriesActionTests {
 
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        // Two indexData calls: the backing-session upsert (client-supplied session_id) and the working-memory write.
         ArgumentCaptor<IndexRequest> requestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2)).indexData(any(MemoryConfiguration.class), requestCaptor.capture(), any());
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), requestCaptor.capture(), any());
 
         IndexRequest workingMemoryRequest = requestCaptor
             .getAllValues()
@@ -479,8 +485,8 @@ public class TransportAddMemoriesActionTests {
 
         // Verify the full flow including response
         verify(memoryContainerHelper).getMemoryContainer(eq("container-123"), any(), any());
-        // Two indexData calls: the lazy backing-session upsert (client-supplied session_id) and the working-memory write.
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2)).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        // indexData only writes the working memory; the session goes through updateData.
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
         // Note: Async LLM processing happens in background thread pool - not verified in unit test
     }
@@ -550,15 +556,9 @@ public class TransportAddMemoriesActionTests {
 
         when(memoryContainerHelper.checkMemoryContainerAccess(isNull(), eq(container))).thenReturn(true);
 
-        // First indexData call is the backing-session upsert (succeeds); second is the working-memory write (fails).
+        // The working-memory write fails.
         Exception indexingException = new RuntimeException("Index failure");
         doAnswer(invocation -> {
-            ActionListener<IndexResponse> listener = invocation.getArgument(2);
-            IndexResponse indexResponse = mock(IndexResponse.class);
-            when(indexResponse.getId()).thenReturn("session-123");
-            listener.onResponse(indexResponse);
-            return null;
-        }).doAnswer(invocation -> {
             ActionListener<IndexResponse> listener = invocation.getArgument(2);
             listener.onFailure(indexingException);
             return null;
@@ -566,8 +566,7 @@ public class TransportAddMemoriesActionTests {
 
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        // Two indexData calls: the backing-session upsert (succeeds) and the working-memory write (fails).
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2)).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener).onFailure(indexingException);
     }
 
@@ -895,25 +894,16 @@ public class TransportAddMemoriesActionTests {
 
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        // The client supplied its own session_id without calling create-session, so we lazily upsert a backing
-        // session doc (idempotent CREATE) so the retention orphan sweep does not evict this live working memory.
-        // Two indexData calls now occur: the session upsert and the working-memory write.
-        ArgumentCaptor<IndexRequest> requestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2))
-            .indexData(any(MemoryConfiguration.class), requestCaptor.capture(), any());
-
-        IndexRequest sessionRequest = requestCaptor
-            .getAllValues()
-            .stream()
-            .filter(r -> "session-index".equals(r.index()))
-            .findFirst()
-            .orElse(null);
-        assertNotNull("a backing session doc should be upserted for the client-supplied session_id", sessionRequest);
+        // A client-supplied session_id gets a backing session doc.
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(memoryContainerHelper).updateData(any(MemoryConfiguration.class), updateCaptor.capture(), any());
+        UpdateRequest sessionRequest = updateCaptor.getValue();
+        assertEquals("session-index", sessionRequest.index());
         assertEquals("existing-session-123", sessionRequest.id());
-        assertEquals(DocWriteRequest.OpType.CREATE, sessionRequest.opType());
-        Map<String, Object> source = sessionRequest.sourceAsMap();
+        Map<String, Object> source = sessionRequest.upsertRequest().sourceAsMap();
         assertNotNull("session doc must carry created_time for session retention", source.get("created_time"));
         assertNotNull("session doc must carry last_updated_time", source.get("last_updated_time"));
+        assertNotNull("an existing session gets last_updated_time bumped", sessionRequest.doc().sourceAsMap().get("last_updated_time"));
         verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
     }
 
@@ -959,24 +949,15 @@ public class TransportAddMemoriesActionTests {
         // writing working memory that the retention orphan sweep would later evict as orphaned.
         Exception sessionWriteFailure = new RuntimeException("session index write rejected");
         doAnswer(invocation -> {
-            IndexRequest indexRequest = invocation.getArgument(1);
-            ActionListener<IndexResponse> listener = invocation.getArgument(2);
-            if ("session-index".equals(indexRequest.index())) {
-                listener.onFailure(sessionWriteFailure);
-            } else {
-                IndexResponse indexResponse = mock(IndexResponse.class);
-                when(indexResponse.getId()).thenReturn("working-mem-123");
-                listener.onResponse(indexResponse);
-            }
+            ActionListener<UpdateResponse> listener = invocation.getArgument(2);
+            listener.onFailure(sessionWriteFailure);
             return null;
-        }).when(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        }).when(memoryContainerHelper).updateData(any(MemoryConfiguration.class), any(UpdateRequest.class), any());
 
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        // Only the session write is attempted; the working-memory write is never reached.
-        ArgumentCaptor<IndexRequest> requestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
-        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), requestCaptor.capture(), any());
-        assertEquals("session-index", requestCaptor.getValue().index());
+        // The working-memory write is never reached.
+        verify(memoryContainerHelper, org.mockito.Mockito.never()).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener, org.mockito.Mockito.never()).onResponse(any(MLAddMemoriesResponse.class));
         verify(actionListener).onFailure(argThat(exception -> exception instanceof OpenSearchStatusException
             && ((OpenSearchStatusException) exception).status() == RestStatus.INTERNAL_SERVER_ERROR));
@@ -1142,8 +1123,8 @@ public class TransportAddMemoriesActionTests {
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
         // Verify response returned immediately (async processing happens in background)
-        // Two indexData calls: the lazy backing-session upsert (client-supplied session_id) and the working-memory write.
-        verify(memoryContainerHelper, org.mockito.Mockito.times(2)).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        // indexData only writes the working memory; the session goes through updateData.
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
     }
 
@@ -1934,19 +1915,11 @@ public class TransportAddMemoriesActionTests {
             return null;
         }).when(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
 
-        org.opensearch.action.update.UpdateResponse updateResponse = mock(org.opensearch.action.update.UpdateResponse.class);
-        doAnswer(invocation -> {
-            ActionListener<org.opensearch.action.update.UpdateResponse> listener = invocation.getArgument(1);
-            listener.onResponse(updateResponse);
-            return null;
-        }).when(client).update(any(org.opensearch.action.update.UpdateRequest.class), any());
-
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        verify(client).update(argThat(req -> {
-            org.opensearch.action.update.UpdateRequest updateReq = (org.opensearch.action.update.UpdateRequest) req;
-            return "session-index".equals(updateReq.index()) && "session-existing".equals(updateReq.id());
-        }), any());
+        // The upsert sets last_updated_time, so there is no separate bump.
+        verify(memoryContainerHelper).updateData(any(MemoryConfiguration.class), argThat(req -> "session-index".equals(req.index()) && "session-existing".equals(req.id())), any());
+        verify(client, org.mockito.Mockito.never()).update(any(UpdateRequest.class), any());
         verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
     }
 
