@@ -275,6 +275,20 @@ public final class AuthConfigTestFixtures {
             .build();
     }
 
+    /** A legacy google_cloud connector in application default credentials mode: {@code auth_mode: adc}, no credential. */
+    public static GoogleCloudConnector googleCloudAdc() {
+        Map<String, String> parameters = parameters();
+        parameters.put(GoogleCloudConnector.AUTH_MODE_FIELD, GoogleCloudConnector.AUTH_MODE_ADC);
+        return GoogleCloudConnector
+            .googleCloudConnectorBuilder()
+            .name("g")
+            .version("1")
+            .protocol(ConnectorProtocols.GOOGLE_CLOUD)
+            .parameters(parameters)
+            .actions(actions("https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/x:generateContent"))
+            .build();
+    }
+
     /** An MCP connector of {@code protocol} without parameters, as MCP connectors are often stored; it never holds {@code auth_config}. */
     public static Connector mcp(String protocol) {
         if (ConnectorProtocols.MCP_SSE.equals(protocol)) {

@@ -118,7 +118,23 @@ public class GoogleCloudConnector extends HttpConnector {
     }
 
     private boolean isAdcMode() {
+        return isAdcMode(parameters);
+    }
+
+    private static boolean isAdcMode(Map<String, String> parameters) {
         return parameters != null && AUTH_MODE_ADC.equalsIgnoreCase(parameters.get(AUTH_MODE_FIELD));
+    }
+
+    /**
+     * Whether a {@code google_cloud} connector holding {@code authConfig} and {@code parameters} runs on application
+     * default credentials, as {@link #getEffectiveAuthConfig()} decides it: no explicit {@code auth_config}, which wins,
+     * and {@code auth_mode: adc}. For the write checks, which judge a connector before it is built.
+     *
+     * @param authConfig the connector's explicit configuration, or null
+     * @param parameters the connector's parameters, or null
+     */
+    public static boolean usesAdc(OAuth2AuthConfig authConfig, Map<String, String> parameters) {
+        return authConfig == null && isAdcMode(parameters);
     }
 
     /** The legacy identity is required only of a connector without an explicit {@code auth_config}. */

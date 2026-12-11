@@ -17,6 +17,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CON
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.REKOGNITION_TRUST_ENDPOINT_REGEX;
 import static org.opensearch.ml.common.utils.MLResourceIdUtils.MAX_DOCUMENT_ID_LENGTH;
@@ -791,9 +792,47 @@ public class TransportCreateConnectorActionTests extends OpenSearchTestCase {
         assertTrue(exception.getMessage().contains("Vertex AI"));
     }
 
+    public void test_vertexai_adc_connector_creation_fail_when_adc_disabled() {
+        // ADC lends the node's identity, so it is opt-in on top of vertexai_enabled.
+        when(mlFeatureEnabledSetting.isVertexAIConnectorEnabled()).thenReturn(true);
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(false);
+        TransportCreateConnectorAction action = new TransportCreateConnectorAction(
+            transportService,
+            actionFilters,
+            mlIndicesHandler,
+            client,
+            sdkClient,
+            mlEngine,
+            connectorAccessControlHelper,
+            settings,
+            clusterService,
+            mlModelManager,
+            mlFeatureEnabledSetting
+        );
+        MLCreateConnectorInput mlCreateConnectorInput = MLCreateConnectorInput
+            .builder()
+            .name(randomAlphaOfLength(5))
+            .description(randomAlphaOfLength(10))
+            .version("1")
+            .protocol(ConnectorProtocols.GOOGLE_CLOUD)
+            .parameters(ImmutableMap.of("endpoint", "api.openai.com", "auth_mode", "adc"))
+            .build();
+        action.doExecute(task, new MLCreateConnectorRequest(mlCreateConnectorInput), actionListener);
+
+        ArgumentCaptor<Exception> argCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argCaptor.capture());
+        Exception exception = argCaptor.getValue();
+        assertTrue(exception instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) exception).status());
+        assertEquals(ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE, exception.getMessage());
+        verify(client, never()).index(any(IndexRequest.class), isA(ActionListener.class));
+    }
+
     public void test_vertexai_connector_creation_proceeds_when_enabled() {
         // With the flag enabled, creation proceeds past the gate and indexes the connector.
         when(mlFeatureEnabledSetting.isVertexAIConnectorEnabled()).thenReturn(true);
+        // The connector uses application default credentials (auth_mode: adc), which need their own setting.
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(true);
         when(connectorAccessControlHelper.accessControlNotEnabled(any(User.class))).thenReturn(true);
         TransportCreateConnectorAction action = new TransportCreateConnectorAction(
             transportService,
@@ -850,6 +889,8 @@ public class TransportCreateConnectorActionTests extends OpenSearchTestCase {
     public void test_googleCloud_connector_withAnAuthorizationHeader_isRejected() {
         // The connector's access token is sent in that header, so a new connector may not define one.
         when(mlFeatureEnabledSetting.isVertexAIConnectorEnabled()).thenReturn(true);
+        // The connector uses application default credentials (auth_mode: adc), which need their own setting.
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(true);
         when(connectorAccessControlHelper.accessControlNotEnabled(any(User.class))).thenReturn(true);
         TransportCreateConnectorAction action = new TransportCreateConnectorAction(
             transportService,
@@ -897,6 +938,8 @@ public class TransportCreateConnectorActionTests extends OpenSearchTestCase {
         // The batch_predict version check runs on the create request path (validateConnectorURL), not in the
         // connector constructor, so this proves create still rejects the URL before anything is indexed.
         when(mlFeatureEnabledSetting.isVertexAIConnectorEnabled()).thenReturn(true);
+        // The connector uses application default credentials (auth_mode: adc), which need their own setting.
+        when(mlFeatureEnabledSetting.isVertexAIAdcEnabled()).thenReturn(true);
         when(connectorAccessControlHelper.accessControlNotEnabled(any(User.class))).thenReturn(true);
         TransportCreateConnectorAction action = new TransportCreateConnectorAction(
             transportService,

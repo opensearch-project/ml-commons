@@ -35,6 +35,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_STR
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_UNIFIED_AGENT_API_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED;
 
 import java.util.ArrayList;
@@ -86,6 +87,8 @@ public class MLFeatureEnabledSetting {
 
     private volatile Boolean isVertexAIConnectorEnabled;
 
+    private volatile Boolean isVertexAIAdcEnabled;
+
     private volatile Boolean isConnectorAuthEnabled;
     private volatile TokenEndpointAllowlist trustedOAuth2TokenEndpoints;
     private volatile ExtensionGrantAllowlist oauth2ExtensionGrants;
@@ -128,6 +131,7 @@ public class MLFeatureEnabledSetting {
         isRemoteAgenticMemoryEnabled = ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED.get(settings);
         isMemoryRetentionEnabled = ML_COMMONS_MEMORY_RETENTION_ENABLED.get(settings);
         isVertexAIConnectorEnabled = ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.get(settings);
+        isVertexAIAdcEnabled = ML_COMMONS_VERTEXAI_ADC_ENABLED.get(settings);
         isConnectorAuthEnabled = ML_COMMONS_CONNECTOR_AUTH_ENABLED.get(settings);
         trustedOAuth2TokenEndpoints = new TokenEndpointAllowlist(ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX.get(settings));
         oauth2ExtensionGrants = new ExtensionGrantAllowlist(ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS.get(settings));
@@ -184,6 +188,7 @@ public class MLFeatureEnabledSetting {
         clusterService
             .getClusterSettings()
             .addSettingsUpdateConsumer(ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED, it -> isVertexAIConnectorEnabled = it);
+        clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_VERTEXAI_ADC_ENABLED, it -> isVertexAIAdcEnabled = it);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_CONNECTOR_AUTH_ENABLED, it -> isConnectorAuthEnabled = it);
         clusterService
             .getClusterSettings()
@@ -374,6 +379,16 @@ public class MLFeatureEnabledSetting {
      */
     public boolean isVertexAIConnectorEnabled() {
         return isVertexAIConnectorEnabled;
+    }
+
+    /**
+     * Whether google_cloud connectors may use application default credentials ({@code auth_mode: adc}). Disabled by
+     * default (opt-in), and needed on top of {@link #isVertexAIConnectorEnabled()}; when disabled, a write that turns
+     * ADC on is rejected and an existing ADC connector is refused before every token request.
+     * @return whether application default credentials are enabled for google_cloud connectors.
+     */
+    public boolean isVertexAIAdcEnabled() {
+        return isVertexAIAdcEnabled;
     }
 
     /**

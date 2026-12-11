@@ -159,7 +159,13 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             Connector supplied = updateModelInput.getUpdatedConnector();
             try {
                 ConnectorProtocolValidator
-                    .validateAuth(supplied.getProtocol(), supplied.getAuthConfig(), mlFeatureEnabledSetting, clusterService::state);
+                    .validateAuth(
+                        supplied.getProtocol(),
+                        supplied.getAuthConfig(),
+                        supplied.getParameters(),
+                        mlFeatureEnabledSetting,
+                        clusterService::state
+                    );
                 AuthConfigValidator
                     .validate(
                         supplied,
@@ -443,6 +449,7 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                                 updatedProtocol,
                                 updateModelInput.getConnector().getAuthConfig(),
                                 updateModelInput.getConnector().getCredential(),
+                                updateModelInput.getConnector().getParameters(),
                                 mlFeatureEnabledSetting,
                                 clusterService::state
                             );
