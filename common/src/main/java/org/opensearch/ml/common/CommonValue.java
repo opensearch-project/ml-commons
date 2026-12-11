@@ -103,8 +103,7 @@ public class CommonValue {
     public static final String ML_MODEL_RESOURCE_TYPE = "ml-model";
     /**
      * Field stamped on model metadata documents to mark them as resources. Model chunks share
-     * {@link #ML_MODEL_INDEX} but are not resources, and the resource-sharing framework has no way to skip a
-     * document other than failing to resolve its type — so only the metadata document carries this field.
+     * {@link #ML_MODEL_INDEX} but are not resources, so only the metadata document carries this field.
      */
     public static final String RESOURCE_TYPE_FIELD = "resource_type";
 
