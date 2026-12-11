@@ -1002,14 +1002,16 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            XContentHelper.update(source, changes, false);
-            Object storedConnector = source.get(MLUpdateModelInput.CONNECTOR_FIELD);
+            // Taken before the merge: the merge combines the new credential with the stored one, and the new one has to
+            // replace it on the merged connector, whatever the stored document held.
             Object updatedConnector = changes.get(MLUpdateModelInput.CONNECTOR_FIELD);
-            if (storedConnector instanceof Map
-                && updatedConnector instanceof Map
-                && ((Map<String, Object>) updatedConnector).containsKey(CREDENTIAL_FIELD)) {
-                ((Map<String, Object>) storedConnector)
-                    .put(CREDENTIAL_FIELD, ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD));
+            boolean updatesCredential = updatedConnector instanceof Map
+                && ((Map<String, Object>) updatedConnector).containsKey(CREDENTIAL_FIELD);
+            Object newCredential = updatesCredential ? ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD) : null;
+            XContentHelper.update(source, changes, false);
+            Object mergedConnector = source.get(MLUpdateModelInput.CONNECTOR_FIELD);
+            if (updatesCredential && mergedConnector instanceof Map) {
+                ((Map<String, Object>) mergedConnector).put(CREDENTIAL_FIELD, newCredential);
             }
             PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
                 .builder()
