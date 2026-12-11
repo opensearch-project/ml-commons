@@ -326,7 +326,8 @@ public class QueryPlanningTool implements WithModelTool {
      */
     @SuppressWarnings("unchecked")
     Object applyFallbackPolicy(Object plannedQuery, String question) {
-        if (!FALLBACK_POLICY_LEXICAL.equals(fallbackPolicy)) {
+        // A blank question would match nothing, so match_all is kept for it
+        if (!FALLBACK_POLICY_LEXICAL.equals(fallbackPolicy) || question == null || question.isBlank()) {
             return plannedQuery;
         }
         if (plannedQuery instanceof Map) {

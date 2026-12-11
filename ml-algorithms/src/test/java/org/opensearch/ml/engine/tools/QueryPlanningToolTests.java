@@ -1955,6 +1955,15 @@ public class QueryPlanningToolTests {
     }
 
     @Test
+    public void testLexicalPolicy_BlankQuestion_MatchAllIsKept() {
+        QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
+        tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
+        String matchAll = "{\"size\":10,\"query\":{\"match_all\":{}}}";
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, " "));
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, null));
+    }
+
+    @Test
     public void testFactory_FallbackPolicy() {
         Map<String, Object> params = new HashMap<>();
         params.put(MODEL_ID_FIELD, "test_model_id");
