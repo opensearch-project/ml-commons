@@ -13,11 +13,13 @@ import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
@@ -76,6 +78,7 @@ import org.opensearch.ml.common.AccessMode;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLModelGroup;
+import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.ml.common.connector.AbstractConnector;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
@@ -89,6 +92,7 @@ import org.opensearch.ml.common.model.BatchInferenceConfig;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorInput;
+import org.opensearch.ml.common.transport.model.MLUpdateModelAction;
 import org.opensearch.ml.common.transport.model.MLUpdateModelInput;
 import org.opensearch.ml.common.transport.model.MLUpdateModelRequest;
 import org.opensearch.ml.common.transport.update_cache.MLUpdateModelCacheAction;
@@ -101,6 +105,7 @@ import org.opensearch.ml.model.MLModelGroupManager;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
+import org.opensearch.security.spi.resources.client.ResourceSharingClient;
 import org.opensearch.tasks.Task;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.ThreadPool;
@@ -937,6 +942,53 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
             "Any other model access control Exception occurred during update the model. Please check log for more details.",
             argumentCaptor.getValue().getMessage()
         );
+    }
+
+    @Test
+    public void testUpdateModelRejectsGroupMoveWhenModelsAreProtected() {
+        ResourceSharingClient rsc = mock(ResourceSharingClient.class);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(3);
+            listener.onResponse(true);
+            return null;
+        }).when(rsc).verifyAccess(eq("test_model_id"), eq(ML_MODEL_RESOURCE_TYPE), eq(MLUpdateModelAction.NAME), any());
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
+        try {
+            transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
+
+            ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+            verify(actionListener).onFailure(argumentCaptor.capture());
+            OpenSearchStatusException e = (OpenSearchStatusException) argumentCaptor.getValue();
+            assertEquals(RestStatus.BAD_REQUEST, e.status());
+            assertEquals("Moving a model to another model group is not supported while resource sharing protects ml-model", e.getMessage());
+            verify(mlModelGroupManager, never()).getModelGroupResponse(any(), eq("updated_test_model_group_id"), any());
+        } finally {
+            ResourceSharingClientAccessor.getInstance().setResourceSharingClient(null);
+        }
+    }
+
+    @Test
+    public void testUpdateModelKeepsSameGroupWhenModelsAreProtected() throws InterruptedException {
+        ResourceSharingClient rsc = mock(ResourceSharingClient.class);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(3);
+            listener.onResponse(true);
+            return null;
+        }).when(rsc).verifyAccess(eq("test_model_id"), eq(ML_MODEL_RESOURCE_TYPE), eq(MLUpdateModelAction.NAME), any());
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
+        try {
+            updateLocalModelRequest.getUpdateModelInput().setModelGroupId("test_model_group_id");
+            CountDownLatch latch = new CountDownLatch(1);
+            LatchedActionListener<UpdateResponse> latchedActionListener = new LatchedActionListener<>(actionListener, latch);
+            transportUpdateModelAction.doExecute(task, updateLocalModelRequest, latchedActionListener);
+            latch.await(500, TimeUnit.MILLISECONDS);
+
+            verify(actionListener).onResponse(any(UpdateResponse.class));
+        } finally {
+            ResourceSharingClientAccessor.getInstance().setResourceSharingClient(null);
+        }
     }
 
     @Test

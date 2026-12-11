@@ -11,8 +11,50 @@ We have implemented backend role-based access in which members of the same back-
 
 Note: 
 - Model access control is an experimental feature. If you see any bug or have any suggestion, feel free to cut Github issue.
+- **Superseded.** Everything on this page (`plugins.ml_commons.model_access_control_enabled`, model-group access modes, and backend-role based access) is superseded by the security plugin's resource sharing and access control. Models are now shareable in their own right; see [Resource sharing for models](#resource-sharing-for-models) below. Nothing here is deprecated or scheduled for removal: existing models cannot be migrated to per-model sharing until the prerequisites listed in that section are in place, and on a cluster that does not run resource sharing this page describes the only access control over models. Removal is tracked in [issue 5107](https://github.com/opensearch-project/ml-commons/issues/5107), gated on a migration path that has shipped in 3.x.
 
 
+
+## Resource sharing for models
+
+The security plugin's resource sharing and access control authorizes a resource by the access level it is shared at, rather than by backend-role overlap. ml-commons registers two resource types with it:
+
+| Resource type | Index | Status |
+|---|---|---|
+| `ml-model` | `.plugins-ml-model` | current: models are the shareable unit |
+| `ml-model-group` | `.plugins-ml-model-group` | superseded: share models instead; removal gated on [issue 5107](https://github.com/opensearch-project/ml-commons/issues/5107) |
+
+Model documents carry a `resource_type` field that marks them as resources. Model chunks live in the same index and deliberately omit it, so they receive no sharing records.
+
+A model declares its group as a parent, so a model written under a system subject inherits the group's owner, and a permission check on a model falls back to the group. Search follows the same rule: it returns a model when the model's own sharing record grants the caller, or when its group's record does.
+
+The parent is set when the model's sharing record is created and does not change after that. For this reason, while `ml-model` is protected, the update model API rejects a change of `model_group_id`.
+
+### Enabling it
+
+```
+PUT /_cluster/settings
+{
+  "persistent": {
+    "plugins.security.resource_sharing.enabled": true,
+    "plugins.security.resource_sharing.protected_types": ["ml-model"]
+  }
+}
+```
+
+Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy and cancel a batch job) and `ml_full_access` (adds delete and the ability to share). A predict is authorized in two steps: the caller's roles must grant `cluster:admin/opensearch/ml/predict`, as on a cluster without resource sharing, and the model must be shared with the caller at a level that includes predict. A hidden model is not checked against a sharing record.
+
+### Migrating existing models
+
+**Migrate before adding `ml-model` to `protected_types`.** A protected type requires every model to have a sharing record. Models registered before the type was protected have none, so they return 403 to every caller, including the user who registered them, until they are migrated.
+
+Migration of existing models has three prerequisites:
+
+- The migrate endpoint must derive each model's owner and recipients from its model group, because model documents do not carry a populated owner. `MLModel` declares a `user` field and the index maps it, but registration does not fill it in. Tracked in <https://github.com/opensearch-project/security/issues/6525>.
+- The migrate endpoint must skip chunk documents, which share the model index. Tracked in <https://github.com/opensearch-project/security/issues/6526>.
+- Existing model documents must get a `resource_type` field. The migrate endpoint finds the resources of a type through the provider's `typeField`, and models registered before this field existed do not have it, so the endpoint skips them.
+
+Until these are in place there is no supported migration for existing models, which is why `ml-model` is not protected by default. Newly registered models are unaffected: they receive a sharing record on write.
 
 ## Setup
 
