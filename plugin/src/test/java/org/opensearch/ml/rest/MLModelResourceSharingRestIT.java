@@ -60,6 +60,8 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     private static final String MODEL_RESOURCE_TYPE = "ml-model";
     private static final String GROUP_RESOURCE_TYPE = "ml-model-group";
     private static final String READ_ONLY = "ml_read_only";
+    private static final String READ_WRITE = "ml_read_write";
+    private static final String FULL_ACCESS = "ml_full_access";
     private static final String OPENAI_URL = "https://api.openai.com/v1/chat/completions";
     // Port 9 on loopback accepts no connections, so a predict that passes authorization fails on the call instead.
     private static final String UNREACHABLE_URL = "https://127.0.0.1:9/v1/chat/completions";
@@ -367,6 +369,90 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         awaitModelState(adminClient(), hiddenModelId, "DEPLOYED");
     }
 
+    public void testReadOnlyShareeCannotChangeTheModel() throws IOException {
+        String modelId = registerRemoteModel(ownerClient);
+        shareModel(modelId, READ_ONLY, other);
+
+        assertEquals(RestStatus.OK, TestHelper.restStatus(getModel(otherClient, modelId)));
+        assertForbidden(() -> updateModel(otherClient, modelId, "renamed_by_other"));
+        assertForbidden(() -> deploy(otherClient, modelId));
+        assertForbidden(() -> undeploy(otherClient, modelId));
+        assertForbidden(() -> undeployMany(otherClient, modelId));
+        assertForbidden(() -> deleteModel(otherClient, modelId));
+        assertForbidden(() -> createController(otherClient, modelId));
+        assertForbidden(() -> share(otherClient, modelId, READ_ONLY, owner));
+    }
+
+    public void testReadWriteShareeCanUpdateDeployAndUndeploy() throws IOException {
+        String modelId = registerRemoteModel(ownerClient);
+        shareModel(modelId, READ_WRITE, other);
+
+        assertEquals(RestStatus.OK, TestHelper.restStatus(updateModel(otherClient, modelId, "renamed_by_other")));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(deploy(otherClient, modelId)));
+        awaitModelState(otherClient, modelId, "DEPLOYED");
+        assertEquals(RestStatus.OK, TestHelper.restStatus(undeploy(otherClient, modelId)));
+        awaitModelState(otherClient, modelId, "UNDEPLOYED");
+        assertEquals(RestStatus.OK, TestHelper.restStatus(deploy(otherClient, modelId)));
+        awaitModelState(otherClient, modelId, "DEPLOYED");
+        assertEquals(RestStatus.OK, TestHelper.restStatus(undeployMany(otherClient, modelId)));
+        awaitModelState(otherClient, modelId, "UNDEPLOYED");
+
+        assertForbidden(() -> deleteModel(otherClient, modelId));
+        assertForbidden(() -> createController(otherClient, modelId));
+        assertForbidden(() -> share(otherClient, modelId, READ_ONLY, owner));
+    }
+
+    public void testFullAccessShareeCanShareManageControllersAndDelete() throws IOException {
+        String modelId = registerRemoteModel(ownerClient);
+        shareModel(modelId, FULL_ACCESS, other);
+
+        assertEquals(RestStatus.OK, TestHelper.restStatus(share(otherClient, modelId, READ_ONLY, "rs_model_third")));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(createController(otherClient, modelId)));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "GET", modelId, "")));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "PUT", modelId, CONTROLLER_BODY)));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "DELETE", modelId, "")));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(deleteModel(otherClient, modelId)));
+    }
+
+    public void testUnsharedUserCannotUseAnyModelApi() throws IOException {
+        String modelId = registerRemoteModel(ownerClient);
+        assertEquals(RestStatus.OK, TestHelper.restStatus(createController(ownerClient, modelId)));
+
+        assertForbidden(() -> getModel(otherClient, modelId));
+        assertForbidden(() -> updateModel(otherClient, modelId, "renamed_by_other"));
+        assertForbidden(() -> deploy(otherClient, modelId));
+        assertForbidden(() -> undeploy(otherClient, modelId));
+        assertForbidden(() -> undeployMany(otherClient, modelId));
+        assertForbidden(() -> predict(otherClient, modelId));
+        assertForbidden(() -> deleteModel(otherClient, modelId));
+        assertForbidden(() -> controller(otherClient, "GET", modelId, ""));
+        assertForbidden(() -> controller(otherClient, "PUT", modelId, CONTROLLER_BODY));
+        assertForbidden(() -> controller(otherClient, "DELETE", modelId, ""));
+        assertForbidden(() -> share(otherClient, modelId, READ_ONLY, other));
+        assertFalse(searchModels(otherClient).contains(modelId));
+    }
+
+    public void testOnlyAFullAccessShareeCanUploadAChunk() throws IOException {
+        String modelId = registerModelAs(ownerClient);
+        assertForbidden(() -> uploadChunk(otherClient, modelId, 0));
+        shareModel(modelId, READ_WRITE, other);
+        assertForbidden(() -> uploadChunk(otherClient, modelId, 0));
+        shareModel(modelId, FULL_ACCESS, other);
+        assertEquals(RestStatus.OK, TestHelper.restStatus(uploadChunk(otherClient, modelId, 0)));
+    }
+
+    public void testRegisteringIntoAGroupNeedsReadWriteOnTheGroup() throws IOException {
+        String groupId = registerModelGroupAs(ownerClient);
+        String body = remoteModelBody(OPENAI_URL).replaceFirst("^\\{", "{\"model_group_id\":\"" + groupId + "\",");
+        assertForbidden(() -> registerModel(otherClient, body));
+        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_ONLY, other);
+        assertForbidden(() -> registerModel(otherClient, body));
+        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_WRITE, other);
+        String modelId = (String) parseResponse(registerModel(otherClient, body)).get("model_id");
+        assertNotNull(modelId);
+        awaitModelState(otherClient, modelId, "REGISTERED");
+    }
+
     private void setTrustedEndpoints(String value) throws IOException {
         TestHelper
             .makeRequest(
@@ -494,14 +580,14 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         return;
     }
 
-    private void uploadChunk(RestClient client, String modelId, int chunkNumber) throws IOException {
+    private Response uploadChunk(RestClient client, String modelId, int chunkNumber) throws IOException {
         MLUploadModelChunkInput input = MLUploadModelChunkInput
             .builder()
             .chunkNumber(chunkNumber)
             .content(new byte[] { 1, 3, 4, 5 })
             .modelId(modelId)
             .build();
-        TestHelper
+        return TestHelper
             .makeRequest(
                 client,
                 "POST",
@@ -578,6 +664,46 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         fail("model " + modelId + " did not reach " + state + " within 20s. last state: " + last);
     }
 
+    private static final String CONTROLLER_BODY = "{\"user_rate_limiter\":{\"rs_model_other\":{\"limit\":4,\"unit\":\"MINUTES\"}}}";
+
+    /** Registers a remote model that is not deployed and waits until its owner can read it. */
+    private String registerRemoteModel(RestClient client) throws IOException {
+        Response registered = TestHelper
+            .makeRequest(client, "POST", "_plugins/_ml/models/_register", null, remoteModelBody(OPENAI_URL), null);
+        String modelId = (String) parseResponse(registered).get("model_id");
+        assertNotNull(modelId);
+        awaitModelState(client, modelId, "REGISTERED");
+        return modelId;
+    }
+
+    private Response registerModel(RestClient client, String body) throws IOException {
+        return TestHelper.makeRequest(client, "POST", "_plugins/_ml/models/_register", null, body, null);
+    }
+
+    private Response deploy(RestClient client, String modelId) throws IOException {
+        return TestHelper.makeRequest(client, "POST", "_plugins/_ml/models/" + modelId + "/_deploy", null, "", null);
+    }
+
+    private Response undeploy(RestClient client, String modelId) throws IOException {
+        return TestHelper.makeRequest(client, "POST", "_plugins/_ml/models/" + modelId + "/_undeploy", null, "", null);
+    }
+
+    private Response undeployMany(RestClient client, String modelId) throws IOException {
+        return TestHelper.makeRequest(client, "POST", "_plugins/_ml/models/_undeploy", null, "{\"model_ids\":[\"" + modelId + "\"]}", null);
+    }
+
+    private Response deleteModel(RestClient client, String modelId) throws IOException {
+        return TestHelper.makeRequest(client, "DELETE", "_plugins/_ml/models/" + modelId, null, "", null);
+    }
+
+    private Response createController(RestClient client, String modelId) throws IOException {
+        return controller(client, "POST", modelId, CONTROLLER_BODY);
+    }
+
+    private Response controller(RestClient client, String method, String modelId, String body) throws IOException {
+        return TestHelper.makeRequest(client, method, "_plugins/_ml/controllers/" + modelId, null, body, null);
+    }
+
     private Response getModel(RestClient client, String modelId) throws IOException {
         return TestHelper.makeRequest(client, "GET", "_plugins/_ml/models/" + modelId, null, "", null);
     }
@@ -621,6 +747,15 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
     }
 
     private void shareResource(String resourceId, String resourceType, String accessLevel, String targetUser) throws IOException {
+        assertEquals(RestStatus.OK, TestHelper.restStatus(share(ownerClient, resourceId, resourceType, accessLevel, targetUser)));
+    }
+
+    private Response share(RestClient client, String modelId, String accessLevel, String targetUser) throws IOException {
+        return share(client, modelId, MODEL_RESOURCE_TYPE, accessLevel, targetUser);
+    }
+
+    private Response share(RestClient client, String resourceId, String resourceType, String accessLevel, String targetUser)
+        throws IOException {
         String payload = "{\"resource_id\":\""
             + resourceId
             + "\",\"resource_type\":\""
@@ -630,8 +765,7 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
             + "\":{\"users\":[\""
             + targetUser
             + "\"]}}}";
-        Response response = TestHelper.makeRequest(ownerClient, "PUT", SHARE_ENDPOINT, null, payload, null);
-        assertEquals(RestStatus.OK, TestHelper.restStatus(response));
+        return TestHelper.makeRequest(client, "PUT", SHARE_ENDPOINT, null, payload, null);
     }
 
     @SuppressWarnings("unchecked")
