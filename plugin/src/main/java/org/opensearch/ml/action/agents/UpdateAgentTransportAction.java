@@ -173,7 +173,8 @@ public class UpdateAgentTransportAction extends HandledTransportAction<ActionReq
             .builder()
             .index(ML_AGENT_INDEX)
             .id(agentId)
-            .tenantId(updatedAgent.getTenantId())
+            // The stored agent's tenant, which the caller's tenant was validated against.
+            .tenantId(originalAgent.getTenantId())
             .ifSeqNo(originalResponse.getSeqNo())
             .ifPrimaryTerm(originalResponse.getPrimaryTerm())
             .overwriteIfExists(true)
