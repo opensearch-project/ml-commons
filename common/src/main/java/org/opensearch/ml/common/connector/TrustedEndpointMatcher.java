@@ -57,15 +57,16 @@ final class TrustedEndpointMatcher {
         if (pattern != null) {
             return pattern;
         }
-        // A miss only happens after the setting changes, so taking a lock here keeps the bound exact without slowing
-        // down the cached path.
+        // Compile outside the lock so a slow pattern doesn't hold up other misses. A miss only happens after the setting
+        // changes, so taking the lock to insert keeps the bound exact without slowing down the cached path.
+        Pattern compiled = Pattern.compile(regex);
         synchronized (PATTERN_CACHE) {
             pattern = PATTERN_CACHE.get(regex);
             if (pattern == null) {
                 if (PATTERN_CACHE.size() >= MAX_CACHED_PATTERNS) {
                     PATTERN_CACHE.clear();
                 }
-                pattern = Pattern.compile(regex);
+                pattern = compiled;
                 PATTERN_CACHE.put(regex, pattern);
             }
             return pattern;
