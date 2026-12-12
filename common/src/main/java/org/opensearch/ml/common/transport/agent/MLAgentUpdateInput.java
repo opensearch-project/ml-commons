@@ -24,9 +24,6 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.opensearch.Version;
-import org.opensearch.common.xcontent.XContentFactory;
-import org.opensearch.common.xcontent.XContentHelper;
-import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.common.io.stream.StreamOutput;
 import org.opensearch.core.common.io.stream.Writeable;
@@ -416,19 +413,27 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
             finalMemory = originalAgent.getMemory();
         } else {
             MLMemorySpec originalMemory = originalAgent.getMemory();
-
-            String finalMemoryType = memoryType != null ? memoryType : originalMemory.getType();
-            String finalSessionId = memorySessionId != null ? memorySessionId : originalMemory.getSessionId();
-            Integer finalWindowSize = memoryWindowSize != null ? memoryWindowSize : originalMemory.getWindowSize();
-
-            finalMemory = MLMemorySpec.builder().type(finalMemoryType).sessionId(finalSessionId).windowSize(finalWindowSize).build();
+            if (originalMemory == null && memoryType == null) {
+                throw new IllegalArgumentException("memory.type is required to add memory to an agent that has none");
+            }
+            // Start from the stored memory so fields this API doesn't set, such as memory_container_id, are kept.
+            MLMemorySpec.MLMemorySpecBuilder memoryBuilder = originalMemory != null ? originalMemory.toBuilder() : MLMemorySpec.builder();
+            if (memoryType != null) {
+                memoryBuilder.type(memoryType);
+            }
+            if (memorySessionId != null) {
+                memoryBuilder.sessionId(memorySessionId);
+            }
+            if (memoryWindowSize != null) {
+                memoryBuilder.windowSize(memoryWindowSize);
+            }
+            finalMemory = memoryBuilder.build();
         }
 
-        return MLAgent
-            .builder()
-            .type(originalAgent.getType())
-            .createdTime(originalAgent.getCreatedTime())
-            .isHidden(originalAgent.getIsHidden())
+        // The result replaces the stored document, so start from the original agent to keep every field this API doesn't
+        // change (for example model, context_management and provisioned_by).
+        return originalAgent
+            .toBuilder()
             .name(name == null ? originalAgent.getName() : name)
             .description(description == null ? originalAgent.getDescription() : description)
             .llm(finalLlm)
@@ -436,8 +441,9 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
             .parameters(parameters == null ? originalAgent.getParameters() : parameters)
             .memory(finalMemory)
             .lastUpdateTime(lastUpdateTime)
-            .appType(appType)
-            .tenantId(tenantId)
+            .appType(appType == null ? originalAgent.getAppType() : appType)
+            // The caller's tenant was validated against the stored one, and an update never moves an agent to another tenant.
+            .tenantId(originalAgent.getTenantId())
             .toolSelection(mergeToolSelection(originalAgent.getToolSelection()))
             .build();
     }
@@ -479,25 +485,6 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
             fields.putIfAbsent(field, null);
         }
         return fields;
-    }
-
-    /**
-     * The document to write for {@code updatedAgent}. Storage applies it as a partial update, which keeps
-     * every stored field the document leaves out, so tool_selection fields reset by this update are
-     * written as explicit nulls.
-     */
-    public ToXContentObject toUpdateDocument(MLAgent updatedAgent) {
-        if (toolSelectionResets.isEmpty()) {
-            return updatedAgent;
-        }
-        return (builder, params) -> {
-            String agentJson = updatedAgent.toXContent(XContentFactory.jsonBuilder(), params).toString();
-            Map<String, Object> document = XContentHelper.convertToMap(XContentType.JSON.xContent(), agentJson, true);
-            MLToolSelectionConfig merged = updatedAgent.getToolSelection();
-            // No configuration left: null the whole block, which a partial update would otherwise keep.
-            document.put(MLAgent.TOOL_SELECTION_FIELD, merged == null ? null : withResetsAsNull(merged));
-            return builder.map(document);
-        };
     }
 
     private void validate() {
