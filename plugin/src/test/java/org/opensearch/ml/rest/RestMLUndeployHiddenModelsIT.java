@@ -83,6 +83,6 @@ public class RestMLUndeployHiddenModelsIT extends MLCommonsRestTestCase {
     private void assertModelState(String modelId, MLModelState expected) throws IOException {
         Response response = TestHelper.makeRequest(client(), "GET", "/.plugins-ml-model/_doc/" + modelId, null, "", null);
         Map<String, Object> source = (Map<String, Object>) parseResponseToMap(response).get("_source");
-        assertEquals(modelId, expected.name(), source.get("model_state"));
+        assertEquals("Unexpected model_state for " + modelId, expected.name(), source.get("model_state"));
     }
 }
