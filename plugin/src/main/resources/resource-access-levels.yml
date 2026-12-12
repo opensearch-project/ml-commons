@@ -35,6 +35,11 @@ resource_types:
         - "cluster:admin/opensearch/ml/undeploy_models"
         - "cluster:admin/opensearch/ml/tasks/get"
         - "cluster:admin/opensearch/ml/tasks/cancel"
+        - "cluster:admin/opensearch/ml/upload_model_chunk"
+        - "cluster:admin/opensearch/ml/controllers/create"
+        - "cluster:admin/opensearch/ml/controllers/get"
+        - "cluster:admin/opensearch/ml/controllers/update"
+        - "cluster:admin/opensearch/ml/controllers/delete"
 
     ml_full_access:
       allowed_actions:

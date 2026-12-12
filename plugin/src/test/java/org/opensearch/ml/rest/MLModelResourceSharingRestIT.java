@@ -383,7 +383,7 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertForbidden(() -> share(otherClient, modelId, READ_ONLY, owner));
     }
 
-    public void testReadWriteShareeCanUpdateDeployAndUndeploy() throws IOException {
+    public void testReadWriteShareeCanUpdateDeployUndeployAndManageControllers() throws IOException {
         String modelId = registerRemoteModel(ownerClient);
         shareModel(modelId, READ_WRITE, other);
 
@@ -397,8 +397,12 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertEquals(RestStatus.OK, TestHelper.restStatus(undeployMany(otherClient, modelId)));
         awaitModelState(otherClient, modelId, "UNDEPLOYED");
 
+        assertEquals(RestStatus.OK, TestHelper.restStatus(createController(otherClient, modelId)));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "GET", modelId, "")));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "PUT", modelId, CONTROLLER_BODY)));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(controller(otherClient, "DELETE", modelId, "")));
+
         assertForbidden(() -> deleteModel(otherClient, modelId));
-        assertForbidden(() -> createController(otherClient, modelId));
         assertForbidden(() -> share(otherClient, modelId, READ_ONLY, owner));
     }
 
@@ -432,12 +436,12 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertFalse(searchModels(otherClient).contains(modelId));
     }
 
-    public void testOnlyAFullAccessShareeCanUploadAChunk() throws IOException {
+    public void testOnlyAWritableShareeCanUploadAChunk() throws IOException {
         String modelId = registerModelAs(ownerClient);
         assertForbidden(() -> uploadChunk(otherClient, modelId, 0));
-        shareModel(modelId, READ_WRITE, other);
+        shareModel(modelId, READ_ONLY, other);
         assertForbidden(() -> uploadChunk(otherClient, modelId, 0));
-        shareModel(modelId, FULL_ACCESS, other);
+        shareModel(modelId, READ_WRITE, other);
         assertEquals(RestStatus.OK, TestHelper.restStatus(uploadChunk(otherClient, modelId, 0)));
     }
 
