@@ -889,6 +889,14 @@ public class MLAgentUpdateInputTest {
     }
 
     @Test
+    public void testToMLAgentKeepsStoredTenant() {
+        MLAgent originalAgent = MLAgent.builder().name("Agent").type("flow").tenantId("stored-tenant").build();
+        MLAgentUpdateInput updateInput = MLAgentUpdateInput.builder().agentId("test-agent-id").tenantId("other-tenant").build();
+
+        assertEquals("stored-tenant", updateInput.toMLAgent(originalAgent).getTenantId());
+    }
+
+    @Test
     public void testToMLAgentMemoryUpdateKeepsMemoryContainerId() {
         MLAgent originalAgent = MLAgent
             .builder()

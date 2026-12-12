@@ -442,7 +442,8 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
             .memory(finalMemory)
             .lastUpdateTime(lastUpdateTime)
             .appType(appType == null ? originalAgent.getAppType() : appType)
-            .tenantId(tenantId == null ? originalAgent.getTenantId() : tenantId)
+            // The caller's tenant was validated against the stored one, and an update never moves an agent to another tenant.
+            .tenantId(originalAgent.getTenantId())
             .toolSelection(mergeToolSelection(originalAgent.getToolSelection()))
             .build();
     }
