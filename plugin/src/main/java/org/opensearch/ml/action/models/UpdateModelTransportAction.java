@@ -1043,7 +1043,9 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                 }
                 IndexResponse indexResponse = putDataObjectResponse.indexResponse();
                 if (indexResponse == null) {
-                    throw new OpenSearchStatusException("Failed to update model " + modelId, RestStatus.INTERNAL_SERVER_ERROR);
+                    throw new CompletionException(
+                        new OpenSearchStatusException("Failed to update model " + modelId, RestStatus.INTERNAL_SERVER_ERROR)
+                    );
                 }
                 return new UpdateResponse(
                     indexResponse.getShardInfo(),
