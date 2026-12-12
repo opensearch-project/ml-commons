@@ -21,11 +21,13 @@ import static org.opensearch.ml.task.MLPredictTaskRunnerTests.USER_STRING;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.lucene.search.TotalHits;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.rules.ExpectedException;
@@ -40,6 +42,7 @@ import org.opensearch.action.FailedNodeException;
 import org.opensearch.action.bulk.BulkItemResponse;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.action.update.UpdateResponse;
@@ -59,6 +62,7 @@ import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodeResponse;
+import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodesRequest;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodesResponse;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsRequest;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsResponse;
@@ -69,6 +73,8 @@ import org.opensearch.ml.task.MLTaskDispatcher;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
+import org.opensearch.search.SearchHit;
+import org.opensearch.search.SearchHits;
 import org.opensearch.tasks.Task;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.ThreadPool;
@@ -553,6 +559,45 @@ public class TransportUndeployModelsActionTests extends OpenSearchTestCase {
         MLUndeployModelsRequest request = new MLUndeployModelsRequest(modelIds, nodeIds, null);
         transportUndeployModelsAction.doExecute(task, request, actionListener);
         verify(actionListener).onFailure(isA(RuntimeException.class));
+    }
+
+    public void testDoExecute_allModelsHidden_returnsForbiddenWithoutUndeploying() {
+        when(modelAccessControlHelper.isModelAccessControlEnabled()).thenReturn(false);
+        doReturn(false).when(transportUndeployModelsAction).isSuperAdminUserWrapper(clusterService, client);
+        mockHiddenModels("modelId1", "modelId2");
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(new String[] { "modelId1", "modelId2" }, nodeIds, null);
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(failure.capture());
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) failure.getValue()).status());
+        // An empty model id list would make every node undeploy all of its models.
+        verify(client, never()).execute(any(), any(), isA(ActionListener.class));
+    }
+
+    public void testDoExecute_someModelsHidden_undeploysOnlyTheOthers() {
+        when(modelAccessControlHelper.isModelAccessControlEnabled()).thenReturn(false);
+        doReturn(false).when(transportUndeployModelsAction).isSuperAdminUserWrapper(clusterService, client);
+        mockHiddenModels("modelId1");
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(new String[] { "modelId1", "modelId2" }, nodeIds, null);
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<MLUndeployModelNodesRequest> nodesRequest = ArgumentCaptor.forClass(MLUndeployModelNodesRequest.class);
+        verify(client).execute(any(), nodesRequest.capture(), isA(ActionListener.class));
+        assertArrayEquals(new String[] { "modelId2" }, nodesRequest.getValue().getModelIds());
+    }
+
+    private void mockHiddenModels(String... hiddenModelIds) {
+        SearchHit[] hits = Arrays.stream(hiddenModelIds).map(id -> new SearchHit(0, id, null, null)).toArray(SearchHit[]::new);
+        SearchResponse searchResponse = mock(SearchResponse.class);
+        when(searchResponse.getHits()).thenReturn(new SearchHits(hits, new TotalHits(hits.length, TotalHits.Relation.EQUAL_TO), 1.0f));
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> listener = invocation.getArgument(1);
+            listener.onResponse(searchResponse);
+            return null;
+        }).when(transportUndeployModelsAction).searchHiddenModels(any(), any());
     }
 
     public void testDoExecute_modelIds_moreThan1() {
