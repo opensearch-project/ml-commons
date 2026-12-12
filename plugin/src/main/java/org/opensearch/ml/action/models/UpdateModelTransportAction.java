@@ -17,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -988,7 +989,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     RestStatus.NOT_FOUND
                 );
             }
-            Map<String, Object> source = storedModel.getSourceAsMap();
+            // An owned copy, since the merge below changes it in place.
+            Map<String, Object> source = new HashMap<>(storedModel.getSourceAsMap());
             Map<String, Object> changes;
             try {
                 changes = XContentHelper
@@ -1007,7 +1009,10 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             Object updatedConnector = changes.get(MLUpdateModelInput.CONNECTOR_FIELD);
             boolean updatesCredential = updatedConnector instanceof Map
                 && ((Map<String, Object>) updatedConnector).containsKey(CREDENTIAL_FIELD);
-            Object newCredential = updatesCredential ? ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD) : null;
+            Object requestedCredential = updatesCredential ? ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD) : null;
+            Object newCredential = requestedCredential instanceof Map
+                ? new HashMap<>((Map<String, Object>) requestedCredential)
+                : requestedCredential;
             XContentHelper.update(source, changes, false);
             Object mergedConnector = source.get(MLUpdateModelInput.CONNECTOR_FIELD);
             if (updatesCredential) {
