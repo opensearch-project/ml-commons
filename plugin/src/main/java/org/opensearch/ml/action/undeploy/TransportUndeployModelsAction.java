@@ -330,11 +330,12 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
     }
 
     private void validateAccessToAll(String[] modelIds, String tenantId, ActionListener<Boolean> listener) {
+        String[] uniqueModelIds = Arrays.stream(modelIds).distinct().toArray(String[]::new);
         GroupedActionListener<Boolean> groupedListener = new GroupedActionListener<>(
             ActionListener.wrap(results -> listener.onResponse(results.stream().allMatch(Boolean.TRUE::equals)), listener::onFailure),
-            modelIds.length
+            uniqueModelIds.length
         );
-        for (String modelId : modelIds) {
+        for (String modelId : uniqueModelIds) {
             validateAccess(modelId, tenantId, groupedListener);
         }
     }

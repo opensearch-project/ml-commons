@@ -6,6 +6,7 @@
 package org.opensearch.ml.action.undeploy;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
@@ -589,6 +591,21 @@ public class TransportUndeployModelsActionTests extends OpenSearchTestCase {
         assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) failure.getValue()).status());
         // The nodes would undeploy every model id they get, so none may be sent.
         verify(client, never()).execute(any(), any(), isA(ActionListener.class));
+    }
+
+    public void testDoExecute_multiTenancy_duplicateModelIds_looksUpEachModelOnce() {
+        mockMultiTenancyModels(Map.of("modelId1", "tenant-a", "modelId2", "tenant-a"));
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(
+            new String[] { "modelId1", "modelId2", "modelId1" },
+            nodeIds,
+            "tenant-a"
+        );
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        verify(mlModelManager, times(1)).getModel(eq("modelId1"), any(), any(), any(), isA(ActionListener.class));
+        verify(mlModelManager, times(1)).getModel(eq("modelId2"), any(), any(), any(), isA(ActionListener.class));
+        verify(client).execute(any(), any(MLUndeployModelNodesRequest.class), isA(ActionListener.class));
     }
 
     private void mockMultiTenancyModels(Map<String, String> tenantByModelId) {
