@@ -133,7 +133,8 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
             return;
         }
 
-        if (modelIds == null) {
+        // The nodes read an empty list as "undeploy every model", so it is rejected like a missing one.
+        if (modelIds == null || modelIds.length == 0) {
             log.error("No modelIds provided in undeploy.");
             listener.onFailure(new IllegalArgumentException("Must set specific model ids to undeploy"));
             return;

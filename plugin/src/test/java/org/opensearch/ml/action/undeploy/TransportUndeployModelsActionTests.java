@@ -556,6 +556,16 @@ public class TransportUndeployModelsActionTests extends OpenSearchTestCase {
         verify(actionListener).onFailure(isA(RuntimeException.class));
     }
 
+    public void testDoExecute_emptyModelIds_isRejectedWithoutUndeploying() {
+        mockMultiTenancyModels(Map.of());
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(new String[0], nodeIds, "tenant-a");
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        verify(actionListener).onFailure(isA(IllegalArgumentException.class));
+        verify(client, never()).execute(any(), any(), isA(ActionListener.class));
+    }
+
     public void testDoExecute_multiTenancy_undeploysModelsOfTheCallersTenant() {
         mockMultiTenancyModels(Map.of("modelId1", "tenant-a", "modelId2", "tenant-a"));
 
