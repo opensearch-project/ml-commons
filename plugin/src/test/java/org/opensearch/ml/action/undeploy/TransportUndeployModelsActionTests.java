@@ -59,6 +59,7 @@ import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodeResponse;
+import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodesRequest;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelNodesResponse;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsRequest;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsResponse;
@@ -553,6 +554,58 @@ public class TransportUndeployModelsActionTests extends OpenSearchTestCase {
         MLUndeployModelsRequest request = new MLUndeployModelsRequest(modelIds, nodeIds, null);
         transportUndeployModelsAction.doExecute(task, request, actionListener);
         verify(actionListener).onFailure(isA(RuntimeException.class));
+    }
+
+    public void testDoExecute_multiTenancy_undeploysModelsOfTheCallersTenant() {
+        mockMultiTenancyModels(Map.of("modelId1", "tenant-a", "modelId2", "tenant-a"));
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(new String[] { "modelId1", "modelId2" }, nodeIds, "tenant-a");
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<MLUndeployModelNodesRequest> nodesRequest = ArgumentCaptor.forClass(MLUndeployModelNodesRequest.class);
+        verify(client).execute(any(), nodesRequest.capture(), isA(ActionListener.class));
+        assertArrayEquals(new String[] { "modelId1", "modelId2" }, nodesRequest.getValue().getModelIds());
+        assertEquals("tenant-a", nodesRequest.getValue().getTenantId());
+    }
+
+    public void testDoExecute_multiTenancy_modelOfAnotherTenant_returnsForbiddenWithoutUndeploying() {
+        mockMultiTenancyModels(Map.of("modelId1", "tenant-a", "modelId2", "tenant-b"));
+
+        MLUndeployModelsRequest request = new MLUndeployModelsRequest(new String[] { "modelId1", "modelId2" }, nodeIds, "tenant-a");
+        transportUndeployModelsAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(failure.capture());
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) failure.getValue()).status());
+        // The nodes would undeploy every model id they get, so none may be sent.
+        verify(client, never()).execute(any(), any(), isA(ActionListener.class));
+    }
+
+    private void mockMultiTenancyModels(Map<String, String> tenantByModelId) {
+        when(modelAccessControlHelper.isModelAccessControlEnabled()).thenReturn(false);
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        doAnswer(invocation -> {
+            String modelId = invocation.getArgument(0);
+            ActionListener<MLModel> listener = invocation.getArgument(4);
+            listener
+                .onResponse(
+                    MLModel
+                        .builder()
+                        .modelId(modelId)
+                        .modelGroupId("111")
+                        .name(modelId)
+                        .algorithm(FunctionName.REMOTE)
+                        .isHidden(false)
+                        .tenantId(tenantByModelId.get(modelId))
+                        .build()
+                );
+            return null;
+        }).when(mlModelManager).getModel(any(), any(), any(), any(), isA(ActionListener.class));
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(7);
+            listener.onResponse(true);
+            return null;
+        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     public void testDoExecute_modelIds_moreThan1() {
