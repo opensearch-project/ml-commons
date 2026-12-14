@@ -79,7 +79,9 @@ public class RestMLCreateControllerAction extends BaseRestHandler {
         XContentParser parser = request.contentParser();
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
         MLController controllerInput = MLController.parse(parser);
-        controllerInput.getUserRateLimiter().values().forEach(MLRateLimiter::validateLimit);
+        if (controllerInput.getUserRateLimiter() != null) {
+            controllerInput.getUserRateLimiter().values().forEach(MLRateLimiter::validateLimit);
+        }
         controllerInput.setModelId(modelId);
         return new MLCreateControllerRequest(controllerInput);
     }

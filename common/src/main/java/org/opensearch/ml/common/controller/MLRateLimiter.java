@@ -94,7 +94,7 @@ public class MLRateLimiter implements ToXContentObject, Writeable {
         } catch (NumberFormatException e) {
             throw new OpenSearchParseException("Limit field must be a positive number.");
         }
-        if (!(limitNumber > 0) || Double.isInfinite(limitNumber)) {
+        if (!Double.isFinite(limitNumber) || limitNumber <= 0) {
             throw new OpenSearchParseException("Limit field must be a positive number.");
         }
     }
