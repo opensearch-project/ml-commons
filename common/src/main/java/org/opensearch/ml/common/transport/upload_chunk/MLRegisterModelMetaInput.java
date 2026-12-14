@@ -419,7 +419,7 @@ public class MLRegisterModelMetaInput implements ToXContentObject, Writeable {
                     isEnabled = parser.booleanValue();
                     break;
                 case RATE_LIMITER_FIELD:
-                    rateLimiter = MLRateLimiter.parse(parser);
+                    rateLimiter = MLRateLimiter.parseInput(parser);
                     break;
                 case MODEL_FORMAT_FIELD:
                     modelFormat = MLModelFormat.from(parser.text());

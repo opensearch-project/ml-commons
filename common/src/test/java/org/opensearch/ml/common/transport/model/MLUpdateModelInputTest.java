@@ -28,6 +28,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
+import org.opensearch.OpenSearchParseException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
@@ -356,6 +357,13 @@ public class MLUpdateModelInputTest {
         MLUpdateModelInput parsedInput = new MLUpdateModelInput(in);
 
         assertNull("an older node never receives the field on the wire", parsedInput.getBatchInferenceConfig());
+    }
+
+    @Test
+    public void parseWithZeroRateLimiterLimit() throws Exception {
+        exceptionRule.expect(OpenSearchParseException.class);
+        exceptionRule.expectMessage("Limit field must be a positive number.");
+        testParseFromJsonString("{\"rate_limiter\":{\"limit\":\"0\",\"unit\":\"SECONDS\"}}", parsedInput -> {});
     }
 
     private void testParseFromJsonString(String expectedInputStr, Consumer<MLUpdateModelInput> verify) throws Exception {

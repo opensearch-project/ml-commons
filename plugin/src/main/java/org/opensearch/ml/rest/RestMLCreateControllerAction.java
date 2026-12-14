@@ -18,6 +18,7 @@ import java.util.Locale;
 import org.opensearch.OpenSearchParseException;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.controller.MLController;
+import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.controller.MLCreateControllerAction;
 import org.opensearch.ml.common.transport.controller.MLCreateControllerRequest;
@@ -78,6 +79,7 @@ public class RestMLCreateControllerAction extends BaseRestHandler {
         XContentParser parser = request.contentParser();
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
         MLController controllerInput = MLController.parse(parser);
+        controllerInput.getUserRateLimiter().values().forEach(MLRateLimiter::validateLimit);
         controllerInput.setModelId(modelId);
         return new MLCreateControllerRequest(controllerInput);
     }

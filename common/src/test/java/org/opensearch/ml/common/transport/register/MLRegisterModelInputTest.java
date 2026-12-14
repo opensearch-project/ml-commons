@@ -30,6 +30,7 @@ import org.junit.rules.ExpectedException;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.opensearch.OpenSearchParseException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
@@ -354,6 +355,21 @@ public class MLRegisterModelInputTest {
         parser.nextToken();
         MLRegisterModelInput parsedInput = MLRegisterModelInput.parse(parser, deployModel);
         verify.accept(parsedInput);
+    }
+
+    @Test
+    public void parse_ZeroRateLimiterLimit_IsRejected() {
+        String input = "{\"name\":\"m\",\"function_name\":\"remote\",\"rate_limiter\":{\"limit\":\"0\",\"unit\":\"SECONDS\"}}";
+        OpenSearchParseException fromBody = assertThrows(
+            OpenSearchParseException.class,
+            () -> testParseFromJsonString(false, input, parsedInput -> {})
+        );
+        assertEquals("Limit field must be a positive number.", fromBody.getMessage());
+        OpenSearchParseException withName = assertThrows(
+            OpenSearchParseException.class,
+            () -> testParseFromJsonString("m", "1", false, input, parsedInput -> {})
+        );
+        assertEquals("Limit field must be a positive number.", withName.getMessage());
     }
 
     @Test
