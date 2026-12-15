@@ -260,7 +260,8 @@ public class ModelAccessControlHelper {
                 if (hit != null) {
                     verifyResourceAccess(user, hit.getId(), ML_MODEL_RESOURCE_TYPE, action, listener);
                 } else {
-                    validateEmptyGroupOwner(user, modelGroupId, client, listener);
+                    // An empty group has no version to share access through
+                    validateGroupOwner(user, modelGroupId, client, listener);
                 }
             }, listener::onFailure), context::restore);
             client.search(latestVersion, ActionListener.wrap(response -> {
@@ -278,8 +279,13 @@ public class ModelAccessControlHelper {
         }
     }
 
-    /** An empty group has no version to share access through, so only its owner or an admin may add the first one. */
-    private void validateEmptyGroupOwner(User user, String modelGroupId, Client client, ActionListener<Boolean> listener) {
+    /**
+     * Allows the owner of a model group, or an admin, to act on it while {@code ml-model} is protected and the group is
+     * not a resource. A group that records no owner is open to every caller.
+     *
+     * @param listener {@code true} when allowed, else a 403
+     */
+    public void validateGroupOwner(User user, String modelGroupId, Client client, ActionListener<Boolean> listener) {
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             ActionListener<Boolean> restoring = ActionListener.runBefore(listener, context::restore);
             client.get(new GetRequest(ML_MODEL_GROUP_INDEX).id(modelGroupId), ActionListener.wrap(response -> {
@@ -295,20 +301,11 @@ public class ModelAccessControlHelper {
                     ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
                     group = MLModelGroup.parse(parser);
                 }
-                if (group.getOwner() == null || isAdmin(user) || isOwner(group.getOwner(), user)) {
+                if (isGroupOwnerOrAdmin(user, group)) {
                     restoring.onResponse(true);
                     return;
                 }
-                restoring
-                    .onFailure(
-                        new OpenSearchStatusException(
-                            "User "
-                                + (user == null ? "" : user.getName())
-                                + " is not authorized to add a model to the empty ml-model-group id: "
-                                + modelGroupId,
-                            RestStatus.FORBIDDEN
-                        )
-                    );
+                restoring.onFailure(notGroupOwner(user, modelGroupId));
             },
                 e -> restoring
                     .onFailure(e instanceof IndexNotFoundException ? new MLResourceNotFoundException("Fail to find model group") : e)
@@ -533,6 +530,19 @@ public class ModelAccessControlHelper {
 
     public boolean isSecurityEnabledAndModelAccessControlEnabled(User user) {
         return user != null && modelAccessControlEnabled;
+    }
+
+    /** Whether {@code user} owns {@code group} or is an admin; a group that records no owner is open to every caller. */
+    public boolean isGroupOwnerOrAdmin(User user, MLModelGroup group) {
+        return group.getOwner() == null || isAdmin(user) || isOwner(group.getOwner(), user);
+    }
+
+    /** The 403 for a caller who is neither the owner of the group nor an admin. */
+    public static OpenSearchStatusException notGroupOwner(User user, String modelGroupId) {
+        return new OpenSearchStatusException(
+            "User " + (user == null ? "" : user.getName()) + " is not the owner of ml-model-group id: " + modelGroupId,
+            RestStatus.FORBIDDEN
+        );
     }
 
     public boolean isAdmin(User user) {
