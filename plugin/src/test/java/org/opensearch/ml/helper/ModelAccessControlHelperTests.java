@@ -8,7 +8,6 @@ package org.opensearch.ml.helper;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -20,11 +19,9 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import org.apache.lucene.search.TotalHits;
 import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -32,7 +29,6 @@ import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.LatchedActionListener;
 import org.opensearch.action.get.GetResponse;
-import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.PlainActionFuture;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
@@ -57,8 +53,6 @@ import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
-import org.opensearch.search.SearchHit;
-import org.opensearch.search.SearchHits;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.security.spi.resources.client.ResourceSharingClient;
 import org.opensearch.test.OpenSearchTestCase;
@@ -683,103 +677,5 @@ public class ModelAccessControlHelperTests extends OpenSearchTestCase {
         BytesReference bytesReference = BytesReference.bytes(content);
         GetResult getResult = new GetResult(CommonValue.ML_MODEL_GROUP_INDEX, "111", 111l, 111l, 111l, true, bytesReference, null, null);
         return new GetResponse(getResult);
-    }
-
-    // ---------- register into a group while ml-model is protected ----------
-
-    public void test_RegisterIntoGroup_ChecksTheLatestVersionWhenModelsAreProtected() {
-        protectModels();
-        stubLatestVersion("latest-model");
-        stubVerifyAccess("latest-model", true);
-        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
-
-        modelAccessControlHelper.validateRegisterIntoGroup(User.parse("other|IT|"), "group1", "register", client, result);
-
-        assertTrue(result.actionGet());
-        verify(resourceSharingClient).verifyAccess(eq("latest-model"), eq(CommonValue.ML_MODEL_RESOURCE_TYPE), eq("register"), any());
-    }
-
-    public void test_RegisterIntoGroup_DeniedOnTheLatestVersionIsForbidden() {
-        protectModels();
-        stubLatestVersion("latest-model");
-        stubVerifyAccess("latest-model", false);
-        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
-
-        modelAccessControlHelper.validateRegisterIntoGroup(User.parse("other|IT|"), "group1", "register", client, result);
-
-        OpenSearchStatusException e = expectThrows(OpenSearchStatusException.class, result::actionGet);
-        assertEquals(RestStatus.FORBIDDEN, e.status());
-    }
-
-    public void test_RegisterIntoGroup_AnEmptyGroupIsOpenToItsOwner() throws IOException {
-        protectModels();
-        stubLatestVersion(null);
-        setupModelGroup("owner|IT|", "private", null);
-        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
-
-        modelAccessControlHelper.validateRegisterIntoGroup(User.parse("owner|IT|"), "group1", "register", client, result);
-
-        assertTrue(result.actionGet());
-        verify(resourceSharingClient, never()).verifyAccess(any(), any(), any(), any());
-    }
-
-    public void test_RegisterIntoGroup_AnEmptyGroupIsClosedToOthers() throws IOException {
-        protectModels();
-        stubLatestVersion(null);
-        setupModelGroup("owner|IT|", "public", null);
-        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
-
-        modelAccessControlHelper.validateRegisterIntoGroup(User.parse("other|IT|"), "group1", "register", client, result);
-
-        OpenSearchStatusException e = expectThrows(OpenSearchStatusException.class, result::actionGet);
-        assertEquals(RestStatus.FORBIDDEN, e.status());
-    }
-
-    public void test_RegisterIntoGroup_AGroupWithNoOwnerIsOpen() throws IOException {
-        protectModels();
-        stubLatestVersion(null);
-        setupModelGroup(null, "public", null);
-        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
-
-        modelAccessControlHelper.validateRegisterIntoGroup(User.parse("other|IT|"), "group1", "register", client, result);
-
-        assertTrue(result.actionGet());
-    }
-
-    public void test_RegisterIntoGroup_UsesTheGroupCheckWhenModelsAreNotProtected() {
-        ModelAccessControlHelper helper = spy(modelAccessControlHelper);
-        User user = User.parse("other|IT|");
-        ActionListener<Boolean> listener = ActionListener.wrap(r -> {}, e -> {});
-        doAnswer(invocation -> null).when(helper).validateModelGroupAccess(user, "group1", "register", client, listener);
-
-        helper.validateRegisterIntoGroup(user, "group1", "register", client, listener);
-
-        verify(helper).validateModelGroupAccess(user, "group1", "register", client, listener);
-        verify(client, never()).search(any(), any());
-    }
-
-    private void protectModels() {
-        when(resourceSharingClient.isFeatureEnabledForType(CommonValue.ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
-        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(resourceSharingClient);
-    }
-
-    /** Answers the latest-version search with {@code modelId}, or with no hit when it is {@code null}. */
-    private void stubLatestVersion(String modelId) {
-        SearchHit[] hits = modelId == null ? new SearchHit[0] : new SearchHit[] { new SearchHit(0, modelId, Map.of(), Map.of()) };
-        SearchResponse response = mock(SearchResponse.class);
-        when(response.getHits()).thenReturn(new SearchHits(hits, new TotalHits(hits.length, TotalHits.Relation.EQUAL_TO), 1f));
-        doAnswer(invocation -> {
-            ActionListener<SearchResponse> l = invocation.getArgument(1);
-            l.onResponse(response);
-            return null;
-        }).when(client).search(any(), any());
-    }
-
-    private void stubVerifyAccess(String modelId, boolean allowed) {
-        doAnswer(invocation -> {
-            ActionListener<Boolean> l = invocation.getArgument(3);
-            l.onResponse(allowed);
-            return null;
-        }).when(resourceSharingClient).verifyAccess(eq(modelId), eq(CommonValue.ML_MODEL_RESOURCE_TYPE), any(), any());
     }
 }

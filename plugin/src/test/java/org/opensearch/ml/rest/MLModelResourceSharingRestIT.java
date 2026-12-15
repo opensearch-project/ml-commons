@@ -256,16 +256,16 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertFalse("chunk 1 must not have a sharing record", hasSharingRecord(modelId + "_1"));
     }
 
-    /** A move needs read-write access to the target group's latest version and keeps the model's own shares. */
+    /** A move needs read-write access to the target group and keeps the model's own shares. */
     public void testMovingAModelNeedsReadWriteOnTheTargetGroupAndKeepsItsShares() throws IOException {
         String modelId = registerModelAs(ownerClient);
         shareModel(modelId, READ_ONLY, other);
-        String targetLatest = registerModelAs(otherClient);
+        registerModelAs(otherClient);
         String targetGroupId = lastModelGroupId;
         String move = "{\"model_group_id\":\"" + targetGroupId + "\"}";
 
         assertForbidden(() -> TestHelper.makeRequest(ownerClient, "PUT", "_plugins/_ml/models/" + modelId, null, move, null));
-        assertEquals(RestStatus.OK, TestHelper.restStatus(share(otherClient, targetLatest, MODEL_RESOURCE_TYPE, READ_WRITE, owner)));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(share(otherClient, targetGroupId, GROUP_RESOURCE_TYPE, READ_WRITE, owner)));
         assertEquals(
             RestStatus.OK,
             TestHelper.restStatus(TestHelper.makeRequest(ownerClient, "PUT", "_plugins/_ml/models/" + modelId, null, move, null))
@@ -422,32 +422,16 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertEquals(RestStatus.OK, TestHelper.restStatus(uploadChunk(otherClient, modelId, 0)));
     }
 
-    /** A group is not a resource, so adding a version needs read-write access to the group's latest version. */
-    public void testRegisteringIntoAGroupNeedsReadWriteOnItsLatestVersion() throws IOException {
-        String latest = registerModelAs(ownerClient);
-        String groupId = lastModelGroupId;
+    public void testRegisteringIntoAGroupNeedsReadWriteOnTheGroup() throws IOException {
+        String groupId = registerModelGroupAs(ownerClient);
         String body = remoteModelBody(OPENAI_URL).replaceFirst("^\\{", "{\"model_group_id\":\"" + groupId + "\",");
-
         assertForbidden(() -> registerModel(otherClient, body));
-        shareResource(groupId, GROUP_RESOURCE_TYPE, FULL_ACCESS, other);
+        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_ONLY, other);
         assertForbidden(() -> registerModel(otherClient, body));
-        shareModel(latest, READ_ONLY, other);
-        assertForbidden(() -> registerModel(otherClient, body));
-        shareModel(latest, READ_WRITE, other);
+        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_WRITE, other);
         String modelId = (String) parseResponse(registerModel(otherClient, body)).get("model_id");
         assertNotNull(modelId);
         awaitModelState(otherClient, modelId, "REGISTERED");
-    }
-
-    /** The first version in an empty group is open to the group's owner only. */
-    public void testOnlyTheOwnerRegistersIntoAnEmptyGroup() throws IOException {
-        String groupId = registerModelGroupAs(ownerClient);
-        String body = remoteModelBody(OPENAI_URL).replaceFirst("^\\{", "{\"model_group_id\":\"" + groupId + "\",");
-
-        assertForbidden(() -> registerModel(otherClient, body));
-        String modelId = (String) parseResponse(registerModel(ownerClient, body)).get("model_id");
-        assertNotNull(modelId);
-        awaitModelState(ownerClient, modelId, "REGISTERED");
     }
 
     private void setTrustedEndpoints(String value) throws IOException {

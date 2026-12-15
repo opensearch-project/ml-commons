@@ -98,7 +98,7 @@ public class TransportRegisterModelMetaAction extends HandledTransportAction<Act
 
         User user = RestActionUtils.getUserContext(client);
         modelAccessControlHelper
-            .validateRegisterIntoGroup(
+            .validateModelGroupAccess(
                 user,
                 mlUploadInput.getModelGroupId(),
                 MLRegisterModelMetaAction.NAME,

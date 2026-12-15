@@ -946,13 +946,13 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
 
     /** With no parent on a model's record, a move does not change who can access the model, so it is allowed. */
     @Test
-    public void testUpdateModelMovesAModelToAGroupItCanRegisterInto() {
+    public void testUpdateModelMovesAModelToAGroupItCanAccess() {
         protectModels();
         doAnswer(invocation -> {
             ActionListener<Boolean> listener = invocation.getArgument(4);
             listener.onResponse(true);
             return null;
-        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), eq("updated_test_model_group_id"), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), eq("updated_test_model_group_id"), any(), any(), any());
         try {
             transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
 
@@ -963,13 +963,13 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
-    public void testUpdateModelDoesNotMoveAModelToAGroupItCannotRegisterInto() {
+    public void testUpdateModelDoesNotMoveAModelToAGroupItCannotAccess() {
         protectModels();
         doAnswer(invocation -> {
             ActionListener<Boolean> listener = invocation.getArgument(4);
             listener.onFailure(new OpenSearchStatusException("denied", RestStatus.FORBIDDEN));
             return null;
-        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), eq("updated_test_model_group_id"), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), eq("updated_test_model_group_id"), any(), any(), any());
         try {
             transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
 

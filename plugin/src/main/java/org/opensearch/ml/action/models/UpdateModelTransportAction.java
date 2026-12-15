@@ -673,9 +673,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
     ) {
         UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_INDEX, modelId);
         if (newModelGroupId != null) {
-            // Moving a model into a group adds a version to it, so it needs the same access as a register into it
             modelAccessControlHelper
-                .validateRegisterIntoGroup(
+                .validateModelGroupAccess(
                     user,
                     newModelGroupId,
                     MLUpdateModelAction.NAME,

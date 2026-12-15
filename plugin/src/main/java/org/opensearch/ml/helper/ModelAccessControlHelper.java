@@ -10,7 +10,6 @@ import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedTok
 import static org.opensearch.ml.common.CommonValue.BACKEND_ROLES_FIELD;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
-import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED;
 
@@ -25,7 +24,6 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
-import org.opensearch.action.search.SearchRequest;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -50,7 +48,6 @@ import org.opensearch.index.query.RangeQueryBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.ml.common.AccessMode;
-import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLModelGroup;
 import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
@@ -61,9 +58,7 @@ import org.opensearch.ml.utils.TenantAwareHelper;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
-import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
-import org.opensearch.search.sort.SortOrder;
 import org.opensearch.transport.client.Client;
 
 import com.google.common.collect.ImmutableList;
@@ -194,89 +189,6 @@ public class ModelAccessControlHelper {
             }
             listener.onResponse(true);
         }, listener::onFailure));
-    }
-
-    /**
-     * Authorizes adding a model version to an existing model group.
-     * <p>
-     * When {@code ml-model} is protected, a group is not a resource: the caller needs {@code action} on the group's
-     * latest version, and an empty group is open to its owner, or to every caller when the group records no owner.
-     * Otherwise the model-group check applies.
-     *
-     * @param modelGroupId the group to add the version to, or {@code null} for a new group
-     * @param action       the register action, which the latest version's access level must include
-     */
-    public void validateRegisterIntoGroup(User user, String modelGroupId, String action, Client client, ActionListener<Boolean> listener) {
-        if (modelGroupId == null || !shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
-            validateModelGroupAccess(user, modelGroupId, action, client, listener);
-            return;
-        }
-        validateRegisterIntoProtectedGroup(user, modelGroupId, action, client, listener);
-    }
-
-    /**
-     * SdkClient-aware variant of {@link #validateRegisterIntoGroup(User, String, String, Client, ActionListener)}; its
-     * extra parameters serve the model-group check only.
-     */
-    public void validateRegisterIntoGroup(
-        User user,
-        MLFeatureEnabledSetting mlFeatureEnabledSetting,
-        String tenantId,
-        String modelGroupId,
-        String action,
-        Client client,
-        SdkClient sdkClient,
-        ActionListener<Boolean> listener
-    ) {
-        if (modelGroupId == null || !shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
-            validateModelGroupAccess(user, mlFeatureEnabledSetting, tenantId, modelGroupId, action, client, sdkClient, listener);
-            return;
-        }
-        validateRegisterIntoProtectedGroup(user, modelGroupId, action, client, listener);
-    }
-
-    private void validateRegisterIntoProtectedGroup(
-        User user,
-        String modelGroupId,
-        String action,
-        Client client,
-        ActionListener<Boolean> listener
-    ) {
-        SearchRequest latestVersion = new SearchRequest(ML_MODEL_INDEX)
-            .source(
-                new SearchSourceBuilder()
-                    .query(
-                        QueryBuilders
-                            .boolQuery()
-                            .filter(QueryBuilders.termQuery(MLModel.MODEL_GROUP_ID_FIELD, modelGroupId))
-                            .mustNot(QueryBuilders.existsQuery(MLModel.CHUNK_NUMBER_FIELD))
-                    )
-                    .sort(MLModel.CREATED_TIME_FIELD, SortOrder.DESC)
-                    .size(1)
-                    .fetchSource(false)
-            );
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            ActionListener<SearchHit> latest = ActionListener.runBefore(ActionListener.wrap(hit -> {
-                if (hit != null) {
-                    verifyResourceAccess(user, hit.getId(), ML_MODEL_RESOURCE_TYPE, action, listener);
-                } else {
-                    // An empty group has no version to share access through
-                    validateGroupOwner(user, modelGroupId, client, listener);
-                }
-            }, listener::onFailure), context::restore);
-            client.search(latestVersion, ActionListener.wrap(response -> {
-                SearchHit[] hits = response.getHits().getHits();
-                latest.onResponse(hits.length == 0 ? null : hits[0]);
-            }, e -> {
-                if (e instanceof IndexNotFoundException) {
-                    latest.onResponse(null);
-                } else {
-                    latest.onFailure(e);
-                }
-            }));
-        } catch (Exception e) {
-            listener.onFailure(e);
-        }
     }
 
     /**
