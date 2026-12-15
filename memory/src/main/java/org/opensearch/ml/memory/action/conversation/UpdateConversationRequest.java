@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.ActionRequestValidationException;
@@ -97,10 +96,17 @@ public class UpdateConversationRequest extends ActionRequest {
         if (updateContent == null) {
             return new HashMap<>();
         }
-        return updateContent
-            .entrySet()
-            .stream()
-            .filter(map -> allowedList.contains(map.getKey()))
-            .collect(Collectors.toMap(map -> map.getKey(), map -> map.getValue()));
+        Map<String, Object> filteredContent = new HashMap<>();
+        for (Map.Entry<String, Object> entry : updateContent.entrySet()) {
+            if (!allowedList.contains(entry.getKey())) {
+                continue;
+            }
+            // A null would clear the field. Clearing isn't supported: a memory without a name can't be sent between nodes.
+            if (entry.getValue() == null) {
+                throw new IllegalArgumentException(entry.getKey() + " can't be null");
+            }
+            filteredContent.put(entry.getKey(), entry.getValue());
+        }
+        return filteredContent;
     }
 }

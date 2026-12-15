@@ -9,6 +9,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.INTERACTIONS_ADDITIONAL_INFO_FIELD;
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.INTERACTIONS_INPUT_FIELD;
 
@@ -85,6 +87,36 @@ public class UpdateInteractionRequestTests {
     public void testConstructor_NullUpdateContent() throws IOException {
         UpdateInteractionRequest updateInteractionRequest = new UpdateInteractionRequest(null, null);
         assert updateInteractionRequest.validate().getMessage().equals("Validation Failed: 1: interaction id can't be null;");
+    }
+
+    @Test
+    public void testParse_NullValue_IsRejected() throws IOException {
+        for (String field : new String[] { "response", "additional_info" }) {
+            XContentParser parser = createParser("{\"" + field + "\":null}");
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> UpdateInteractionRequest.parse(parser, "interaction_id")
+            );
+            assertEquals(field + " can't be null", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testParse_NullValueOfIgnoredField_IsDropped() throws IOException {
+        UpdateInteractionRequest request = UpdateInteractionRequest.parse(createParser("{\"unknown_field\":null}"), "interaction_id");
+        assertTrue(request.getUpdateContent().isEmpty());
+    }
+
+    private XContentParser createParser(String jsonStr) throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        return parser;
     }
 
     @Test
