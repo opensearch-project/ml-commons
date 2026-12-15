@@ -1496,6 +1496,58 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void testUpdateModelWithUnitOnly_StoredZeroLimit_IsRejected() throws InterruptedException {
+        // A model saved with a zero limit before limits were checked; it has no unit, so it was never applied.
+        MLModel storedModel = prepareMLModel("REMOTE_INTERNAL", MLModelState.DEPLOYED)
+            .toBuilder()
+            .rateLimiter(MLRateLimiter.builder().limit("0").build())
+            .build();
+        doAnswer(invocation -> {
+            ActionListener<MLModel> listener = invocation.getArgument(4);
+            listener.onResponse(storedModel);
+            return null;
+        }).when(mlModelManager).getModel(eq("test_model_id"), any(), any(), any(), isA(ActionListener.class));
+
+        MLUpdateModelRequest request = prepareRemoteRequest("REMOTE_INTERNAL");
+        request.getUpdateModelInput().setModelGroupId(null);
+        request.getUpdateModelInput().setConnector(null);
+        request.getUpdateModelInput().setRateLimiter(MLRateLimiter.builder().unit(TimeUnit.SECONDS).build());
+
+        CountDownLatch latch = new CountDownLatch(1);
+        transportUpdateModelAction.doExecute(task, request, new LatchedActionListener<>(actionListener, latch));
+        latch.await(500, TimeUnit.MILLISECONDS);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(failure.capture());
+        assertEquals("Limit field must be a positive number.", failure.getValue().getMessage());
+        verify(client, never()).update(any(), any());
+    }
+
+    @Test
+    public void testUpdateModelWithoutRateLimiter_StoredZeroLimit_Succeeds() throws InterruptedException {
+        MLModel storedModel = prepareMLModel("REMOTE_INTERNAL", MLModelState.DEPLOYED)
+            .toBuilder()
+            .rateLimiter(MLRateLimiter.builder().limit("0").build())
+            .build();
+        doAnswer(invocation -> {
+            ActionListener<MLModel> listener = invocation.getArgument(4);
+            listener.onResponse(storedModel);
+            return null;
+        }).when(mlModelManager).getModel(eq("test_model_id"), any(), any(), any(), isA(ActionListener.class));
+
+        MLUpdateModelRequest request = prepareRemoteRequest("REMOTE_INTERNAL");
+        request.getUpdateModelInput().setModelGroupId(null);
+        request.getUpdateModelInput().setConnector(null);
+        request.getUpdateModelInput().setRateLimiter(null);
+
+        CountDownLatch latch = new CountDownLatch(1);
+        transportUpdateModelAction.doExecute(task, request, new LatchedActionListener<>(actionListener, latch));
+        latch.await(500, TimeUnit.MILLISECONDS);
+
+        verify(actionListener).onResponse(any(UpdateResponse.class));
+    }
+
+    @Test
     public void testUpdateModelCacheModelWithPartialRateLimiterSuccess() throws InterruptedException {
         MLModel testUpdateModelCacheModel = prepareMLModel("REMOTE_INTERNAL", MLModelState.DEPLOYED);
         doAnswer(invocation -> {

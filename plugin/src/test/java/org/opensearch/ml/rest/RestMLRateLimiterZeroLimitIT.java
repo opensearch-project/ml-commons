@@ -80,6 +80,72 @@ public class RestMLRateLimiterZeroLimitIT extends MLCommonsRestTestCase {
         assertEquals("1", alice.get("limit"));
     }
 
+    public void testUpdateModelWithUnitOnly_StoredZeroLimit_IsRejected() throws IOException, InterruptedException {
+        String modelId = registerRemoteModel(CONNECTOR, "zero-limit-legacy-model", false);
+        // A model saved with a zero limit before limits were checked.
+        TestHelper
+            .makeRequest(
+                client(),
+                "POST",
+                "/.plugins-ml-model/_update/" + modelId + "?refresh=true",
+                null,
+                "{\"doc\": {\"rate_limiter\": {\"limit\": \"0\"}}}",
+                null
+            );
+
+        assertBadRequest("PUT", "/_plugins/_ml/models/" + modelId, "{\"rate_limiter\": {\"unit\": \"SECONDS\"}}");
+
+        Map<String, Object> rateLimiter = (Map<String, Object>) storedSource("/.plugins-ml-model/_doc/" + modelId).get("rate_limiter");
+        assertEquals(Map.of("limit", "0"), rateLimiter);
+        // An update that doesn't touch the rate limiter isn't blocked by it.
+        TestHelper.makeRequest(client(), "PUT", "/_plugins/_ml/models/" + modelId, null, "{\"description\": \"updated\"}", null);
+    }
+
+    public void testUpdateControllerWithUnitOnly_StoredZeroLimit_IsRejected() throws IOException, InterruptedException {
+        String modelId = registerRemoteModel(CONNECTOR, "zero-limit-legacy-controller", false);
+        TestHelper
+            .makeRequest(
+                client(),
+                "POST",
+                "/_plugins/_ml/controllers/" + modelId,
+                null,
+                "{\"user_rate_limiter\": {\"alice\": {\"limit\": \"1\", \"unit\": \"SECONDS\"}}}",
+                null
+            );
+        // A user saved with a zero limit before limits were checked.
+        TestHelper
+            .makeRequest(
+                client(),
+                "PUT",
+                "/.plugins-ml-controller/_doc/" + modelId + "?refresh=true",
+                null,
+                "{\"model_id\": \""
+                    + modelId
+                    + "\", \"user_rate_limiter\": {\"alice\": {\"limit\": \"1\", \"unit\": \"SECONDS\"}, \"bob\": {\"limit\": \"0\"}}}",
+                null
+            );
+
+        assertBadRequest("PUT", "/_plugins/_ml/controllers/" + modelId, "{\"user_rate_limiter\": {\"bob\": {\"unit\": \"SECONDS\"}}}");
+
+        Map<String, Object> users = (Map<String, Object>) storedSource("/.plugins-ml-controller/_doc/" + modelId).get("user_rate_limiter");
+        assertEquals(Map.of("limit", "0"), users.get("bob"));
+        // Updating another user isn't blocked by the stored one.
+        TestHelper
+            .makeRequest(
+                client(),
+                "PUT",
+                "/_plugins/_ml/controllers/" + modelId,
+                null,
+                "{\"user_rate_limiter\": {\"alice\": {\"limit\": \"2\"}}}",
+                null
+            );
+    }
+
+    private Map<String, Object> storedSource(String path) throws IOException {
+        Response response = TestHelper.makeRequest(client(), "GET", path, null, "", null);
+        return (Map<String, Object>) parseResponseToMap(response).get("_source");
+    }
+
     private void assertBadRequest(String method, String path, String body) {
         ResponseException e = expectThrows(ResponseException.class, () -> TestHelper.makeRequest(client(), method, path, null, body, null));
         assertEquals(400, e.getResponse().getStatusLine().getStatusCode());

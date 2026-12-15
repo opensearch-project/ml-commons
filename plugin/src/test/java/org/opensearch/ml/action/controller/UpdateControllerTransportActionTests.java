@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Before;
@@ -218,6 +220,34 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
     @Test
     public void testUpdateControllerSuccess() {
         updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
+        verify(actionListener).onResponse(updateResponse);
+    }
+
+    @Test
+    public void testUpdateControllerWithUnitOnly_StoredZeroLimit_IsRejected() {
+        // A user saved with a zero limit before limits were checked; it has no unit, so it was never applied.
+        controller.getUserRateLimiter().put("legacyUser", MLRateLimiter.builder().limit("0").build());
+        MLController unitOnly = MLController
+            .builder()
+            .modelId("testModelId")
+            .userRateLimiter(new HashMap<>(Map.of("legacyUser", MLRateLimiter.builder().unit(TimeUnit.SECONDS).build())))
+            .build();
+
+        updateControllerTransportAction
+            .doExecute(null, MLUpdateControllerRequest.builder().updateControllerInput(unitOnly).build(), actionListener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(failure.capture());
+        assertEquals("Limit field must be a positive number.", failure.getValue().getMessage());
+        verify(client, never()).update(any(), any());
+    }
+
+    @Test
+    public void testUpdateControllerOfAnotherUser_StoredZeroLimit_Succeeds() {
+        controller.getUserRateLimiter().put("legacyUser", MLRateLimiter.builder().limit("0").build());
+
+        updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
+
         verify(actionListener).onResponse(updateResponse);
     }
 
