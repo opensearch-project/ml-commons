@@ -222,7 +222,7 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
     ) {
         User user = RestActionUtils.getUserContext(client);
         modelAccessControlHelper
-            .validateModelGroupAccess(
+            .validateRegisterIntoGroup(
                 user,
                 mlFeatureEnabledSetting,
                 registerModelInput.getTenantId(),

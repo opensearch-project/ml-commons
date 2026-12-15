@@ -234,7 +234,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(true);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         MLStat mlStat = mock(MLStat.class);
         when(mlStats.getStat(eq(MLNodeLevelStat.ML_REQUEST_COUNT))).thenReturn(mlStat);
@@ -315,7 +315,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         transportRegisterModelAction.doExecute(task, prepareRequest("test url", "testModelGroupsID"), actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -576,7 +576,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onFailure(new Exception("Failed to validate access"));
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         transportRegisterModelAction.doExecute(task, prepareRequest("http://test_url", "modelGroupID"), actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -1279,7 +1279,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         MLRegisterModelInput registerModelInput = MLRegisterModelInput
             .builder()
@@ -1327,7 +1327,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         transportRegisterModelAction.doExecute(task, prepareRequest("Test URL", null), actionListener);
 
@@ -1351,12 +1351,12 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(user == null);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
 
         actionWithRealModelGroupManager().doExecute(task, prepareRequest("http://test_url", null), actionListener);
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
-        verify(modelAccessControlHelper).validateModelGroupAccess(userCaptor.capture(), any(), any(), any(), any(), any(), any(), any());
+        verify(modelAccessControlHelper).validateRegisterIntoGroup(userCaptor.capture(), any(), any(), any(), any(), any(), any(), any());
         assertNotNull("access must be checked for the caller, not a null user", userCaptor.getValue());
         assertEquals("bob", userCaptor.getValue().getName());
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);

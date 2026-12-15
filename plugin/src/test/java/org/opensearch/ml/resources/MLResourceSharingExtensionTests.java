@@ -19,7 +19,6 @@ import java.util.Set;
 import org.junit.After;
 import org.junit.Test;
 import org.opensearch.ml.common.CommonValue;
-import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.security.spi.resources.ResourceProvider;
 import org.opensearch.security.spi.resources.client.ResourceSharingClient;
@@ -73,8 +72,7 @@ public class MLResourceSharingExtensionTests {
         // The framework returns the extracted typeField value as the resource type, so the stamped value must be
         // the type identifier itself — see MLModel.toXContent.
         assertThat(model.typeField(), equalTo(CommonValue.RESOURCE_TYPE_FIELD));
-        assertThat(model.parentType(), equalTo(CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE));
-        assertThat(model.parentIdField(), equalTo(MLModel.MODEL_GROUP_ID_FIELD));
+        assertThat("a model's own record is its only authority", model.parentType(), is(nullValue()));
         assertThat(model.ownerNamePath(), equalTo("/user/name"));
         assertThat(model.ownerBackendRolesPath(), equalTo("/user/backend_roles"));
         assertThat("model index maps no workspaces field", model.workspacesField(), is(nullValue()));

@@ -228,31 +228,15 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertEquals(RestStatus.OK, TestHelper.restStatus(getModel(otherClient, modelId)));
     }
 
-    /**
-     * A group-level share grants access to the models in it by parent inheritance, so GET succeeds. Search has to admit
-     * the same model: inheritance is resolved when a permission is checked and is not written into the model document,
-     * so a search that matched only each model's own principals would hide a model the caller can read. Raised in
-     * review on https://github.com/opensearch-project/ml-commons/pull/5031.
-     */
-    public void testGroupShareGrantsBothGetAndSearch() throws IOException {
+    /** A model's own record is its only authority, so a share of its group grants nothing on the model. */
+    public void testAGroupShareGrantsNothingOnItsModels() throws IOException {
         String modelId = registerModelAs(ownerClient);
         String groupId = lastModelGroupId;
 
-        // Nothing shared yet: denied on both paths
+        shareResource(groupId, GROUP_RESOURCE_TYPE, FULL_ACCESS, other);
+
         assertForbidden(() -> getModel(otherClient, modelId));
         assertFalse(searchModels(otherClient).contains(modelId));
-
-        // Share the GROUP, not the model
-        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_ONLY, other);
-
-        assertEquals(RestStatus.OK, TestHelper.restStatus(getModel(otherClient, modelId)));
-        String afterGroupShare = searchModels(otherClient);
-        assertTrue(
-            "a model reachable through a group share must also appear in search, but the response was: " + afterGroupShare,
-            afterGroupShare.contains(modelId)
-        );
-
-        // read_only on the group must not grant writes on the model either
         assertForbidden(() -> updateModel(otherClient, modelId, "renamed_via_group_share"));
     }
 
@@ -445,16 +429,32 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertEquals(RestStatus.OK, TestHelper.restStatus(uploadChunk(otherClient, modelId, 0)));
     }
 
-    public void testRegisteringIntoAGroupNeedsReadWriteOnTheGroup() throws IOException {
-        String groupId = registerModelGroupAs(ownerClient);
+    /** A group is not a resource, so adding a version needs read-write access to the group's latest version. */
+    public void testRegisteringIntoAGroupNeedsReadWriteOnItsLatestVersion() throws IOException {
+        String latest = registerModelAs(ownerClient);
+        String groupId = lastModelGroupId;
         String body = remoteModelBody(OPENAI_URL).replaceFirst("^\\{", "{\"model_group_id\":\"" + groupId + "\",");
+
         assertForbidden(() -> registerModel(otherClient, body));
-        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_ONLY, other);
+        shareResource(groupId, GROUP_RESOURCE_TYPE, FULL_ACCESS, other);
         assertForbidden(() -> registerModel(otherClient, body));
-        shareResource(groupId, GROUP_RESOURCE_TYPE, READ_WRITE, other);
+        shareModel(latest, READ_ONLY, other);
+        assertForbidden(() -> registerModel(otherClient, body));
+        shareModel(latest, READ_WRITE, other);
         String modelId = (String) parseResponse(registerModel(otherClient, body)).get("model_id");
         assertNotNull(modelId);
         awaitModelState(otherClient, modelId, "REGISTERED");
+    }
+
+    /** The first version in an empty group is open to the group's owner only. */
+    public void testOnlyTheOwnerRegistersIntoAnEmptyGroup() throws IOException {
+        String groupId = registerModelGroupAs(ownerClient);
+        String body = remoteModelBody(OPENAI_URL).replaceFirst("^\\{", "{\"model_group_id\":\"" + groupId + "\",");
+
+        assertForbidden(() -> registerModel(otherClient, body));
+        String modelId = (String) parseResponse(registerModel(ownerClient, body)).get("model_id");
+        assertNotNull(modelId);
+        awaitModelState(ownerClient, modelId, "REGISTERED");
     }
 
     private void setTrustedEndpoints(String value) throws IOException {

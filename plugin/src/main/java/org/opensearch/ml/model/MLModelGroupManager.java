@@ -7,6 +7,8 @@ package org.opensearch.ml.model;
 
 import static org.opensearch.common.xcontent.json.JsonXContent.jsonXContent;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
+import static org.opensearch.ml.helper.ModelAccessControlHelper.shouldUseResourceAuthz;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -128,6 +130,10 @@ public class MLModelGroupManager {
                                 .build();
                         } else {
                             validateSecurityDisabledOrModelAccessControlDisabled(input);
+                            // With ml-model protected the owner decides who adds the first version to the group
+                            if (user != null && shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
+                                builder = builder.owner(user);
+                            }
                             mlModelGroup = builder
                                 .name(modelName)
                                 .description(input.getDescription())

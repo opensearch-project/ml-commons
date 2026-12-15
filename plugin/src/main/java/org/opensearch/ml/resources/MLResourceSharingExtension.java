@@ -10,7 +10,6 @@ import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.CommonValue.RESOURCE_TYPE_FIELD;
-import static org.opensearch.ml.common.MLModel.MODEL_GROUP_ID_FIELD;
 
 import java.util.Set;
 
@@ -40,9 +39,8 @@ public class MLResourceSharingExtension implements ResourceSharingExtension {
     };
 
     /**
-     * Models are shareable in their own right. The parent link to the model group is declared so that a model written
-     * under a system subject inherits the group's owner, and so a point check on a model falls back to the group; it
-     * does not affect which models a search returns.
+     * Models are shareable in their own right. A model has no parent: its own sharing record is the only authority, so
+     * a share of its model group grants nothing on the model.
      */
     private static final ResourceProvider MODEL_PROVIDER = new ResourceProvider() {
 
@@ -67,21 +65,10 @@ public class MLResourceSharingExtension implements ResourceSharingExtension {
             return RESOURCE_TYPE_FIELD;
         }
 
-        @Override
-        public String parentType() {
-            return ML_MODEL_GROUP_RESOURCE_TYPE;
-        }
-
-        @Override
-        public String parentIdField() {
-            return MODEL_GROUP_ID_FIELD;
-        }
-
         /**
          * Migration attribution reads the owner from the document. {@code MLModel} declares a {@code user} field and
-         * the index maps it, but registration does not populate it yet, so today this resolves to null and migration
-         * falls back to the group's record. Declaring the path now means attribution starts working as soon as
-         * registration stamps the field.
+         * the index maps it, but registration does not populate it yet, so migration takes the owner from the model's
+         * group (see {@code docs/model_access_control.md}).
          */
         @Override
         public String ownerNamePath() {
