@@ -767,6 +767,9 @@ configurations.all {
     // (log4j-api -> jspecify). Under fail-on-version-conflict this collision fails the yamlRestTest
     // compile classpath; align to the version core declares directly.
     resolutionStrategy.force "org.jspecify:jspecify:1.0.1"
+    resolutionStrategy.force 'org.jline:jline-reader:3.30.17'
+    resolutionStrategy.force 'org.jline:jline-builtins:3.30.17'
+    resolutionStrategy.force 'org.jline:jline-terminal:3.30.17'
 }
 
 apply plugin: 'com.netflix.nebula.ospackage'
