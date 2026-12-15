@@ -39,6 +39,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.controller.MLController;
+import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.controller.MLDeployControllerAction;
 import org.opensearch.ml.common.transport.controller.MLDeployControllerNodesRequest;
@@ -121,12 +122,12 @@ public class UpdateControllerTransportAction extends HandledTransportAction<Acti
                                         // Only the users in this update are checked, so other stored users don't block it.
                                         try {
                                             if (updateControllerInput.getUserRateLimiter() != null) {
-                                                updateControllerInput
-                                                    .getUserRateLimiter()
-                                                    .keySet()
-                                                    .forEach(
-                                                        updatedUser -> controller.getUserRateLimiter().get(updatedUser).validateLimit()
-                                                    );
+                                                updateControllerInput.getUserRateLimiter().keySet().forEach(updatedUser -> {
+                                                    MLRateLimiter mergedRateLimiter = controller.getUserRateLimiter().get(updatedUser);
+                                                    if (mergedRateLimiter != null) {
+                                                        mergedRateLimiter.validateLimit();
+                                                    }
+                                                });
                                             }
                                         } catch (OpenSearchParseException parseException) {
                                             wrappedListener.onFailure(parseException);
