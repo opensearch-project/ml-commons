@@ -944,8 +944,46 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
         );
     }
 
+    /** With no parent on a model's record, a move does not change who can access the model, so it is allowed. */
     @Test
-    public void testUpdateModelRejectsGroupMoveWhenModelsAreProtected() {
+    public void testUpdateModelMovesAModelToAGroupItCanRegisterInto() {
+        protectModels();
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(4);
+            listener.onResponse(true);
+            return null;
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), eq("updated_test_model_group_id"), any(), any(), any());
+        try {
+            transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
+
+            verify(mlModelGroupManager).getModelGroupResponse(any(), eq("updated_test_model_group_id"), any());
+        } finally {
+            ResourceSharingClientAccessor.getInstance().setResourceSharingClient(null);
+        }
+    }
+
+    @Test
+    public void testUpdateModelDoesNotMoveAModelToAGroupItCannotRegisterInto() {
+        protectModels();
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(4);
+            listener.onFailure(new OpenSearchStatusException("denied", RestStatus.FORBIDDEN));
+            return null;
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), eq("updated_test_model_group_id"), any(), any(), any());
+        try {
+            transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
+
+            ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+            verify(actionListener).onFailure(argumentCaptor.capture());
+            verify(mlModelGroupManager, never()).getModelGroupResponse(any(), eq("updated_test_model_group_id"), any());
+            verify(client, never()).update(any(), any());
+        } finally {
+            ResourceSharingClientAccessor.getInstance().setResourceSharingClient(null);
+        }
+    }
+
+    /** Protects ml-model and lets the caller update the model, so only the target group decides a move. */
+    private void protectModels() {
         ResourceSharingClient rsc = mock(ResourceSharingClient.class);
         when(rsc.isFeatureEnabledForType(ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
         doAnswer(invocation -> {
@@ -954,18 +992,6 @@ public class UpdateModelTransportActionTests extends OpenSearchTestCase {
             return null;
         }).when(rsc).verifyAccess(eq("test_model_id"), eq(ML_MODEL_RESOURCE_TYPE), eq(MLUpdateModelAction.NAME), any());
         ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
-        try {
-            transportUpdateModelAction.doExecute(task, updateLocalModelRequest, actionListener);
-
-            ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
-            verify(actionListener).onFailure(argumentCaptor.capture());
-            OpenSearchStatusException e = (OpenSearchStatusException) argumentCaptor.getValue();
-            assertEquals(RestStatus.BAD_REQUEST, e.status());
-            assertEquals("Moving a model to another model group is not supported while resource sharing protects ml-model", e.getMessage());
-            verify(mlModelGroupManager, never()).getModelGroupResponse(any(), eq("updated_test_model_group_id"), any());
-        } finally {
-            ResourceSharingClientAccessor.getInstance().setResourceSharingClient(null);
-        }
     }
 
     @Test

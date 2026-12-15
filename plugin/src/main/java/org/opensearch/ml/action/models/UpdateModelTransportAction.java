@@ -7,11 +7,9 @@ package org.opensearch.ml.action.models;
 
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
-import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.FunctionName.REMOTE;
 import static org.opensearch.ml.common.FunctionName.TEXT_EMBEDDING;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
-import static org.opensearch.ml.helper.ModelAccessControlHelper.shouldUseResourceAuthz;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -343,17 +341,6 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         }
         String newModelGroupId = (Strings.hasLength(updateModelInput.getModelGroupId())
             && !Objects.equals(updateModelInput.getModelGroupId(), mlModel.getModelGroupId())) ? updateModelInput.getModelGroupId() : null;
-        // The security plugin keeps a model's sharing record on its original group, so a move would not move its access
-        if (newModelGroupId != null && shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
-            wrappedListener
-                .onFailure(
-                    new OpenSearchStatusException(
-                        "Moving a model to another model group is not supported while resource sharing protects ml-model",
-                        RestStatus.BAD_REQUEST
-                    )
-                );
-            return;
-        }
         String newConnectorId = Strings.hasLength(updateModelInput.getConnectorId()) ? updateModelInput.getConnectorId() : null;
         boolean isModelDeployed = isModelDeployed(mlModel.getModelState());
         // This flag is used to decide if we need to re-deploy the predictor(model) when updating the model cache.
@@ -686,8 +673,9 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
     ) {
         UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_INDEX, modelId);
         if (newModelGroupId != null) {
+            // Moving a model into a group adds a version to it, so it needs the same access as a register into it
             modelAccessControlHelper
-                .validateModelGroupAccess(
+                .validateRegisterIntoGroup(
                     user,
                     newModelGroupId,
                     MLUpdateModelAction.NAME,

@@ -256,30 +256,23 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertFalse("chunk 1 must not have a sharing record", hasSharingRecord(modelId + "_1"));
     }
 
-    /**
-     * The model's sharing record takes its parent group when it is created and keeps it, so a move would leave the old
-     * group's sharees with access. The update API rejects the move while the type is protected.
-     */
-    public void testMovingAModelToAnotherGroupIsRejected() throws IOException {
+    /** A move needs read-write access to the target group's latest version and keeps the model's own shares. */
+    public void testMovingAModelNeedsReadWriteOnTheTargetGroupAndKeepsItsShares() throws IOException {
         String modelId = registerModelAs(ownerClient);
-        String otherGroupId = registerModelGroupAs(ownerClient);
+        shareModel(modelId, READ_ONLY, other);
+        String targetLatest = registerModelAs(otherClient);
+        String targetGroupId = lastModelGroupId;
+        String move = "{\"model_group_id\":\"" + targetGroupId + "\"}";
 
-        try {
-            TestHelper
-                .makeRequest(
-                    ownerClient,
-                    "PUT",
-                    "_plugins/_ml/models/" + modelId,
-                    null,
-                    "{\"model_group_id\":\"" + otherGroupId + "\"}",
-                    null
-                );
-            fail("a model group change must be rejected while ml-model is protected");
-        } catch (ResponseException e) {
-            assertEquals(RestStatus.BAD_REQUEST.getStatus(), e.getResponse().getStatusLine().getStatusCode());
-            assertTrue(e.getMessage(), e.getMessage().contains("Moving a model to another model group is not supported"));
-        }
-        assertEquals(RestStatus.OK, TestHelper.restStatus(updateModel(ownerClient, modelId, "renamed_in_place")));
+        assertForbidden(() -> TestHelper.makeRequest(ownerClient, "PUT", "_plugins/_ml/models/" + modelId, null, move, null));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(share(otherClient, targetLatest, MODEL_RESOURCE_TYPE, READ_WRITE, owner)));
+        assertEquals(
+            RestStatus.OK,
+            TestHelper.restStatus(TestHelper.makeRequest(ownerClient, "PUT", "_plugins/_ml/models/" + modelId, null, move, null))
+        );
+
+        assertEquals(RestStatus.OK, TestHelper.restStatus(getModel(otherClient, modelId)));
+        assertForbidden(() -> updateModel(otherClient, modelId, "renamed_by_other"));
     }
 
     /** Registering with deploy=true must deploy the model, even though its sharing record is written asynchronously. */

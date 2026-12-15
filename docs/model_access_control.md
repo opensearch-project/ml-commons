@@ -26,9 +26,7 @@ The security plugin's resource sharing and access control authorizes a resource 
 
 Model documents carry a `resource_type` field that marks them as resources. Model chunks live in the same index and deliberately omit it, so they receive no sharing records.
 
-A model declares its group as a parent, so a model written under a system subject inherits the group's owner, and a permission check on a model falls back to the group. Search follows the same rule: it returns a model when the model's own sharing record grants the caller, or when its group's record does.
-
-The parent is set when the model's sharing record is created and does not change after that. For this reason, while `ml-model` is protected, the update model API rejects a change of `model_group_id`.
+A model's own sharing record is its only authority. A share of its model group grants nothing on the model, and search returns a model only when the model's own record grants the caller. A model group is a container for versions: adding a version to a group, or moving a model into it, needs `register_model` (or, for a move, `models/update`) on the group's latest version, which `ml_read_write` includes. The first version in an empty group is open to the group's owner. While `ml-model-group` is not protected, only the group's owner or an admin can update or delete the group.
 
 ### Enabling it
 
@@ -42,7 +40,7 @@ PUT /_cluster/settings
 }
 ```
 
-Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy, cancel a batch job, upload a model chunk, and create, get, update and delete the model's controller) and `ml_full_access` (adds delete and the ability to share). A predict is authorized in two steps: the caller's roles must grant `cluster:admin/opensearch/ml/predict`, as on a cluster without resource sharing, and the model must be shared with the caller at a level that includes predict. A hidden model is not checked against a sharing record.
+Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy, cancel a batch job, upload a model chunk, register a version in the model's group, and create, get, update and delete the model's controller) and `ml_full_access` (adds delete and the ability to share). A predict is authorized in two steps: the caller's roles must grant `cluster:admin/opensearch/ml/predict`, as on a cluster without resource sharing, and the model must be shared with the caller at a level that includes predict. A hidden model is not checked against a sharing record.
 
 ### Migrating existing models
 
