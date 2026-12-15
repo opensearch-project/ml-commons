@@ -102,6 +102,20 @@ public class UpdateConversationRequestTests {
     }
 
     @Test
+    public void testParse_ValueOfWrongType_IsRejected() throws IOException {
+        IllegalArgumentException notString = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateConversationRequest.parse(createParser("{\"name\":5}"), "conversationId")
+        );
+        assertEquals("name must be a string", notString.getMessage());
+        IllegalArgumentException notObject = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateConversationRequest.parse(createParser("{\"additional_info\":\"text\"}"), "conversationId")
+        );
+        assertEquals("additional_info must be an object", notObject.getMessage());
+    }
+
+    @Test
     public void testParse_NullValueOfIgnoredField_IsDropped() throws IOException {
         UpdateConversationRequest request = UpdateConversationRequest.parse(createParser("{\"unknown_field\":null}"), "conversationId");
         assertTrue(request.getUpdateContent().isEmpty());

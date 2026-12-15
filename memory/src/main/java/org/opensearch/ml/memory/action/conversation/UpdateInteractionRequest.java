@@ -13,11 +13,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 import org.opensearch.OpenSearchParseException;
 import org.opensearch.action.ActionRequest;
@@ -36,9 +33,9 @@ public class UpdateInteractionRequest extends ActionRequest {
     private String interactionId;
     private Map<String, Object> updateContent;
 
-    private static final Set<String> allowedList = new HashSet<>(
-        Arrays.asList(INTERACTIONS_ADDITIONAL_INFO_FIELD, INTERACTIONS_RESPONSE_FIELD)
-    );
+    // The updatable fields and the type each must have.
+    private static final Map<String, Class<?>> FIELD_TYPES = Map
+        .of(INTERACTIONS_RESPONSE_FIELD, String.class, INTERACTIONS_ADDITIONAL_INFO_FIELD, Map.class);
 
     @Builder
     public UpdateInteractionRequest(String interactionId, Map<String, Object> updateContent) {
@@ -105,12 +102,19 @@ public class UpdateInteractionRequest extends ActionRequest {
         }
         Map<String, Object> filteredContent = new HashMap<>();
         for (Map.Entry<String, Object> entry : updateContent.entrySet()) {
-            if (!allowedList.contains(entry.getKey())) {
+            Class<?> expectedType = FIELD_TYPES.get(entry.getKey());
+            if (expectedType == null) {
                 continue;
             }
             // A null would clear the field. Clearing isn't supported: a message without a response can't be sent between nodes.
             if (entry.getValue() == null) {
                 throw new IllegalArgumentException(entry.getKey() + " can't be null");
+            }
+            // A value of another type would be stored, but the message then can't be read back: getting or listing it fails.
+            if (!expectedType.isInstance(entry.getValue())) {
+                throw new IllegalArgumentException(
+                    entry.getKey() + (expectedType == String.class ? " must be a string" : " must be an object")
+                );
             }
             filteredContent.put(entry.getKey(), entry.getValue());
         }

@@ -102,6 +102,20 @@ public class UpdateInteractionRequestTests {
     }
 
     @Test
+    public void testParse_ValueOfWrongType_IsRejected() throws IOException {
+        IllegalArgumentException notString = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateInteractionRequest.parse(createParser("{\"response\":5}"), "interaction_id")
+        );
+        assertEquals("response must be a string", notString.getMessage());
+        IllegalArgumentException notObject = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateInteractionRequest.parse(createParser("{\"additional_info\":\"text\"}"), "interaction_id")
+        );
+        assertEquals("additional_info must be an object", notObject.getMessage());
+    }
+
+    @Test
     public void testParse_NullValueOfIgnoredField_IsDropped() throws IOException {
         UpdateInteractionRequest request = UpdateInteractionRequest.parse(createParser("{\"unknown_field\":null}"), "interaction_id");
         assertTrue(request.getUpdateContent().isEmpty());
