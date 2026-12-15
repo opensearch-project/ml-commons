@@ -127,6 +127,18 @@ public class MLRateLimiterTest {
     }
 
     @Test
+    public void validateLimitAcceptsMissingLimit() {
+        MLRateLimiter.builder().unit(TimeUnit.SECONDS).build().validateLimit();
+    }
+
+    @Test
+    public void validateLimitRejectsNonNumericLimit() {
+        MLRateLimiter rateLimiter = MLRateLimiter.builder().limit("abc").unit(TimeUnit.SECONDS).build();
+        OpenSearchParseException e = org.junit.Assert.assertThrows(OpenSearchParseException.class, rateLimiter::validateLimit);
+        assertEquals("Limit field must be a positive number.", e.getMessage());
+    }
+
+    @Test
     public void parseStillReadsStoredZeroLimit() throws Exception {
         // Stored models and controllers are read with parse, so one saved before the check stays readable.
         MLRateLimiter rateLimiter = MLRateLimiter.parse(createParser("{\"limit\":\"0\",\"unit\":\"SECONDS\"}"));
