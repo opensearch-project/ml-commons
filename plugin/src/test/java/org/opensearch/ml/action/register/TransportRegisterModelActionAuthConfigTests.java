@@ -201,7 +201,7 @@ public class TransportRegisterModelActionAuthConfigTests extends OpenSearchTestC
             ActionListener<Boolean> listener = invocation.getArgument(7);
             listener.onResponse(true);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateRegisterIntoGroup(any(), any(), any(), any(), any(), any(), any(), any());
         MLStat mlStat = mock(MLStat.class);
         when(mlStats.getStat(eq(MLNodeLevelStat.ML_REQUEST_COUNT))).thenReturn(mlStat);
         doAnswer(invocation -> {

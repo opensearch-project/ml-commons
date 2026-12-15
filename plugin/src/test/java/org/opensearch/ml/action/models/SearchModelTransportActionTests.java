@@ -416,7 +416,7 @@ public class SearchModelTransportActionTests extends OpenSearchTestCase {
 
     @Test
 
-    public void test_RSC_modelTypeEnabled_looksUpBothModelAndGroupIds() throws Exception {
+    public void test_RSC_modelTypeEnabled_looksUpOnlyModelIds() throws Exception {
         ResourceSharingClient rsc = mock(ResourceSharingClient.class);
         ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
         when(rsc.isFeatureEnabledForType(any())).thenReturn(true);
@@ -444,10 +444,9 @@ public class SearchModelTransportActionTests extends OpenSearchTestCase {
 
         mlSearchHandler.search(sdkClient, searchRequest, null, actionListener);
 
-        // Both lookups happen: a model is visible through its own record or through its group's, matching what a
-        // per-model permission check allows.
+        // A model is visible through its own record only, as a per-model permission check allows
         verify(rsc, times(1)).getAccessibleResourceIds(eq(CommonValue.ML_MODEL_RESOURCE_TYPE), any());
-        verify(rsc, times(1)).getAccessibleResourceIds(eq(CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE), any());
+        verify(rsc, never()).getAccessibleResourceIds(eq(CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE), any());
     }
 
     public void test_RSC_modelTypeDisabled_fallsBackToModelGroupIds() throws Exception {
