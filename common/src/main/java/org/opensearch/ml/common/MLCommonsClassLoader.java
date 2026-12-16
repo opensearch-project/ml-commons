@@ -263,7 +263,7 @@ public class MLCommonsClassLoader {
 
     @SuppressWarnings("unchecked")
     public static <T extends Enum<T>, S> S initMLInput(T type, Object[] initArgs, Class<?>... constructorParameterTypes)
-        throws JsonParseException {
+        throws IOException {
         Class<?> clazz = mlInputClassMap.get(type);
         if (clazz == null) {
             throw new IllegalArgumentException("Can't find class for type " + type);
@@ -274,11 +274,14 @@ public class MLCommonsClassLoader {
             // The input is parsed from a request body, so a failure is the caller's to see. init() would return null
             // for most exceptions, and MLInput.parse then failed with a NullPointerException that hid the cause.
             Throwable cause = e.getCause();
+            if (cause == null) {
+                throw new IllegalStateException("Failed to init the input for type " + type, e);
+            }
             if (cause instanceof RuntimeException) {
                 throw (RuntimeException) cause;
             }
-            if (cause instanceof JsonParseException) {
-                throw (JsonParseException) cause;
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
             }
             throw new IllegalArgumentException("Failed to parse the " + type + " input: " + cause.getMessage(), cause);
         } catch (ReflectiveOperationException e) {
