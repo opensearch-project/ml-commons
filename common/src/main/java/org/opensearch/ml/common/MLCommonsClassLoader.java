@@ -7,6 +7,7 @@ package org.opensearch.ml.common;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.security.AccessController;
 import java.security.PrivilegedActionException;
 import java.security.PrivilegedExceptionAction;
@@ -263,7 +264,26 @@ public class MLCommonsClassLoader {
     @SuppressWarnings("unchecked")
     public static <T extends Enum<T>, S> S initMLInput(T type, Object[] initArgs, Class<?>... constructorParameterTypes)
         throws JsonParseException {
-        return init(mlInputClassMap, type, initArgs, constructorParameterTypes);
+        Class<?> clazz = mlInputClassMap.get(type);
+        if (clazz == null) {
+            throw new IllegalArgumentException("Can't find class for type " + type);
+        }
+        try {
+            return (S) clazz.getConstructor(constructorParameterTypes).newInstance(initArgs);
+        } catch (InvocationTargetException e) {
+            // The input is parsed from a request body, so a failure is the caller's to see. init() would return null
+            // for most exceptions, and MLInput.parse then failed with a NullPointerException that hid the cause.
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+            if (cause instanceof JsonParseException) {
+                throw (JsonParseException) cause;
+            }
+            throw new IllegalArgumentException("Failed to parse the " + type + " input: " + cause.getMessage(), cause);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Failed to init the input for type " + type, e);
+        }
     }
 
     private static <T, S> S init(Map<T, Class<?>> map, T type, Object[] initArgs, Class<?>... constructorParameterTypes)

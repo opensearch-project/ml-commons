@@ -147,11 +147,13 @@ public class AgentMLInput extends MLInput {
                     tenantId = parser.textOrNull();
                     break;
                 case PARAMETERS_FIELD:
+                    ensureObjectOrNull(parser, PARAMETERS_FIELD);
                     Map<String, Object> parameterObjs = parser.map();
                     Map<String, String> parameters = StringUtils.getParameterMap(parameterObjs);
-                    // Extract context_management from parameters
+                    // Extract context_management from parameters. Read from the string map: a cast of the raw value
+                    // threw ClassCastException for a non-string name.
                     if (parameterObjs.containsKey(CONTEXT_MANAGEMENT_NAME_FIELD)) {
-                        contextManagementName = (String) parameterObjs.get(CONTEXT_MANAGEMENT_NAME_FIELD);
+                        contextManagementName = parameters.get(CONTEXT_MANAGEMENT_NAME_FIELD);
                     }
                     inputDataset = new RemoteInferenceInputDataSet(parameters);
                     break;
