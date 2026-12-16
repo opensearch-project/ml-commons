@@ -34,7 +34,11 @@ public class AccessModeTest {
     @Test
     public void from_UnknownValue_Throws() {
         for (String value : new String[] { "privte", "", "all" }) {
-            IllegalArgumentException e = assertThrows(value, IllegalArgumentException.class, () -> AccessMode.from(value));
+            IllegalArgumentException e = assertThrows(
+                "value=[" + value + "]",
+                IllegalArgumentException.class,
+                () -> AccessMode.from(value)
+            );
             assertEquals("Wrong access value [" + value + "], must be one of public, private, restricted", e.getMessage());
         }
     }
