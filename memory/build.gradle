@@ -39,7 +39,7 @@ dependencies {
     testImplementation "org.opensearch.test:framework:${opensearch_version}"
     testImplementation "org.opensearch.client:opensearch-rest-client:${opensearch_version}"
     testImplementation group: 'com.google.code.gson', name: 'gson', version: "${versions.gson}"
-    testImplementation group: 'org.json', name: 'json', version: '20261213'
+    testImplementation group: 'org.json', name: 'json', version: '20260719'
     testImplementation("com.fasterxml.jackson.core:jackson-annotations:${versions.jackson_annotations}")
     testImplementation("tools.jackson.core:jackson-databind:${versions.jackson3_databind}")
     testImplementation group: 'com.networknt' , name: 'json-schema-validator', version: '3.0.2'
