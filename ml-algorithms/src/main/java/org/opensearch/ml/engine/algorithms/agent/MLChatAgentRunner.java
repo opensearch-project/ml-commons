@@ -37,7 +37,6 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createMemoryP
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createTools;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.extractStatusCode;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getCurrentDateTime;
-import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMcpToolSpecs;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMessageHistoryLimit;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMlToolSpecs;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getToolNames;
@@ -1736,19 +1735,71 @@ public class MLChatAgentRunner implements MLAgentRunner {
     ) {
         // Always get backend tools
         List<MLToolSpec> backendToolSpecs = getMlToolSpecs(mlAgent, params);
+        // Completes the run at most once, whichever path reports first.
+        ActionListener<Object> runListener = ActionListener.notifyOnce(listener);
+        String agentId = params.get(AGENT_ID_LOG_FIELD);
 
-        // Handle backend tool loading with MCP tools
-        getMcpToolSpecs(mlAgent, client, sdkClient, encryptor, ActionListener.wrap(mcpTools -> {
-            // Add MCP tools to backend tools
-            backendToolSpecs.addAll(mcpTools);
-            buildAndProcessUnifiedTools(mlAgent, params, listener, memory, functionCalling, frontendTools, backendToolSpecs);
-        }, e -> {
-            // Even if MCP tools fail, continue with base backend tools
-            log.warn("Failed to load MCP tools, continuing with backend tools only", e);
-            buildAndProcessUnifiedTools(mlAgent, params, listener, memory, functionCalling, frontendTools, backendToolSpecs);
-        }));
+        // Handle backend tool loading with MCP tools. Not ActionListener.wrap: an exception from the run
+        // would reach onFailure and start it again.
+        loadMcpTools(mlAgent, new ActionListener<>() {
+            @Override
+            public void onResponse(AgentUtils.McpToolLoadResult result) {
+                runSafely(() -> {
+                    backendToolSpecs.addAll(result.getToolSpecs());
+                    buildAndProcessUnifiedTools(
+                        mlAgent,
+                        params,
+                        runListener,
+                        memory,
+                        functionCalling,
+                        frontendTools,
+                        backendToolSpecs,
+                        result
+                    );
+                });
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                // Not expected: per-connector failures arrive in the result. Continue with base backend tools, as before.
+                log.warn("Failed to load MCP tools, continuing with backend tools only. agentId={}", agentId, e);
+                runSafely(
+                    () -> buildAndProcessUnifiedTools(
+                        mlAgent,
+                        params,
+                        runListener,
+                        memory,
+                        functionCalling,
+                        frontendTools,
+                        backendToolSpecs,
+                        null
+                    )
+                );
+            }
+
+            // This runs inside the MCP loader's callback: a throw that escaped would go back to the loader,
+            // which can't complete the run, so the request would hang.
+            private void runSafely(Runnable run) {
+                try {
+                    run.run();
+                } catch (Throwable t) {
+                    log.error("Failed to run the agent. agentId={}", agentId, t);
+                    runListener.onFailure(t instanceof Exception e ? e : new RuntimeException("Failed to run the agent", t));
+                }
+            }
+        });
     }
 
+    /** Loads the agent's MCP tools, reporting per-connector failures. Protected so tests can stub it. */
+    protected void loadMcpTools(MLAgent mlAgent, ActionListener<AgentUtils.McpToolLoadResult> listener) {
+        AgentUtils.getMcpToolSpecsWithFailures(mlAgent, client, sdkClient, encryptor, listener);
+    }
+
+    /**
+     * Creates the backend tools and runs the agent with them and the frontend tools.
+     *
+     * @param mcpResult the MCP tool load result, or null if MCP loading itself failed
+     */
     private void buildAndProcessUnifiedTools(
         MLAgent mlAgent,
         Map<String, String> params,
@@ -1756,11 +1807,19 @@ public class MLChatAgentRunner implements MLAgentRunner {
         Memory memory,
         FunctionCalling functionCalling,
         List<Map<String, Object>> frontendTools,
-        List<MLToolSpec> backendToolSpecs
+        List<MLToolSpec> backendToolSpecs,
+        AgentUtils.McpToolLoadResult mcpResult
     ) {
         Map<String, Tool> backendToolsMap = new HashMap<>();
         Map<String, MLToolSpec> toolSpecMap = new HashMap<>();
         createTools(toolFactories, params, backendToolSpecs, backendToolsMap, toolSpecMap, mlAgent);
+        // Checked on the created tools, which include the MCP tools that did load.
+        boolean noOtherTools = backendToolsMap.isEmpty() && (frontendTools == null || frontendTools.isEmpty());
+        Exception failure = mcpResult == null ? null : AgentUtils.mcpLoadFailure(mcpResult, noOtherTools, params.get(AGENT_ID_LOG_FIELD));
+        if (failure != null) {
+            listener.onFailure(failure);
+            return;
+        }
         processUnifiedToolsWithBackend(mlAgent, params, listener, memory, functionCalling, frontendTools, backendToolsMap, toolSpecMap);
     }
 

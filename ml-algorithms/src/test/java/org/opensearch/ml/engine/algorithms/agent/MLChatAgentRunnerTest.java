@@ -37,6 +37,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.stubbing.Answer;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.ActionType;
 import org.opensearch.action.StepListener;
@@ -44,6 +45,7 @@ import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLAgentType;
@@ -1730,5 +1732,96 @@ public class MLChatAgentRunnerTest {
         mlChatAgentRunner.run(mlAgent, new HashMap<>(), agentActionListener, null);
 
         Mockito.verify(agentActionListener).onFailure(any(RuntimeException.class));
+    }
+
+    // ==================== MCP connectors that fail to load ====================
+
+    /** A runner whose MCP loading returns the given result instead of reading connectors. */
+    private MLChatAgentRunner runnerWithMcpResult(AgentUtils.McpToolLoadResult result) {
+        MLChatAgentRunner spyRunner = Mockito.spy(mlChatAgentRunner);
+        doAnswer(invocation -> {
+            ActionListener<AgentUtils.McpToolLoadResult> listener = invocation.getArgument(1);
+            listener.onResponse(result);
+            return null;
+        }).when(spyRunner).loadMcpTools(any(), any());
+        return spyRunner;
+    }
+
+    private static AgentUtils.McpToolLoadResult mcpResult(
+        int configured,
+        Map<String, AgentUtils.McpConnectorFailure> failed,
+        List<MLToolSpec> tools
+    ) {
+        return new AgentUtils.McpToolLoadResult(tools, configured, failed.size(), failed);
+    }
+
+    private static AgentUtils.McpConnectorFailure connectionRefused() {
+        return new AgentUtils.McpConnectorFailure("ConnectException", "Connection refused", RestStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    private MLAgent createMLAgentWithoutTools() {
+        return MLAgent
+            .builder()
+            .name("TestAgent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .memory(mlMemorySpec)
+            .llm(LLMSpec.builder().modelId("MODEL_ID").build())
+            .build();
+    }
+
+    private void llmAnswersAtOnce() {
+        Mockito.reset(client);
+        doAnswer(getLLMAnswer(ImmutableMap.of("thought", "thought", "final_answer", "final answer")))
+            .when(client)
+            .execute(any(ActionType.class), any(ActionRequest.class), isA(ActionListener.class));
+    }
+
+    @Test
+    public void testMcpAllConnectorsFailAndNoOtherTools_FailsTheRun() {
+        MLChatAgentRunner runner = runnerWithMcpResult(mcpResult(1, Map.of("c1", connectionRefused()), List.of()));
+
+        runner.run(createMLAgentWithoutTools(), new HashMap<>(), agentActionListener, null);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(agentActionListener).onFailure(failure.capture());
+        assertTrue(failure.getValue().getMessage().startsWith("None of the agent's MCP connectors could be loaded"));
+        assertEquals(RestStatus.BAD_GATEWAY, ((OpenSearchStatusException) failure.getValue()).status());
+        verify(agentActionListener, never()).onResponse(any());
+        verify(client, never()).execute(any(ActionType.class), any(ActionRequest.class), any());
+    }
+
+    @Test
+    public void testMcpSomeConnectorsFail_RunContinuesWithTheLoadedTools() {
+        llmAnswersAtOnce();
+        MLToolSpec loaded = MLToolSpec.builder().name(FIRST_TOOL).type(FIRST_TOOL).build();
+        MLChatAgentRunner runner = runnerWithMcpResult(mcpResult(2, Map.of("c2", connectionRefused()), List.of(loaded)));
+
+        runner.run(createMLAgentWithoutTools(), new HashMap<>(), agentActionListener, null);
+
+        verify(agentActionListener).onResponse(any());
+        verify(agentActionListener, never()).onFailure(any());
+    }
+
+    @Test
+    public void testMcpAllConnectorsFailButTheAgentHasOtherTools_RunContinues() {
+        llmAnswersAtOnce();
+        MLChatAgentRunner runner = runnerWithMcpResult(mcpResult(1, Map.of("c1", connectionRefused()), List.of()));
+
+        runner.run(createMLAgentWithTools(), new HashMap<>(), agentActionListener, null);
+
+        verify(agentActionListener).onResponse(any());
+        verify(agentActionListener, never()).onFailure(any());
+    }
+
+    @Test
+    public void testThrowWhileBuildingTheRunFailsItInsteadOfHanging() {
+        MLChatAgentRunner runner = runnerWithMcpResult(mcpResult(0, Map.of(), List.of()));
+        when(firstToolFactory.create(Mockito.anyMap())).thenThrow(new NoClassDefFoundError("SomeToolClass"));
+
+        runner.run(createMLAgentWithTools(), new HashMap<>(), agentActionListener, null);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(agentActionListener).onFailure(failure.capture());
+        assertTrue(failure.getValue().getCause() instanceof NoClassDefFoundError);
     }
 }
