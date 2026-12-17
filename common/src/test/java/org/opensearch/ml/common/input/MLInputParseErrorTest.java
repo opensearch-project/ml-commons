@@ -74,6 +74,16 @@ public class MLInputParseErrorTest {
         assertThrows(ParsingException.class, () -> MLInput.parse(parser("{\"input\": [1]}"), "agent"));
     }
 
+    @Test
+    public void remoteInput_NumberOverParserLimit_IsRejected() {
+        String number = "9".repeat(1001);
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> MLInput.parse(parser("{\"parameters\": {\"n\": " + number + "}}"), "remote")
+        );
+        assertTrue(e.getMessage(), e.getMessage().contains("Number value length (1001) exceeds the maximum allowed (1000"));
+    }
+
     private XContentParser parser(String json) throws IOException {
         XContentParser parser = XContentType.JSON
             .xContent()

@@ -28,6 +28,7 @@ import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.common.output.MLOutput;
 import org.opensearch.ml.common.output.MLOutputType;
 import org.opensearch.tools.jackson.core.JsonParseException;
+import org.opensearch.tools.jackson.core.StreamConstraintsException;
 import org.reflections.Reflections;
 
 import lombok.extern.log4j.Log4j2;
@@ -279,6 +280,11 @@ public class MLCommonsClassLoader {
             }
             if (cause instanceof RuntimeException) {
                 throw (RuntimeException) cause;
+            }
+            if (cause instanceof StreamConstraintsException) {
+                // A request body over a parser limit, such as a number longer than 1000 digits, is a client error,
+                // but OpenSearch maps this IOException to 500, so report it as an invalid argument.
+                throw new IllegalArgumentException(cause.getMessage(), cause);
             }
             if (cause instanceof IOException) {
                 throw (IOException) cause;

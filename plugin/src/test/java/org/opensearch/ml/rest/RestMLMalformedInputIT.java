@@ -41,6 +41,11 @@ public class RestMLMalformedInputIT extends MLCommonsRestTestCase {
         String modelId = registerRemoteModel(CONNECTOR, "malformed-input", true);
 
         assertBadRequest("/_plugins/_ml/models/" + modelId + "/_predict", "{\"parameters\": [1]}", "parameters must be an object");
+        assertBadRequest(
+            "/_plugins/_ml/models/" + modelId + "/_predict",
+            "{\"parameters\": {\"n\": " + "9".repeat(1001) + "}}",
+            "Number value length (1001) exceeds the maximum allowed (1000"
+        );
     }
 
     public void testExecuteAgentWithMalformedInput_ReturnsBadRequest() throws IOException {
