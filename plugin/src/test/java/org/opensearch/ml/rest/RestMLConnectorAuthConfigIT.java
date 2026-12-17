@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -62,10 +64,11 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
     private static final String TOKEN_URL_NOT_ALLOWED = TokenEndpointAllowlist.NOT_ALLOWED_MESSAGE;
     private static final String CLIENT_SECRET_KEY_MISSING = AuthConfigValidator.missingCredentialKeyMessage("client_secret");
 
-    private static final String PARAMETERS = "{\"endpoint\": \"api.openai.com\", \"model\": \"gpt-4o-mini\"}";
+    private static final String PARAMETERS = "{\"endpoint\": \"api.openai.com\", \"model\": \"" + OPENAI_CHAT_MODEL + "\"}";
     /** Parameters with an {@code auth} key, which is an ordinary parameter whatever it holds. */
-    private static final String API_KEY_PARAMETERS =
-        "{\"endpoint\": \"api.openai.com\", \"model\": \"gpt-4o-mini\", \"auth\": \"API_Key\"}";
+    private static final String API_KEY_PARAMETERS = "{\"endpoint\": \"api.openai.com\", \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\", \"auth\": \"API_Key\"}";
     private static final String ACTIONS =
         """
             [
@@ -207,7 +210,7 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
         String c1 = registerConnector(create);
         Map<String, Object> created = getConnector(c1);
         assertEquals(Map.of("type", "none"), created.get("auth_config"));
-        assertEquals(Map.of("endpoint", "api.openai.com", "model", "gpt-4o-mini"), created.get("parameters"));
+        assertEquals(Map.of("endpoint", "api.openai.com", "model", OPENAI_CHAT_MODEL), created.get("parameters"));
         assertTrue(searchConnectorIds(TERM_TYPE_NONE).contains(c1));
     }
 
