@@ -100,16 +100,26 @@ public class MLModelChunkUploader {
                                             );
                                     } else {
                                         existingModel.setModelId(r.getId());
+                                        // These are all problems with the request, so they are reported as 400.
+                                        if (uploadModelChunkInput.getChunkNumber() < 0) {
+                                            throw new OpenSearchStatusException(
+                                                "Chunk number must not be negative",
+                                                RestStatus.BAD_REQUEST
+                                            );
+                                        }
                                         if (existingModel.getTotalChunks() <= uploadModelChunkInput.getChunkNumber()) {
-                                            throw new Exception("Chunk number exceeds total chunks");
+                                            throw new OpenSearchStatusException(
+                                                "Chunk number exceeds total chunks",
+                                                RestStatus.BAD_REQUEST
+                                            );
                                         }
                                         byte[] bytes = uploadModelChunkInput.getContent();
                                         // Check the size of the content not to exceed 10 mb
                                         if (bytes == null || bytes.length == 0) {
-                                            throw new Exception("Chunk size either 0 or null");
+                                            throw new OpenSearchStatusException("Chunk size either 0 or null", RestStatus.BAD_REQUEST);
                                         }
                                         if (validateChunkSize(bytes.length)) {
-                                            throw new Exception("Chunk size exceeds 10MB");
+                                            throw new OpenSearchStatusException("Chunk size exceeds 10MB", RestStatus.BAD_REQUEST);
                                         }
                                         mlIndicesHandler.initModelIndexIfAbsent(ActionListener.wrap(res -> {
                                             if (!res) {
