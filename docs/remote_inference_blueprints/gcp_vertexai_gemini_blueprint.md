@@ -23,6 +23,28 @@ default includes `https://oauth2.googleapis.com/token`. For service-account and 
 alike, `client_config.skip_ssl_verification` is not accepted together with authentication and an
 action may not declare its own `Authorization` header.
 
+## Available models
+
+| Model                 | Model ID                | Locations            | Notes                                                |
+|-----------------------|-------------------------|----------------------|------------------------------------------------------|
+| Gemini 4 Carbon       | `gemini-4-carbon`       | `global`, `us`, `eu` | Strongest reasoning model, verified enterprises only |
+| Gemini 4 Neon         | `gemini-4-neon`         | `global`, `us`, `eu` | Frontier-level and fast, verified enterprises only   |
+| Gemini 4 Hydrogen     | `gemini-4-hydrogen`     | `global`, `us`, `eu` | Fast and efficient                                   |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | `global`, `us`, `eu` | Lowest cost                                          |
+| Gemini 2.5 Flash      | `gemini-2.5-flash`      | Single Regions       | Used in the examples, with `us-central1`             |
+
+The examples below use Gemini 2.5 Flash in `us-central1`. The newer models above don't run in
+single Regions such as `us-central1`. To use one of them, set `location` to `global` and `model`
+to its model ID.
+
+Then change the action `url` to the global endpoint, which has no Region prefix in the host name:
+
+```
+https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent
+```
+
+See [Gemini models](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models) for the locations of each model.
+
 ## 1. Enable the connector and check trusted endpoints
 
 The `google_cloud` connector is opt-in, and creating it fails with `403` until it is enabled. From
