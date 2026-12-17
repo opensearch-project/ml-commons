@@ -178,14 +178,15 @@ public class MLInferenceIngestProcessorTests extends OpenSearchTestCase {
             localModelInput
         );
         try {
-            String npeMessage =
-                "Cannot invoke \"org.opensearch.ml.common.input.MLInput.setAlgorithm(org.opensearch.ml.common.FunctionName)\" because \"mlInput\" is null";
-
+            // The handler gets the parse failure itself: the null registry, not a null MLInput.
             processor.execute(ingestDocument, handler);
             verify(handler)
                 .accept(
                     isNull(),
-                    argThat(exception -> exception instanceof NullPointerException && exception.getMessage().equals(npeMessage))
+                    argThat(
+                        exception -> exception instanceof NullPointerException
+                            && exception.getMessage().contains("NamedXContentRegistry.parseNamedObject")
+                    )
                 );
         } catch (Exception e) {
             assertEquals("this catch block should not get executed.", e.getMessage());

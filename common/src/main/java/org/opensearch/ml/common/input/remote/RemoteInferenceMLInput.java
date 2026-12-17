@@ -47,12 +47,14 @@ public class RemoteInferenceMLInput extends MLInput {
 
             switch (fieldName) {
                 case PARAMETERS_FIELD:
+                    ensureObjectOrNull(parser, PARAMETERS_FIELD);
                     parameters = StringUtils.getParameterMap(parser.map());
                     break;
                 case ACTION_TYPE_FIELD:
                     actionType = ActionType.from(parser.text());
                     break;
                 case DLQ_FIELD:
+                    ensureObjectOrNull(parser, DLQ_FIELD);
                     dlq = StringUtils.getParameterMap(parser.map());
                     break;
                 default:
