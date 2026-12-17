@@ -140,7 +140,7 @@ public class MLChatAgentRunnerV2Test {
         mockLLMResponseWithNoTools();
 
         // Mock ModelProvider
-        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        when(modelProvider.mapMessages(anyList(), any(), any())).thenReturn(Map.of("body", "test body"));
 
         ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
 
@@ -176,7 +176,7 @@ public class MLChatAgentRunnerV2Test {
         mockLLMResponseWithTokenUsage(tokenUsage);
 
         // Mock ModelProvider
-        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        when(modelProvider.mapMessages(anyList(), any(), any())).thenReturn(Map.of("body", "test body"));
 
         ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
 
@@ -212,7 +212,7 @@ public class MLChatAgentRunnerV2Test {
         }).when(client).execute(eq(MLPredictionTaskAction.INSTANCE), any(ActionRequest.class), any());
 
         // Mock ModelProvider
-        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        when(modelProvider.mapMessages(anyList(), any(), any())).thenReturn(Map.of("body", "test body"));
 
         ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
 
@@ -248,7 +248,7 @@ public class MLChatAgentRunnerV2Test {
         mockLLMResponseWithToolCallThenFinalAnswer();
 
         // Mock ModelProvider
-        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        when(modelProvider.mapMessages(anyList(), any(), any())).thenReturn(Map.of("body", "test body"));
         when(modelProvider.extractMessageFromResponse(any())).thenReturn("{\"role\":\"assistant\",\"content\":[]}");
 
         ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
