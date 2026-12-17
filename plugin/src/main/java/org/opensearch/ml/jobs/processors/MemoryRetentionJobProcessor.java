@@ -907,7 +907,7 @@ public class MemoryRetentionJobProcessor extends MLJobProcessor {
                 if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
                     log
                         .debug(
-                            "Conflict persisting default retention policy on container [{}]; user's policy takes precedence",
+                            "Conflict persisting default retention policy on container [{}] after retries; skipping it this run",
                             containerId,
                             e
                         );
@@ -1993,7 +1993,8 @@ public class MemoryRetentionJobProcessor extends MLJobProcessor {
         int retriesLeft,
         ActionListener<DocWriteResponse.Result> listener
     ) {
-        GetRequest getRequest = new GetRequest(ML_MEMORY_CONTAINER_INDEX, containerId);
+        // Read from the primary, where the scripted update used to read, so a lagging replica can't cause needless conflicts
+        GetRequest getRequest = new GetRequest(ML_MEMORY_CONTAINER_INDEX, containerId).preference("_primary");
         try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
             client.get(getRequest, ActionListener.wrap(getResponse -> {
                 if (!getResponse.isExists()) {
@@ -2012,7 +2013,11 @@ public class MemoryRetentionJobProcessor extends MLJobProcessor {
                 try (ThreadContext.StoredContext ignored2 = client.threadPool().getThreadContext().stashContext()) {
                     client.update(updateRequest, ActionListener.wrap(response -> listener.onResponse(response.getResult()), e -> {
                         if (retriesLeft > 0 && ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
-                            conditionalUpdateMemoryContainer(containerId, partialDocFn, retriesLeft - 1, listener);
+                            try {
+                                conditionalUpdateMemoryContainer(containerId, partialDocFn, retriesLeft - 1, listener);
+                            } catch (Exception retryFailure) {
+                                listener.onFailure(retryFailure);
+                            }
                         } else {
                             listener.onFailure(e);
                         }
