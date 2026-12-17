@@ -37,7 +37,7 @@ POST /_plugins/_ml/connectors/_create
         "region": "<PLEASE ADD YOUR AWS REGION HERE>",
         "service_name": "bedrock",
         "response_filter": "$.output.message.content[0].text",
-        "model": "anthropic.claude-sonnet-4-5-20251101-v1:0"
+        "model": "us.anthropic.claude-sonnet-4-6"
     },
     "actions": [
         {
@@ -71,7 +71,7 @@ POST /_plugins/_ml/connectors/_create
         "region": "<PLEASE ADD YOUR AWS REGION HERE>",
         "service_name": "bedrock",
         "response_filter": "$.output.message.content[0].text",
-        "model": "anthropic.claude-sonnet-4-5-20251101-v1:0"
+        "model": "us.anthropic.claude-sonnet-4-6"
     },
     "actions": [
         {
