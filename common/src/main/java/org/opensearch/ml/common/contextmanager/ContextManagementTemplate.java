@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.common.contextmanager;
 
+import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
+
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
@@ -42,6 +44,8 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
     public static final String CREATED_BY_FIELD = "created_by";
 
     private static final Pattern VALID_NAME_PATTERN = Pattern.compile("^[a-z0-9_-]{1,49}$");
+
+    public static final int MAX_DESCRIPTION_LENGTH = 1000;
 
     /**
      * Unique name for the context management template
@@ -182,6 +186,7 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
                     name = parser.text();
                     break;
                 case DESCRIPTION_FIELD:
+                    ensureExpectedToken(XContentParser.Token.VALUE_STRING, parser.currentToken(), parser);
                     description = parser.text();
                     break;
                 case HOOKS_FIELD:
@@ -239,6 +244,30 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
      */
     public boolean isValid() {
         return isValidName() && isValidHooksAndConfigs();
+    }
+
+    /**
+     * Additional checks for user input on the Create/Update Context Management APIs.
+     * Not applied when loading stored documents, so existing templates and agents keep working.
+     * @return an error message (without echoing user input), or null if valid
+     */
+    public String validateRequestInput() {
+        if (description != null && description.length() > MAX_DESCRIPTION_LENGTH) {
+            return "Invalid context management description: must be at most " + MAX_DESCRIPTION_LENGTH + " characters";
+        }
+        if (hooks != null) {
+            for (List<ContextManagerConfig> configs : hooks.values()) {
+                if (configs == null) {
+                    continue;
+                }
+                for (ContextManagerConfig config : configs) {
+                    if (config == null || !ContextManagerConfig.SUPPORTED_TYPES.contains(config.getType())) {
+                        return "Invalid context manager type: must be one of " + ContextManagerConfig.SUPPORTED_TYPES;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**
