@@ -10,14 +10,16 @@ import static org.opensearch.ml.common.MLModel.ALGORITHM_FIELD;
 import static org.opensearch.ml.utils.MLExceptionUtils.logException;
 import static org.opensearch.ml.utils.MLNodeUtils.createXContentParserFromRegistry;
 
+import java.time.Instant;
 import java.util.Base64;
-import java.util.concurrent.Semaphore;
+import java.util.Map;
 
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest;
+import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentType;
@@ -148,44 +150,31 @@ public class MLModelChunkUploader {
                                                         uploadModelChunkInput.getModelId(),
                                                         chunkNum + 1
                                                     );
-                                                if (existingModel.getTotalChunks() == (uploadModelChunkInput.getChunkNumber() + 1)) {
-                                                    Semaphore semaphore = new Semaphore(1);
-                                                    semaphore.acquire();
-                                                    MLModel mlModelMeta = MLModel
-                                                        .builder()
-                                                        .name(existingModel.getName())
-                                                        .algorithm(existingModel.getAlgorithm())
-                                                        .version(existingModel.getVersion())
-                                                        .modelGroupId((existingModel.getModelGroupId()))
-                                                        .modelFormat(existingModel.getModelFormat())
-                                                        .modelState(MLModelState.REGISTERED)
-                                                        .modelConfig(existingModel.getModelConfig())
-                                                        .totalChunks(existingModel.getTotalChunks())
-                                                        .modelContentHash(existingModel.getModelContentHash())
-                                                        .modelContentSizeInBytes(existingModel.getModelContentSizeInBytes())
-                                                        .createdTime(existingModel.getCreatedTime())
-                                                        .build();
-                                                    IndexRequest indexReq = new IndexRequest(ML_MODEL_INDEX);
-                                                    indexReq.id(modelId);
-                                                    indexReq
-                                                        .source(
-                                                            mlModelMeta
-                                                                .toXContent(
-                                                                    XContentBuilder.builder(XContentType.JSON.xContent()),
-                                                                    ToXContent.EMPTY_PARAMS
-                                                                )
-                                                        );
-                                                    indexReq.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-                                                    client.index(indexReq, ActionListener.wrap(re -> {
-                                                        log.debug("Index model successful", existingModel.getName());
-                                                        semaphore.release();
-                                                    }, e -> {
-                                                        log.error("Failed to update model state", e);
-                                                        semaphore.release();
-                                                        wrappedListener.onFailure(e);
-                                                    }));
+                                                if (existingModel.getTotalChunks() != (uploadModelChunkInput.getChunkNumber() + 1)) {
+                                                    wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                    return;
                                                 }
-                                                wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                // Last chunk: mark the model registered. Update only the state fields so
+                                                // everything else stored at register-meta time (description, is_enabled,
+                                                // deploy_setting, is_hidden, interface, ...) is kept.
+                                                UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_INDEX, modelId)
+                                                    .doc(
+                                                        Map
+                                                            .of(
+                                                                MLModel.MODEL_STATE_FIELD,
+                                                                MLModelState.REGISTERED.name(),
+                                                                MLModel.LAST_UPDATED_TIME_FIELD,
+                                                                Instant.now().toEpochMilli()
+                                                            )
+                                                    )
+                                                    .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                                                client.update(updateRequest, ActionListener.wrap(re -> {
+                                                    log.debug("Marked model {} registered after its last chunk", modelId);
+                                                    wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                }, e -> {
+                                                    log.error("Failed to update model state", e);
+                                                    wrappedListener.onFailure(e);
+                                                }));
                                             }, e -> {
                                                 log.error("Failed to upload chunk model", e);
                                                 wrappedListener.onFailure(e);

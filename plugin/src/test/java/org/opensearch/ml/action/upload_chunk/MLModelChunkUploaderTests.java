@@ -8,10 +8,15 @@ package org.opensearch.ml.action.upload_chunk;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 import org.junit.Before;
@@ -21,7 +26,10 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.update.UpdateRequest;
+import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentFactory;
@@ -174,11 +182,51 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
     }
 
     public void testUploadModelChunkNumberEqualsChunkCount() {
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            listener.onResponse(mock(UpdateResponse.class));
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+
         MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
         uploadModelChunkInput.setChunkNumber(1);
         mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
         ArgumentCaptor<MLUploadModelChunkResponse> argumentCaptor = ArgumentCaptor.forClass(MLUploadModelChunkResponse.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
+        assertEquals("Uploaded", argumentCaptor.getValue().getStatus());
+
+        // Only the chunk is indexed; the model meta doc gets a partial update of its state fields, so the other
+        // fields stored at register-meta time (description, is_enabled, deploy_setting, ...) are kept.
+        verify(client, times(1)).index(any(IndexRequest.class), any());
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(updateCaptor.capture(), any());
+        assertEquals("someModelId", updateCaptor.getValue().id());
+        Map<String, Object> doc = updateCaptor.getValue().doc().sourceAsMap();
+        assertEquals(Set.of("model_state", "last_updated_time"), doc.keySet());
+        assertEquals("REGISTERED", doc.get("model_state"));
+    }
+
+    public void testUploadLastChunk_StateUpdateFailureReportedOnce() {
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            listener.onFailure(new RuntimeException("update failed"));
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        uploadModelChunkInput.setChunkNumber(1);
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("update failed", argumentCaptor.getValue().getMessage());
+        verify(actionListener, never()).onResponse(any());
+    }
+
+    public void testUploadNonLastChunk_DoesNotUpdateModelState() {
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+        verify(actionListener).onResponse(any(MLUploadModelChunkResponse.class));
+        verify(client, never()).update(any(UpdateRequest.class), any());
     }
 
     public void testDoExecute_userHasNoAccessException() {
