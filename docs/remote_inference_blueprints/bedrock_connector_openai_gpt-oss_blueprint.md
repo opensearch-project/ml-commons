@@ -107,6 +107,7 @@ POST /_plugins/_ml/connectors/_create
     "session_token": "<PLEASE ADD YOUR AWS SESSION TOKEN HERE>"
   },
   "parameters": {
+    "region": "us-west-2",
     "service_name": "bedrock",
     "bedrock_model_id":"<PLEASE ADD YOUR BEDROCK MODEL ID HERE>"
   },
