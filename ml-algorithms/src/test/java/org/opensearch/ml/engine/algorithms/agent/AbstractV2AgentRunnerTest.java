@@ -33,6 +33,7 @@ import org.opensearch.ml.common.input.execute.agent.ContentBlock;
 import org.opensearch.ml.common.input.execute.agent.ContentType;
 import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.memory.Memory;
+import org.opensearch.ml.common.model.FinishReasonKind;
 import org.opensearch.ml.common.model.ModelProvider;
 import org.opensearch.ml.common.output.execute.agent.AgentV2Output;
 import org.opensearch.ml.common.output.model.ModelTensor;
@@ -674,14 +675,38 @@ public class AbstractV2AgentRunnerTest {
         when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(null);
         when(modelProvider.isEmptyReply(dataMap)).thenReturn(true);
         when(modelProvider.extractFinishReason(dataMap)).thenReturn("length");
+        when(modelProvider.classifyFinishReason("length")).thenReturn(FinishReasonKind.TOKEN_LIMIT);
 
         try {
             runner.extractAssistantMessage(output, modelProvider);
             fail("Should throw EmptyModelResponseException when the provider reports an empty reply");
         } catch (EmptyModelResponseException e) {
             assertEquals("length", e.getFinishReason());
+            assertEquals(FinishReasonKind.TOKEN_LIMIT, e.getFinishReasonKind());
             assertFalse(e.isRetryable());
         }
+    }
+
+    @Test
+    public void testExtractAssistantMessage_EmptyReplyUsesTheProvidersClassification() {
+        // The provider, not the runner, decides what its reason means
+        Map<String, Object> dataMap = new HashMap<>();
+        ModelTensor tensor = ModelTensor.builder().dataAsMap(dataMap).build();
+        ModelTensors tensors = ModelTensors.builder().mlModelTensors(List.of(tensor)).build();
+        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(List.of(tensors)).build();
+
+        when(modelProvider.extractMessageFromResponse(dataMap)).thenReturn(null);
+        when(modelProvider.isEmptyReply(dataMap)).thenReturn(true);
+        when(modelProvider.extractFinishReason(dataMap)).thenReturn("custom_block");
+        when(modelProvider.classifyFinishReason("custom_block")).thenReturn(FinishReasonKind.BLOCKED);
+
+        EmptyModelResponseException e = assertThrows(
+            EmptyModelResponseException.class,
+            () -> runner.extractAssistantMessage(output, modelProvider)
+        );
+        assertEquals(FinishReasonKind.BLOCKED, e.getFinishReasonKind());
+        assertFalse(e.isRetryable());
+        assertTrue(e.getMessage().contains("content filter or guardrail"));
     }
 
     @Test
@@ -713,6 +738,7 @@ public class AbstractV2AgentRunnerTest {
         when(modelProvider.isEmptyReply(dataMap)).thenReturn(true);
 
         when(modelProvider.extractFinishReason(dataMap)).thenReturn("stop");
+        when(modelProvider.classifyFinishReason("stop")).thenReturn(FinishReasonKind.NORMAL);
 
         // Act & Assert: a parsed-but-empty reply is reported as an empty response, with the provider's finish reason
         try {
