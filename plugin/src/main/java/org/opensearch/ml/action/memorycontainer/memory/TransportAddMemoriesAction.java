@@ -26,7 +26,6 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchStatusException;
-import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -44,7 +43,6 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
-import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
 import org.opensearch.ml.common.memorycontainer.MemoryDecision;
@@ -239,13 +237,8 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
     }
 
     /**
-     * Idempotently creates a minimal backing session doc for a client-supplied session_id, then proceeds to
-     * write the working memory only once the session doc is confirmed to exist. Uses opType CREATE, so a
-     * VersionConflictEngineException means the session already exists (create-session was called, or a prior
-     * add already created it) — that is the expected no-op and we continue. Any other failure fails the
-     * add-memories call rather than silently leaving working memory that the retention orphan sweep would
-     * later evict after orphan_ttl_days. The session doc carries created_time and last_updated_time so
-     * session-level retention (time-based and max-count) still applies.
+     * Upserts the backing session doc for a client-supplied session_id, then writes the working memory. A failed
+     * session write fails the call, so no working memory is left for the retention orphan sweep to evict.
      */
     private void upsertSessionThenProcess(
         MLAddMemoriesInput input,
@@ -271,21 +264,17 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
         source.put(NAMESPACE_FIELD, input.getNamespace());
         source.put(CREATED_TIME_FIELD, now.toEpochMilli());
         source.put(LAST_UPDATED_TIME_FIELD, now.toEpochMilli());
-        IndexRequest indexRequest = new IndexRequest(configuration.getSessionIndexName())
-            .id(sessionId)
-            .opType(DocWriteRequest.OpType.CREATE) // no-op if session already exists
-            .source(source);
-        memoryContainerHelper.indexData(configuration, indexRequest, ActionListener.wrap(r -> {
-            // Session doc created (or created concurrently) — safe to write the working memory.
-            processAndIndexMemory(input, container, user, actionListener, false);
+        // Creates the session if missing, otherwise only bumps last_updated_time, so an existing session is not a failed create.
+        UpdateRequest upsertRequest = new UpdateRequest(configuration.getSessionIndexName(), sessionId)
+            .doc(Map.of(LAST_UPDATED_TIME_FIELD, now.toEpochMilli()))
+            .upsert(source)
+            .retryOnConflict(3);
+        memoryContainerHelper.updateData(configuration, upsertRequest, ActionListener.wrap(r -> {
+            // The upsert already set last_updated_time.
+            processAndIndexMemory(input, container, user, actionListener, true);
         }, e -> {
-            if (e instanceof VersionConflictEngineException) {
-                // Session already exists — expected no-op, proceed with the working-memory write.
-                processAndIndexMemory(input, container, user, actionListener, false);
-                return;
-            }
             // A genuine session-write failure: do not proceed, or we would create orphan-eligible working memory.
-            log.error("Failed to create backing session doc for session_id [{}]; aborting add-memories", sessionId, e);
+            log.error("Failed to upsert backing session doc for session_id [{}]; aborting add-memories", sessionId, e);
             actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
         }));
     }

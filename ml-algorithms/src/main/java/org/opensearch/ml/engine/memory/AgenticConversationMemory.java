@@ -739,10 +739,31 @@ public class AgenticConversationMemory
 
         /**
          * Ensure a session document exists in the sessions index for the given sessionId.
-         * Uses TransportCreateSessionAction with the specified sessionId; the transport action
-         * uses OpType.CREATE so an existing session is not overwritten.
+         * Gets the session by id first, so a turn on an existing session does not send a create
+         * that fails with a version conflict. If the get fails (usually not found), creates the
+         * session; the create uses OpType.CREATE so an existing session is not overwritten.
          */
         private void ensureSessionExists(String summary, String sessionId, String memoryContainerId, ActionListener<String> listener) {
+            MLGetMemoryRequest getRequest = MLGetMemoryRequest
+                .builder()
+                .memoryContainerId(memoryContainerId)
+                .memoryType(MemoryType.SESSIONS)
+                .memoryId(sessionId)
+                .build();
+
+            client
+                .execute(
+                    MLGetMemoryAction.INSTANCE,
+                    getRequest,
+                    ActionListener
+                        .wrap(
+                            response -> listener.onResponse(sessionId),
+                            e -> createSessionWithId(summary, sessionId, memoryContainerId, listener)
+                        )
+                );
+        }
+
+        private void createSessionWithId(String summary, String sessionId, String memoryContainerId, ActionListener<String> listener) {
             MLCreateSessionInput input = MLCreateSessionInput
                 .builder()
                 .memoryContainerId(memoryContainerId)
