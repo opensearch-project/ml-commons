@@ -25,7 +25,7 @@ import lombok.extern.log4j.Log4j2;
 public class RestOpenaiV1ChatCompletionsFunctionCallingIT extends RestBaseAgentToolsIT {
 
     private static final String OPENAI_API_KEY = System.getenv("OPENAI_KEY");
-    private static final String OPENAI_MODEL_ID = "gpt-5";
+    private static final String OPENAI_MODEL_ID = "gpt-4o-mini";
     private String testIndex = "openai_test_index";
 
     @Before
