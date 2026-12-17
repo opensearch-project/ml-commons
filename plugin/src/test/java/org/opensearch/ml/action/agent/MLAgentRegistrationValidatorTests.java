@@ -724,8 +724,8 @@ public class MLAgentRegistrationValidatorTests extends TestCase {
         hooks.put("POST_TOOL", List.of(new ContextManagerConfig("ToolsOutputTruncateManager", null, null)));
         hooks.put("PRE_LLM", List.of(new ContextManagerConfig("SummarizationManager", null, null)));
         hooks.put("POST_LLM", List.of(new ContextManagerConfig("SummarizationManager", null, null)));
-        hooks.put("PRE_EXECUTION", List.of(new ContextManagerConfig("MemoryManager", null, null)));
-        hooks.put("POST_EXECUTION", List.of(new ContextManagerConfig("MemoryManager", null, null)));
+        hooks.put("PRE_EXECUTION", List.of(new ContextManagerConfig("SlidingWindowManager", null, null)));
+        hooks.put("POST_EXECUTION", List.of(new ContextManagerConfig("SlidingWindowManager", null, null)));
         hooks.put("POST_MEMORY", List.of(new ContextManagerConfig("ConversationManager", null, null)));
 
         ContextManagementTemplate contextManagement = ContextManagementTemplate.builder().name("all_hooks_template").hooks(hooks).build();
@@ -734,6 +734,34 @@ public class MLAgentRegistrationValidatorTests extends TestCase {
 
         String result = validator.validateContextManagementConfiguration(agent);
         assertNull(result);
+    }
+
+    @Test
+    public void testValidateContextManagementConfiguration_UnsupportedInlineType() {
+        Map<String, List<ContextManagerConfig>> hooks = new HashMap<>();
+        hooks.put("PRE_LLM", List.of(new ContextManagerConfig("Bogus", null, null)));
+        ContextManagementTemplate contextManagement = ContextManagementTemplate.builder().name("bogus_type").hooks(hooks).build();
+        MLAgent agent = MLAgent.builder().name("test_agent").type("flow").contextManagement(contextManagement).build();
+
+        String result = validator.validateContextManagementConfiguration(agent);
+        assertNotNull(result);
+        assertTrue(result.startsWith("Invalid context manager type: must be one of"));
+    }
+
+    @Test
+    public void testValidateContextManagementConfiguration_InlineDescriptionTooLong() {
+        Map<String, List<ContextManagerConfig>> hooks = new HashMap<>();
+        hooks.put("PRE_LLM", List.of(new ContextManagerConfig("SlidingWindowManager", null, null)));
+        ContextManagementTemplate contextManagement = ContextManagementTemplate
+            .builder()
+            .name("long_description")
+            .description("a".repeat(ContextManagementTemplate.MAX_DESCRIPTION_LENGTH + 1))
+            .hooks(hooks)
+            .build();
+        MLAgent agent = MLAgent.builder().name("test_agent").type("flow").contextManagement(contextManagement).build();
+
+        String result = validator.validateContextManagementConfiguration(agent);
+        assertEquals("Invalid context management description: must be at most 1000 characters", result);
     }
 
     @Test

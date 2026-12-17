@@ -71,6 +71,17 @@ public class ContextManagerFactoryTest {
         assertTrue(manager instanceof SlidingWindowManager);
     }
 
+    @Test
+    public void testEverySupportedTypeCanBeCreated() {
+        for (String type : ContextManagerConfig.SUPPORTED_TYPES) {
+            ContextManagerConfig managerConfig = new ContextManagerConfig(type, new HashMap<>(), new HashMap<>());
+            assertNotNull(
+                "Factory cannot create supported type " + type,
+                ContextManagerFactory.createContextManager(managerConfig, mockClient)
+            );
+        }
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void testCreateUnknownContextManager() {
         ContextManagerConfig managerConfig = new ContextManagerConfig("UnknownManager", new HashMap<>(), new HashMap<>());
