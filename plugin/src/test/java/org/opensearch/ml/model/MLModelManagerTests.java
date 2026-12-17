@@ -26,7 +26,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
+import static org.opensearch.ml.common.MLTask.ERROR_FIELD;
 import static org.opensearch.ml.common.MLTask.FUNCTION_NAME_FIELD;
+import static org.opensearch.ml.common.MLTask.STATE_FIELD;
+import static org.opensearch.ml.common.MLTaskState.FAILED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_BATCH_INGESTION_BULK_SIZE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_RESTRICTED_IP_PATTERNS;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MAX_BATCH_INFERENCE_TASKS;
@@ -81,6 +84,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -97,6 +101,7 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.Version;
 import org.opensearch.action.DocWriteRequest;
+import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexRequest;
@@ -450,6 +455,155 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         verify(mlIndicesHandler).initModelIndexIfAbsent(any());
         verify(client).index(any(), any());
         verify(modelHelper, never()).downloadAndSplit(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    public void testRegisterMLModel_IndexModelMetaFailure_HandsBackGroupVersion() {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_client_ThreadContext(client, threadPool, threadContext);
+        mock_MLIndicesHandler_initModelIndex(mlIndicesHandler, true);
+        mock_client_index_failure(client);
+
+        stubModelGroupLatestVersion(0);
+
+        modelManager.registerMLModel(registerModelInput, mlTask);
+
+        assertGroupVersionHandedBack();
+    }
+
+    public void testRegisterMLModel_InitModelIndexFailure_HandsBackGroupVersion() {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_MLIndicesHandler_initModelIndex_failure(mlIndicesHandler);
+
+        stubModelGroupLatestVersion(0);
+
+        modelManager.registerMLModel(registerModelInput, mlTask);
+
+        assertGroupVersionHandedBack();
+    }
+
+    public void testRegisterMLModel_PrebuiltModelConfigFailure_HandsBackGroupVersion() throws PrivilegedActionException {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(modelHelper.downloadPrebuiltModelMetaList(any(), any())).thenReturn(Collections.singletonList("demo"));
+        when(modelHelper.isModelAllowed(any(), any())).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<MLRegisterModelInput> listener = invocation.getArgument(2);
+            listener.onFailure(new IllegalArgumentException("embedding dimension is null"));
+            return null;
+        }).when(modelHelper).downloadPrebuiltModelConfig(any(), any(), any());
+
+        stubModelGroupLatestVersion(0);
+
+        modelManager.registerMLModel(mockPretrainedInput(), mlTask);
+
+        assertGroupVersionHandedBack();
+        verify(mlTaskManager)
+            .updateMLTask(
+                eq(mlTask.getTaskId()),
+                any(),
+                eq(Map.of(ERROR_FIELD, "embedding dimension is null", STATE_FIELD, FAILED)),
+                anyLong(),
+                eq(true)
+            );
+    }
+
+    public void testRegisterMLModel_PrebuiltModelNotAllowed_HandsBackGroupVersion() throws PrivilegedActionException {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(modelHelper.downloadPrebuiltModelMetaList(any(), any())).thenReturn(Collections.singletonList("demo"));
+        when(modelHelper.isModelAllowed(any(), any())).thenReturn(false);
+
+        stubModelGroupLatestVersion(0);
+
+        modelManager.registerMLModel(mockPretrainedInput(), mlTask);
+
+        assertGroupVersionHandedBack();
+        verify(modelHelper, never()).downloadPrebuiltModelConfig(any(), any(), any());
+    }
+
+    public void testIndexRemoteModel_InitModelIndexFailure_HandsBackGroupVersion() {
+        mock_MLIndicesHandler_initModelIndex_failure(mlIndicesHandler);
+        stubModelGroupLatestVersion(1);
+
+        modelManager.indexRemoteModel(mockRemoteModelInput(false), mlTask, "1");
+
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(updateCaptor.capture(), any());
+        assertEquals(0, updateCaptor.getValue().doc().sourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD));
+    }
+
+    public void testRegisterMLModel_FailureBeforeModelDoc_KeepsNewerGroupVersion() {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_MLIndicesHandler_initModelIndex_failure(mlIndicesHandler);
+        // The first read is for this registration (version 0 -> 1); by the rollback, another registration took version 2.
+        GetResponse first = modelGroupResponse(0);
+        GetResponse second = modelGroupResponse(2);
+        AtomicInteger reads = new AtomicInteger();
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(reads.getAndIncrement() == 0 ? first : second);
+            return null;
+        }).when(client).get(any(GetRequest.class), isA(ActionListener.class));
+
+        modelManager.registerMLModel(registerModelInput, mlTask);
+
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client, times(1)).update(updateCaptor.capture(), any());
+        assertEquals(1, updateCaptor.getValue().doc().sourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD));
+        verify(client, times(2)).get(any(GetRequest.class), any());
+    }
+
+    public void testRegisterMLModel_FailureBeforeModelDoc_DeletesGroupItCreated() {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_MLIndicesHandler_initModelIndex_failure(mlIndicesHandler);
+        registerModelInput.setDoesVersionCreateModelGroup(true);
+
+        modelManager.registerMLModel(registerModelInput, mlTask);
+
+        ArgumentCaptor<DeleteRequest> deleteCaptor = ArgumentCaptor.forClass(DeleteRequest.class);
+        verify(client).delete(deleteCaptor.capture());
+        assertEquals("modelGroupId", deleteCaptor.getValue().id());
+        verify(client, times(1)).update(any(UpdateRequest.class), any());
+    }
+
+    private void assertGroupVersionHandedBack() {
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client, times(2)).update(updateCaptor.capture(), any());
+        List<UpdateRequest> updates = updateCaptor.getAllValues();
+        assertEquals(1, updates.get(0).doc().sourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD));
+        UpdateRequest rollback = updates.get(1);
+        assertEquals("modelGroupId", rollback.id());
+        assertEquals(0, rollback.doc().sourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD));
+        assertEquals(7L, rollback.ifSeqNo());
+        assertEquals(3L, rollback.ifPrimaryTerm());
+    }
+
+    private void stubModelGroupLatestVersion(int latestVersion) {
+        GetResponse response = modelGroupResponse(latestVersion);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(response);
+            return null;
+        }).when(client).get(any(GetRequest.class), isA(ActionListener.class));
+    }
+
+    private GetResponse modelGroupResponse(int latestVersion) {
+        GetResponse response = mock(GetResponse.class);
+        when(response.isExists()).thenReturn(true);
+        Map<String, Object> source = new HashMap<>();
+        source.put(MLModelGroup.LATEST_VERSION_FIELD, latestVersion);
+        when(response.getSourceAsMap()).thenReturn(source);
+        when(response.getSeqNo()).thenReturn(7L);
+        when(response.getPrimaryTerm()).thenReturn(3L);
+        return response;
     }
 
     @Ignore
