@@ -419,6 +419,39 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         verify(client, never()).bulk(any(), any());
     }
 
+    public void testRefreshModelState_NotResetState_DeployingModelTaskRunningPastGraceTime() {
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        deployingModels.put("modelId", ImmutableSet.of("node1"));
+        long pastGraceTime = Instant.now().toEpochMilli() - 3L * MLSyncUpCron.DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS;
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(createSearchModelResponse("modelId", "tenantId", MLModelState.DEPLOYING, 1, null, pastGraceTime));
+            return null;
+        }).when(client).search(any(), any());
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+        verify(client, times(1)).search(any(), any());
+        verify(client, never()).bulk(any(), any());
+        assertTrue(syncUpCron.updateModelStateSemaphore.tryAcquire());
+        syncUpCron.updateModelStateSemaphore.release();
+    }
+
+    public void testRefreshModelState_NotResetState_DeployingOnSomeNodesWithModelTaskRunning() {
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        modelWorkerNodes.put("modelId", ImmutableSet.of("node1"));
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        deployingModels.put("modelId", ImmutableSet.of("node2"));
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener
+                .onResponse(createSearchModelResponse("modelId", "tenantId", MLModelState.DEPLOYING, 2, 1, Instant.now().toEpochMilli()));
+            return null;
+        }).when(client).search(any(), any());
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+        verify(client, times(1)).search(any(), any());
+        verify(client, never()).bulk(any(), any());
+    }
+
     public void testRefreshModelState_NotResetState_DeployingInGraceTime() {
         Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
         Map<String, Set<String>> deployingModels = new HashMap<>();
