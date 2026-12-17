@@ -54,10 +54,12 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.autoredeploy.MLModelAutoReDeployer;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
 import org.opensearch.ml.common.model.MLModelFormat;
+import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.model.TextEmbeddingModelConfig;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.forward.MLForwardInput;
@@ -307,6 +309,15 @@ public class TransportForwardActionTests extends OpenSearchTestCase {
         ArgumentCaptor<Map<String, Object>> updatedFields = ArgumentCaptor.forClass(Map.class);
         verify(mlTaskManager).updateMLTask(anyString(), any(), updatedFields.capture(), anyLong(), anyBoolean());
         assertEquals(FAILED, (MLTaskState) updatedFields.getValue().get(MLTask.STATE_FIELD));
+        // a deploy that failed on all nodes may have been cancelled by an undeploy, so the model state is not written blindly
+        ArgumentCaptor<Map<String, Object>> modelFields = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<Runnable> onDone = ArgumentCaptor.forClass(Runnable.class);
+        verify(mlModelManager).markDeployFailedUnlessUndeployed(eq(modelId), any(), modelFields.capture(), onDone.capture());
+        verify(mlModelManager, never()).updateModel(anyString(), any(), any(Map.class), any());
+        assertEquals(MLModelState.DEPLOY_FAILED, modelFields.getValue().get(MLModel.MODEL_STATE_FIELD));
+        assertEquals(0, modelFields.getValue().get(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD));
+        onDone.getValue().run();
+        verify(mlModelManager).removeAutoDeployModel(modelId);
     }
 
     public void testDoExecute_DeployModel_Exception() {

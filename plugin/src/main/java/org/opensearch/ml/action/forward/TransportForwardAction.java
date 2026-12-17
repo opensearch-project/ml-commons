@@ -305,6 +305,12 @@ public class TransportForwardAction extends HandledTransportAction<ActionRequest
                 log.error("Failed to update ML model {}, status: {}", modelId, response.status());
             }
         }, e -> { log.error("Failed to update ML model: {}", modelId, e); });
+        if (modelState == MLModelState.DEPLOY_FAILED) {
+            // the deploy may have failed because the model was undeployed meanwhile, which must stay UNDEPLOYED
+            mlModelManager
+                .markDeployFailedUnlessUndeployed(modelId, tenantId, updateFields, () -> mlModelManager.removeAutoDeployModel(modelId));
+            return;
+        }
         mlModelManager.updateModel(modelId, tenantId, updateFields, ActionListener.runBefore(updateModelListener, () -> {
             mlModelManager.removeAutoDeployModel(modelId);
         }));
