@@ -8,6 +8,7 @@ package org.opensearch.ml.jobs.processors;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -2474,11 +2475,20 @@ public class MemoryRetentionJobProcessorTests {
             return null;
         }).when(client).search(any(SearchRequest.class), isA(ActionListener.class));
 
+        stubContainerGet(
+            "container-first-obs",
+            "{\"configuration\":{\"index_prefix\":\"test-prefix\",\"use_system_index\":true,"
+                + "\"retention_policy\":{\"sessions\":{\"max_count\":1000}}}}",
+            5L
+        );
         AtomicInteger baselineUpdateCount = new AtomicInteger(0);
         doAnswer(invocation -> {
             org.opensearch.action.update.UpdateRequest updateRequest = invocation.getArgument(0);
             if (ML_MEMORY_CONTAINER_INDEX.equals(updateRequest.index()) && "container-first-obs".equals(updateRequest.id())) {
                 baselineUpdateCount.incrementAndGet();
+                assertNull("Baseline stamp must not use a script", updateRequest.script());
+                assertEquals(5L, updateRequest.ifSeqNo());
+                assertTrue(updateRequest.doc().sourceAsMap().get(ORPHAN_SWEEP_BASELINE_TIME_FIELD) instanceof Long);
             }
             ActionListener<org.opensearch.action.update.UpdateResponse> listener = invocation.getArgument(1);
             listener.onResponse(mock(org.opensearch.action.update.UpdateResponse.class));
@@ -3181,12 +3191,16 @@ public class MemoryRetentionJobProcessorTests {
             }
             return null;
         }).when(client).search(any(SearchRequest.class), isA(ActionListener.class));
+        stubContainerGet("container-no-policy", sourceJson, 7L);
 
         doAnswer(invocation -> {
             updateCalled.set(true);
             org.opensearch.action.update.UpdateRequest req = invocation.getArgument(0);
-            assertTrue("Update should use a script", req.script() != null);
-            assertTrue("Script should contain noop logic", req.script().getIdOrCode().contains("noop"));
+            assertNull("Update must not use a script so it works with Painless disabled", req.script());
+            assertEquals("Update must be guarded by the seq_no that was read", 7L, req.ifSeqNo());
+            assertEquals("Update must be guarded by the primary term that was read", 1L, req.ifPrimaryTerm());
+            Map<String, Object> cfg = asMap(req.doc().sourceAsMap().get("configuration"));
+            assertNotNull("Default policy should be merged under configuration", cfg.get("retention_policy"));
             ActionListener<org.opensearch.action.update.UpdateResponse> listener = invocation.getArgument(1);
             org.opensearch.action.update.UpdateResponse resp = mock(org.opensearch.action.update.UpdateResponse.class);
             when(resp.getResult()).thenReturn(org.opensearch.action.DocWriteResponse.Result.UPDATED);
@@ -3250,17 +3264,16 @@ public class MemoryRetentionJobProcessorTests {
             }
             return null;
         }).when(client).search(any(SearchRequest.class), isA(ActionListener.class));
-
-        doAnswer(invocation -> {
-            ActionListener<org.opensearch.action.update.UpdateResponse> listener = invocation.getArgument(1);
-            org.opensearch.action.update.UpdateResponse resp = mock(org.opensearch.action.update.UpdateResponse.class);
-            when(resp.getResult()).thenReturn(org.opensearch.action.DocWriteResponse.Result.NOOP);
-            listener.onResponse(resp);
-            return null;
-        }).when(client).update(any(org.opensearch.action.update.UpdateRequest.class), isA(ActionListener.class));
+        // By the time the backfill reads the container, a user has set retention_policy (here: explicit opt-out).
+        stubContainerGet(
+            "container-no-policy-noop",
+            "{\"configuration\":{\"index_prefix\":\"test-prefix\",\"use_system_index\":true,\"retention_policy\":null}}",
+            3L
+        );
 
         processor.run();
 
+        verify(client, never()).update(any(org.opensearch.action.update.UpdateRequest.class), isA(ActionListener.class));
         verify(client, never()).execute(eq(DeleteByQueryAction.INSTANCE), any(DeleteByQueryRequest.class), isA(ActionListener.class));
         verify(client, never()).bulk(any(BulkRequest.class), isA(ActionListener.class));
     }
@@ -3562,6 +3575,415 @@ public class MemoryRetentionJobProcessorTests {
     }
 
     // --- Helper methods ---
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Script-free conditional container updates (replacing the former Painless update scripts).
+    // FakeContainerStore models the update action's semantics for a single document: a realtime GET returns
+    // source + seq_no, a partial-doc update is rejected with VersionConflictEngineException when if_seq_no /
+    // if_primary_term no longer match, merges like XContentHelper.update and reports NOOP when nothing changed.
+    // ---------------------------------------------------------------------------------------------------------
+
+    private static final class FakeContainerStore {
+        final String id;
+        Map<String, Object> source; // null == document missing
+        long seqNo = 10;
+        final long primaryTerm = 1;
+        final AtomicInteger gets = new AtomicInteger();
+        final AtomicInteger updates = new AtomicInteger();
+        final java.util.List<org.opensearch.action.update.UpdateRequest> updateRequests = new java.util.ArrayList<>();
+        /** Runs after each GET has been answered, i.e. inside the read-to-write window. */
+        java.util.function.IntConsumer afterGet = n -> {};
+
+        FakeContainerStore(String id, Map<String, Object> source) {
+            this.id = id;
+            this.source = source;
+        }
+
+        /** A concurrent writer: changes the document and bumps its seq_no. */
+        void concurrentWrite(java.util.function.Consumer<Map<String, Object>> change) {
+            change.accept(source);
+            seqNo++;
+        }
+
+        @SuppressWarnings("unchecked")
+        void install(Client client) {
+            doAnswer(invocation -> {
+                org.opensearch.action.get.GetRequest req = invocation.getArgument(0);
+                ActionListener<org.opensearch.action.get.GetResponse> l = invocation.getArgument(1);
+                assertEquals(ML_MEMORY_CONTAINER_INDEX, req.index());
+                assertEquals(id, req.id());
+                int n = gets.incrementAndGet();
+                org.opensearch.action.get.GetResponse resp;
+                if (source == null) {
+                    resp = new org.opensearch.action.get.GetResponse(
+                        new org.opensearch.index.get.GetResult(req.index(), id, -2, 0, -1, false, null, null, null)
+                    );
+                } else {
+                    org.opensearch.core.xcontent.XContentBuilder b = org.opensearch.common.xcontent.XContentFactory
+                        .jsonBuilder()
+                        .map(source);
+                    resp = new org.opensearch.action.get.GetResponse(
+                        new org.opensearch.index.get.GetResult(
+                            req.index(),
+                            id,
+                            seqNo,
+                            primaryTerm,
+                            1,
+                            true,
+                            org.opensearch.core.common.bytes.BytesReference.bytes(b),
+                            null,
+                            null
+                        )
+                    );
+                }
+                afterGet.accept(n);
+                l.onResponse(resp);
+                return null;
+            }).when(client).get(any(org.opensearch.action.get.GetRequest.class), isA(ActionListener.class));
+
+            doAnswer(invocation -> {
+                org.opensearch.action.update.UpdateRequest req = invocation.getArgument(0);
+                ActionListener<org.opensearch.action.update.UpdateResponse> l = invocation.getArgument(1);
+                updates.incrementAndGet();
+                updateRequests.add(req);
+                assertNull("must not use a script", req.script());
+                assertEquals("retry_on_conflict cannot be combined with if_seq_no", 0, req.retryOnConflict());
+                org.opensearch.core.index.shard.ShardId shardId = new org.opensearch.core.index.shard.ShardId(
+                    ML_MEMORY_CONTAINER_INDEX,
+                    "_na_",
+                    0
+                );
+                if (source == null) {
+                    l.onFailure(new org.opensearch.index.engine.DocumentMissingException(shardId, id));
+                    return null;
+                }
+                if (req.ifSeqNo() != seqNo || req.ifPrimaryTerm() != primaryTerm) {
+                    l.onFailure(new org.opensearch.index.engine.VersionConflictEngineException(shardId, id, "seq_no mismatch"));
+                    return null;
+                }
+                boolean modified = org.opensearch.common.xcontent.XContentHelper.update(source, req.doc().sourceAsMap(), true);
+                if (modified) {
+                    seqNo++;
+                }
+                org.opensearch.action.update.UpdateResponse resp = mock(org.opensearch.action.update.UpdateResponse.class);
+                when(resp.getResult())
+                    .thenReturn(
+                        modified
+                            ? org.opensearch.action.DocWriteResponse.Result.UPDATED
+                            : org.opensearch.action.DocWriteResponse.Result.NOOP
+                    );
+                l.onResponse(resp);
+                return null;
+            }).when(client).update(any(org.opensearch.action.update.UpdateRequest.class), isA(ActionListener.class));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mutableJson(String json) {
+        return org.opensearch.common.xcontent.XContentHelper
+            .convertToMap(new BytesArray(json), true, org.opensearch.common.xcontent.XContentType.JSON)
+            .v2();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object o) {
+        return (Map<String, Object>) o;
+    }
+
+    /** Stubs client.get for a container doc with the given source and seq_no (primary term 1). */
+    private void stubContainerGet(String containerId, String sourceJson, long seqNo) {
+        doAnswer(invocation -> {
+            ActionListener<org.opensearch.action.get.GetResponse> l = invocation.getArgument(1);
+            l
+                .onResponse(
+                    new org.opensearch.action.get.GetResponse(
+                        new org.opensearch.index.get.GetResult(
+                            ML_MEMORY_CONTAINER_INDEX,
+                            containerId,
+                            seqNo,
+                            1,
+                            1,
+                            true,
+                            new BytesArray(sourceJson),
+                            null,
+                            null
+                        )
+                    )
+                );
+            return null;
+        }).when(client).get(any(org.opensearch.action.get.GetRequest.class), isA(ActionListener.class));
+    }
+
+    /** The predicate of the former baseline script: noop iff the key is present (even with a null value). */
+    private static CheckedBaseline baselineFn(long baseline) {
+        return src -> src.containsKey(ORPHAN_SWEEP_BASELINE_TIME_FIELD) ? null : Map.of(ORPHAN_SWEEP_BASELINE_TIME_FIELD, baseline);
+    }
+
+    private interface CheckedBaseline extends org.opensearch.common.CheckedFunction<Map<String, Object>, Map<String, Object>, Exception> {}
+
+    private static <T> ActionListener<T> capture(AtomicReference<T> result, AtomicReference<Exception> failure) {
+        return ActionListener.wrap(result::set, failure::set);
+    }
+
+    @Test
+    public void testConditionalUpdate_WritesPartialDocGuardedBySeqNo() {
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{\"configuration\":{\"index_prefix\":\"p\"}}"));
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(failure.get());
+        assertEquals(org.opensearch.action.DocWriteResponse.Result.UPDATED, result.get());
+        assertEquals(1, store.updates.get());
+        assertEquals(10L, store.updateRequests.get(0).ifSeqNo());
+        assertEquals(1L, store.updateRequests.get(0).ifPrimaryTerm());
+        assertEquals(42L, ((Number) store.source.get(ORPHAN_SWEEP_BASELINE_TIME_FIELD)).longValue());
+        assertEquals("other fields must be preserved", "p", asMap(store.source.get("configuration")).get("index_prefix"));
+    }
+
+    @Test
+    public void testConditionalUpdate_ConditionFalseIsNoopWithoutWrite() {
+        // Same as the old script's ctx.op = 'noop': nothing is written and the caller sees NOOP.
+        for (String json : new String[] {
+            "{\"" + ORPHAN_SWEEP_BASELINE_TIME_FIELD + "\":7}",
+            "{\"" + ORPHAN_SWEEP_BASELINE_TIME_FIELD + "\":null}" }) {
+            FakeContainerStore store = new FakeContainerStore("c1", mutableJson(json));
+            store.install(client);
+            AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+            AtomicReference<Exception> failure = new AtomicReference<>();
+
+            processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+            assertNull(failure.get());
+            assertEquals(org.opensearch.action.DocWriteResponse.Result.NOOP, result.get());
+            assertEquals(0, store.updates.get());
+            assertEquals(10L, store.seqNo);
+        }
+    }
+
+    @Test
+    public void testConditionalUpdate_ConcurrentChangeIsReEvaluatedNotOverwritten() {
+        // Another writer stamps the baseline between our read and our write. The guarded write conflicts, the
+        // doc is re-read, the condition now says noop, and the concurrent value survives -- exactly what the
+        // scripted update with retry_on_conflict did (the retry re-ran the script against the new version).
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{\"configuration\":{}}"));
+        store.afterGet = n -> {
+            if (n == 1) {
+                store.concurrentWrite(src -> src.put(ORPHAN_SWEEP_BASELINE_TIME_FIELD, 1L));
+            }
+        };
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(failure.get());
+        assertEquals(org.opensearch.action.DocWriteResponse.Result.NOOP, result.get());
+        assertEquals(2, store.gets.get());
+        assertEquals(1, store.updates.get());
+        assertEquals(1L, ((Number) store.source.get(ORPHAN_SWEEP_BASELINE_TIME_FIELD)).longValue());
+    }
+
+    @Test
+    public void testConditionalUpdate_UnrelatedConcurrentChangeIsKeptAndWriteRetried() {
+        // A concurrent write to an unrelated field must not be lost: the retry merges on top of it.
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{\"configuration\":{}}"));
+        store.afterGet = n -> {
+            if (n == 1) {
+                store.concurrentWrite(src -> src.put("name", "renamed"));
+            }
+        };
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(failure.get());
+        assertEquals(org.opensearch.action.DocWriteResponse.Result.UPDATED, result.get());
+        assertEquals(2, store.updates.get());
+        assertEquals(11L, store.updateRequests.get(1).ifSeqNo());
+        assertEquals("renamed", store.source.get("name"));
+        assertEquals(42L, ((Number) store.source.get(ORPHAN_SWEEP_BASELINE_TIME_FIELD)).longValue());
+    }
+
+    @Test
+    public void testConditionalUpdate_ConflictsExhaustRetriesLikeRetryOnConflict3() {
+        // Every read is invalidated before the write: 1 attempt + 3 retries, then the conflict surfaces.
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{}"));
+        store.afterGet = n -> store.concurrentWrite(src -> src.put("n", n));
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(result.get());
+        assertTrue(failure.get() instanceof org.opensearch.index.engine.VersionConflictEngineException);
+        assertEquals(MemoryRetentionJobProcessor.CONTAINER_UPDATE_RETRY_ON_CONFLICT + 1, store.updates.get());
+        assertFalse(store.source.containsKey(ORPHAN_SWEEP_BASELINE_TIME_FIELD));
+    }
+
+    @Test
+    public void testConditionalUpdate_MissingDocumentFails() {
+        FakeContainerStore store = new FakeContainerStore("c1", null);
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(result.get());
+        assertTrue(failure.get() instanceof org.opensearch.index.engine.DocumentMissingException);
+        assertEquals(0, store.updates.get());
+    }
+
+    @Test
+    public void testConditionalUpdate_DeletedBetweenReadAndWriteFails() {
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{}"));
+        store.afterGet = n -> {
+            if (n == 1) {
+                store.source = null;
+            }
+        };
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", baselineFn(42L), capture(result, failure));
+
+        assertNull(result.get());
+        assertTrue(failure.get() instanceof org.opensearch.index.engine.DocumentMissingException);
+    }
+
+    @Test
+    public void testConditionalUpdate_DecisionExceptionFailsWithoutWrite() {
+        FakeContainerStore store = new FakeContainerStore("c1", mutableJson("{}"));
+        store.install(client);
+        AtomicReference<org.opensearch.action.DocWriteResponse.Result> result = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+
+        processor.conditionalUpdateMemoryContainer("c1", src -> { throw new IllegalStateException("boom"); }, capture(result, failure));
+
+        assertNull(result.get());
+        assertTrue(failure.get() instanceof IllegalStateException);
+        assertEquals(0, store.updates.get());
+    }
+
+    /**
+     * Old-vs-new truth table for the default-retention-policy backfill. Expected values are what the former
+     * script produced: {@code Map cfg = (Map) ctx._source.get('configuration'); if (cfg == null ||
+     * cfg.containsKey('retention_policy')) noop else cfg.put('retention_policy', policy)} -- a non-map
+     * configuration made the cast throw, failing the update.
+     */
+    @Test
+    public void testDefaultPolicyBackfill_MatchesFormerScriptSemantics() {
+        Object[][] cases = {
+            // stored container source, expected outcome (UPDATED / NOOP / FAIL)
+            { "{\"configuration\":{\"index_prefix\":\"p\"}}", "UPDATED" },
+            { "{\"configuration\":{\"retention_policy\":{\"sessions\":{\"max_count\":5}}}}", "NOOP" },
+            { "{\"configuration\":{\"retention_policy\":null}}", "NOOP" },
+            { "{\"name\":\"no-config\"}", "NOOP" },
+            { "{\"configuration\":null}", "NOOP" },
+            { "{\"configuration\":\"not-a-map\"}", "FAIL" } };
+        for (Object[] c : cases) {
+            setDefaultSessionRetentionDays(30);
+            String json = (String) c[0];
+            FakeContainerStore store = new FakeContainerStore("c-bf", mutableJson(json));
+            store.install(client);
+            Map<String, Object> before = mutableJson(json);
+            AtomicReference<Boolean> persisted = new AtomicReference<>();
+
+            invokeApplyDefaultRetentionPolicy("c-bf", ActionListener.wrap(persisted::set, e -> fail("listener must not fail: " + e)));
+
+            String expected = (String) c[1];
+            assertEquals(json, "UPDATED".equals(expected), persisted.get());
+            if ("UPDATED".equals(expected)) {
+                Map<String, Object> cfg = asMap(store.source.get("configuration"));
+                Map<String, Object> policy = asMap(cfg.get("retention_policy"));
+                assertEquals(json, 30, ((Number) asMap(policy.get("sessions")).get("retention_days")).intValue());
+                assertEquals(json, "p", cfg.get("index_prefix"));
+            } else {
+                assertEquals(json, before, store.source);
+            }
+        }
+    }
+
+    @Test
+    public void testDefaultPolicyBackfill_UserPolicySetConcurrentlyWins() {
+        setDefaultSessionRetentionDays(30);
+        FakeContainerStore store = new FakeContainerStore("c-bf", mutableJson("{\"configuration\":{}}"));
+        store.afterGet = n -> {
+            if (n == 1) {
+                store.concurrentWrite(src -> asMap(src.get("configuration")).put("retention_policy", null));
+            }
+        };
+        store.install(client);
+        AtomicReference<Boolean> persisted = new AtomicReference<>();
+
+        invokeApplyDefaultRetentionPolicy("c-bf", ActionListener.wrap(persisted::set, e -> fail(e.toString())));
+
+        assertEquals(Boolean.FALSE, persisted.get());
+        Map<String, Object> cfg = asMap(store.source.get("configuration"));
+        assertTrue(cfg.containsKey("retention_policy"));
+        assertNull("user's explicit opt-out must not be overwritten", cfg.get("retention_policy"));
+    }
+
+    @Test
+    public void testDefaultPolicyBackfill_PersistentConflictSkipsContainer() {
+        setDefaultSessionRetentionDays(30);
+        FakeContainerStore store = new FakeContainerStore("c-bf", mutableJson("{\"configuration\":{}}"));
+        store.afterGet = n -> store.concurrentWrite(src -> src.put("n", n));
+        store.install(client);
+        AtomicReference<Boolean> persisted = new AtomicReference<>();
+
+        invokeApplyDefaultRetentionPolicy("c-bf", ActionListener.wrap(persisted::set, e -> fail(e.toString())));
+
+        assertEquals(Boolean.FALSE, persisted.get());
+        assertFalse(asMap(store.source.get("configuration")).containsKey("retention_policy"));
+    }
+
+    private void setDefaultSessionRetentionDays(int days) {
+        Settings settings = Settings
+            .builder()
+            .put("plugins.ml_commons.multi_tenancy_enabled", false)
+            .put("plugins.ml_commons.memory.retention_enabled", true)
+            .put("plugins.ml_commons.memory.retention_job_throttle_seconds", 1)
+            .put("plugins.ml_commons.memory.default_session_retention_days", days)
+            .put("plugins.ml_commons.memory.default_session_max_count", -1)
+            .put("plugins.ml_commons.memory.default_long_term_max_count", -1)
+            .put("plugins.ml_commons.memory.default_history_max_count", -1)
+            .build();
+        java.util.Set<Setting<?>> s = new java.util.HashSet<>(
+            java.util.Arrays
+                .asList(
+                    MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_SESSION_RETENTION_DAYS,
+                    MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_SESSION_MAX_COUNT,
+                    MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_LONG_TERM_MAX_COUNT,
+                    MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_HISTORY_MAX_COUNT
+                )
+        );
+        when(clusterService.getClusterSettings()).thenReturn(new ClusterSettings(settings, s));
+    }
+
+    private void invokeApplyDefaultRetentionPolicy(String containerId, ActionListener<Boolean> listener) {
+        try {
+            Method m = MemoryRetentionJobProcessor.class
+                .getDeclaredMethod(
+                    "applyDefaultRetentionPolicy",
+                    org.opensearch.ml.common.memorycontainer.MemoryConfiguration.class,
+                    String.class,
+                    ActionListener.class
+                );
+            m.setAccessible(true);
+            m.invoke(processor, org.opensearch.ml.common.memorycontainer.MemoryConfiguration.builder().build(), containerId, listener);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
 
     private SearchResponse createContainerSearchResponseFromJson(String containerId, String sourceJson) {
         SearchResponse searchResponse = mock(SearchResponse.class);
