@@ -17,6 +17,7 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.apache.commons.lang3.ArrayUtils;
+import org.opensearch.OpenSearchParseException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
@@ -38,6 +39,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.controller.MLController;
+import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.controller.MLDeployControllerAction;
 import org.opensearch.ml.common.transport.controller.MLDeployControllerNodesRequest;
@@ -115,6 +117,22 @@ public class UpdateControllerTransportAction extends HandledTransportAction<Acti
                                     mlModelManager.getController(modelId, ActionListener.wrap(controller -> {
                                         boolean isDeployRequiredAfterUpdate = controller.isDeployRequiredAfterUpdate(updateControllerInput);
                                         controller.update(updateControllerInput);
+                                        // The request's own limits were checked when it was parsed, but a partial update keeps
+                                        // a user's stored limit: one saved as zero before that check would get it back.
+                                        // Only the users in this update are checked, so other stored users don't block it.
+                                        try {
+                                            if (updateControllerInput.getUserRateLimiter() != null) {
+                                                updateControllerInput.getUserRateLimiter().keySet().forEach(updatedUser -> {
+                                                    MLRateLimiter mergedRateLimiter = controller.getUserRateLimiter().get(updatedUser);
+                                                    if (mergedRateLimiter != null) {
+                                                        mergedRateLimiter.validateLimit();
+                                                    }
+                                                });
+                                            }
+                                        } catch (OpenSearchParseException parseException) {
+                                            wrappedListener.onFailure(parseException);
+                                            return;
+                                        }
                                         updateController(mlModel, controller, isDeployRequiredAfterUpdate, wrappedListener);
                                     }, e -> {
                                         if (mlModel.getIsControllerEnabled() == null || !mlModel.getIsControllerEnabled()) {
