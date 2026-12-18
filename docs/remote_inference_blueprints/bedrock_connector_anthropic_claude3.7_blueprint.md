@@ -130,6 +130,7 @@ Sample response:
 POST /_plugins/_ml/models/f65uP5UBX2k07okSFc8P/_predict
 {
   "parameters": {
+    "system": "You are a helpful assistant.",
     "messages": [
       {
         "role": "user",
