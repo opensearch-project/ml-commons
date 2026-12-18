@@ -536,7 +536,9 @@ public class MLAgent implements ToXContentObject, Writeable {
                     contextManagementName = parser.text();
                     break;
                 case CONTEXT_MANAGEMENT_FIELD:
-                    contextManagement = ContextManagementTemplate.parse(parser);
+                    contextManagement = parser.currentToken() == XContentParser.Token.VALUE_NULL
+                        ? null
+                        : ContextManagementTemplate.parse(parser);
                     break;
                 case TENANT_ID_FIELD:
                     tenantId = parser.textOrNull();
