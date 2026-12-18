@@ -56,6 +56,7 @@ import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.CheckedFunction;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
@@ -68,6 +69,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
@@ -87,8 +89,6 @@ import org.opensearch.ml.common.transport.memorycontainer.MLExecuteMemoryRetenti
 import org.opensearch.ml.common.transport.memorycontainer.MemoryRetentionDryRunResult;
 import org.opensearch.ml.jobs.MLJobParameter;
 import org.opensearch.ml.jobs.MLJobType;
-import org.opensearch.script.Script;
-import org.opensearch.script.ScriptType;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.SearchHits;
 import org.opensearch.search.aggregations.bucket.composite.CompositeAggregation;
@@ -886,44 +886,41 @@ public class MemoryRetentionJobProcessor extends MLJobProcessor {
             // Conditional write: only backfill if the container still has no retention_policy key.
             // A present key (even with a null value, i.e. an explicit opt-out) means a user write
             // happened concurrently and takes precedence, so the update becomes a noop.
-            String scriptSource = "Map cfg = (Map) ctx._source.get(params.configField);"
-                + " if (cfg == null || cfg.containsKey(params.policyField)) { ctx.op = 'noop'; }"
-                + " else { cfg.put(params.policyField, params.policy); }";
-            Map<String, Object> scriptParams = Map
-                .of("configField", MEMORY_STORAGE_CONFIG_FIELD, "policyField", RETENTION_POLICY_FIELD, "policy", policyMap);
-
-            UpdateRequest updateRequest = new UpdateRequest(ML_MEMORY_CONTAINER_INDEX, containerId)
-                .script(new Script(ScriptType.INLINE, "painless", scriptSource, scriptParams))
-                .retryOnConflict(3);
-
-            try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
-                client.update(updateRequest, ActionListener.wrap(response -> {
-                    if (response.getResult() == DocWriteResponse.Result.NOOP) {
-                        log.debug("Container [{}] retention policy was set concurrently by a user; skipping default backfill", containerId);
-                        listener.onResponse(false);
-                        return;
-                    }
-                    log.debug("Successfully persisted default retention policy on container [{}]", containerId);
-                    listener.onResponse(true);
-                }, e -> {
-                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
-                        log
-                            .debug(
-                                "Conflict persisting default retention policy on container [{}]; user's policy takes precedence",
-                                containerId,
-                                e
-                            );
-                    } else {
-                        log
-                            .warn(
-                                "Failed to persist default retention policy on container [{}], skipping retention for this run",
-                                containerId,
-                                e
-                            );
-                    }
+            conditionalUpdateMemoryContainer(containerId, source -> {
+                Object cfg = source.get(MEMORY_STORAGE_CONFIG_FIELD);
+                if (cfg != null && !(cfg instanceof Map)) {
+                    throw new IllegalStateException("Field [" + MEMORY_STORAGE_CONFIG_FIELD + "] of container is not an object");
+                }
+                if (cfg == null || ((Map<?, ?>) cfg).containsKey(RETENTION_POLICY_FIELD)) {
+                    return null;
+                }
+                return Map.of(MEMORY_STORAGE_CONFIG_FIELD, Map.of(RETENTION_POLICY_FIELD, policyMap));
+            }, ActionListener.wrap(result -> {
+                if (result == DocWriteResponse.Result.NOOP) {
+                    log.debug("Container [{}] retention policy was set concurrently by a user; skipping default backfill", containerId);
                     listener.onResponse(false);
-                }));
-            }
+                    return;
+                }
+                log.debug("Successfully persisted default retention policy on container [{}]", containerId);
+                listener.onResponse(true);
+            }, e -> {
+                if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                    log
+                        .debug(
+                            "Conflict persisting default retention policy on container [{}] after retries; skipping it this run",
+                            containerId,
+                            e
+                        );
+                } else {
+                    log
+                        .warn(
+                            "Failed to persist default retention policy on container [{}], skipping retention for this run",
+                            containerId,
+                            e
+                        );
+                }
+                listener.onResponse(false);
+            }));
         } catch (Exception e) {
             log.warn("Failed to build default retention policy for container [{}], skipping retention for this run", containerId, e);
             listener.onResponse(false);
@@ -1934,43 +1931,99 @@ public class MemoryRetentionJobProcessor extends MLJobProcessor {
 
     /**
      * Records the epoch-millis baseline at which the orphan sweep first observed a container. Uses a conditional
-     * painless script so the baseline is written exactly once: if it already exists the update is a noop, so a
+     * write so the baseline is written exactly once: if it already exists the update is a noop, so a
      * concurrent or later run never resets the grace window. Best-effort — a failure just means the baseline is
      * retried on the next run, which only ever delays (never advances) the first deletion, so it is safe.
      */
     private void stampOrphanSweepBaseline(String containerId, long baselineMillis) {
         try {
-            String scriptSource = "if (ctx._source.containsKey(params.field)) { ctx.op = 'noop'; }"
-                + " else { ctx._source.put(params.field, params.baseline); }";
-            Map<String, Object> scriptParams = Map.of("field", ORPHAN_SWEEP_BASELINE_TIME_FIELD, "baseline", baselineMillis);
-            UpdateRequest updateRequest = new UpdateRequest(ML_MEMORY_CONTAINER_INDEX, containerId)
-                .script(new Script(ScriptType.INLINE, "painless", scriptSource, scriptParams))
-                .retryOnConflict(3);
-            try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
-                client
-                    .update(
-                        updateRequest,
-                        ActionListener
-                            .wrap(
-                                response -> log.debug("[MemoryRetentionJob] container={} orphan-sweep baseline recorded", containerId),
-                                e -> {
-                                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
-                                        log.debug("[MemoryRetentionJob] container={} orphan-sweep baseline already set", containerId);
-                                    } else {
-                                        log
-                                            .warn(
-                                                "[MemoryRetentionJob] Failed to record orphan-sweep baseline for container [{}]; "
-                                                    + "will retry next run",
-                                                containerId,
-                                                e
-                                            );
-                                    }
-                                }
-                            )
-                    );
-            }
+            conditionalUpdateMemoryContainer(
+                containerId,
+                source -> source.containsKey(ORPHAN_SWEEP_BASELINE_TIME_FIELD)
+                    ? null
+                    : Map.of(ORPHAN_SWEEP_BASELINE_TIME_FIELD, baselineMillis),
+                ActionListener
+                    .wrap(result -> log.debug("[MemoryRetentionJob] container={} orphan-sweep baseline recorded", containerId), e -> {
+                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                            log.debug("[MemoryRetentionJob] container={} orphan-sweep baseline already set", containerId);
+                        } else {
+                            log
+                                .warn(
+                                    "[MemoryRetentionJob] Failed to record orphan-sweep baseline for container [{}]; "
+                                        + "will retry next run",
+                                    containerId,
+                                    e
+                                );
+                        }
+                    })
+            );
         } catch (Exception e) {
             log.warn("[MemoryRetentionJob] Failed to build orphan-sweep baseline update for container [{}]", containerId, e);
+        }
+    }
+
+    /**
+     * Number of times {@link #conditionalUpdateMemoryContainer} re-reads and re-evaluates a container after a
+     * concurrent write invalidated its read. Matches the {@code retry_on_conflict} the scripted update used.
+     */
+    static final int CONTAINER_UPDATE_RETRY_ON_CONFLICT = 3;
+
+    /**
+     * Conditionally applies a partial update to a memory container document without a script, so it works on
+     * clusters where scripting (Painless) is disabled. The document is read, {@code partialDocFn} decides in Java
+     * whether to write (returning the partial document to merge) or not (returning {@code null}, reported as
+     * {@link DocWriteResponse.Result#NOOP}), and the write is guarded by {@code if_seq_no}/{@code if_primary_term}
+     * so it only applies to the exact version that was evaluated. If the document changed in between, the whole
+     * read-evaluate-write cycle is retried up to {@link #CONTAINER_UPDATE_RETRY_ON_CONFLICT} times (the same as
+     * a scripted update with {@code retry_on_conflict}), after which the {@link VersionConflictEngineException}
+     * is passed to the listener. A missing document fails with {@link DocumentMissingException}, like an update
+     * without upsert.
+     */
+    void conditionalUpdateMemoryContainer(
+        String containerId,
+        CheckedFunction<Map<String, Object>, Map<String, Object>, Exception> partialDocFn,
+        ActionListener<DocWriteResponse.Result> listener
+    ) {
+        conditionalUpdateMemoryContainer(containerId, partialDocFn, CONTAINER_UPDATE_RETRY_ON_CONFLICT, listener);
+    }
+
+    private void conditionalUpdateMemoryContainer(
+        String containerId,
+        CheckedFunction<Map<String, Object>, Map<String, Object>, Exception> partialDocFn,
+        int retriesLeft,
+        ActionListener<DocWriteResponse.Result> listener
+    ) {
+        // Read from the primary, where the scripted update used to read, so a lagging replica can't cause needless conflicts
+        GetRequest getRequest = new GetRequest(ML_MEMORY_CONTAINER_INDEX, containerId).preference("_primary");
+        try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
+            client.get(getRequest, ActionListener.wrap(getResponse -> {
+                if (!getResponse.isExists()) {
+                    listener.onFailure(new DocumentMissingException(null, containerId));
+                    return;
+                }
+                Map<String, Object> partialDoc = partialDocFn.apply(getResponse.getSourceAsMap());
+                if (partialDoc == null) {
+                    listener.onResponse(DocWriteResponse.Result.NOOP);
+                    return;
+                }
+                UpdateRequest updateRequest = new UpdateRequest(ML_MEMORY_CONTAINER_INDEX, containerId)
+                    .doc(partialDoc)
+                    .setIfSeqNo(getResponse.getSeqNo())
+                    .setIfPrimaryTerm(getResponse.getPrimaryTerm());
+                try (ThreadContext.StoredContext ignored2 = client.threadPool().getThreadContext().stashContext()) {
+                    client.update(updateRequest, ActionListener.wrap(response -> listener.onResponse(response.getResult()), e -> {
+                        if (retriesLeft > 0 && ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                            try {
+                                conditionalUpdateMemoryContainer(containerId, partialDocFn, retriesLeft - 1, listener);
+                            } catch (Exception retryFailure) {
+                                listener.onFailure(retryFailure);
+                            }
+                        } else {
+                            listener.onFailure(e);
+                        }
+                    }));
+                }
+            }, listener::onFailure));
         }
     }
 
