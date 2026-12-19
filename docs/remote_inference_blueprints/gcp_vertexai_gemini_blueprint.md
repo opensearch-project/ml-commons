@@ -31,17 +31,13 @@ action may not declare its own `Authorization` header.
 | Gemini 4 Neon         | `gemini-4-neon`         | `global`, `us`, `eu` | Frontier-level and fast, verified enterprises only   |
 | Gemini 4 Hydrogen     | `gemini-4-hydrogen`     | `global`, `us`, `eu` | Fast and efficient                                   |
 | Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | `global`, `us`, `eu` | Lowest cost                                          |
-| Gemini 2.5 Flash      | `gemini-2.5-flash`      | Single Regions       | Used in the examples, with `us-central1`             |
 
-The examples below use Gemini 2.5 Flash in `us-central1`. The newer models above don't run in
-single Regions such as `us-central1`. To use one of them, set `location` to `global` and `model`
-to its model ID.
+The examples below use Gemini 4 Hydrogen in the `global` location. To use another model, set
+`model` to its model ID. These models don't run in single Regions such as `us-central1`.
 
-Then change the action `url` to the global endpoint, which has no Region prefix in the host name:
-
-```
-https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent
-```
+The `global` location uses the host `aiplatform.googleapis.com`, which has no Region prefix. For a
+model that runs in a single Region, set `location` to that Region and change the host in the action
+`url` to `${parameters.location}-aiplatform.googleapis.com`.
 
 See [Gemini models](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models) for the locations of each model.
 
@@ -94,8 +90,8 @@ POST /_plugins/_ml/connectors/_create
     "protocol": "google_cloud",
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash",
+        "location": "global",
+        "model": "gemini-4-hydrogen",
         "scopes": "https://www.googleapis.com/auth/cloud-platform"
     },
     "credential": {
@@ -107,7 +103,7 @@ POST /_plugins/_ml/connectors/_create
         {
             "action_type": "predict",
             "method": "POST",
-            "url": "https://${parameters.location}-aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
+            "url": "https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
             "headers": {
                 "Content-Type": "application/json"
             },
@@ -125,8 +121,8 @@ Only the `credential` and `parameters` blocks differ; leave `credential` empty a
 ```json
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash",
+        "location": "global",
+        "model": "gemini-4-hydrogen",
         "auth_mode": "adc",
         "scopes": "https://www.googleapis.com/auth/cloud-platform"
     },
@@ -241,8 +237,8 @@ POST /_plugins/_ml/connectors/_create
     },
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash"
+        "location": "global",
+        "model": "gemini-4-hydrogen"
     },
     "credential": {
         "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
@@ -251,7 +247,7 @@ POST /_plugins/_ml/connectors/_create
         {
             "action_type": "predict",
             "method": "POST",
-            "url": "https://${parameters.location}-aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
+            "url": "https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
             "headers": {
                 "Content-Type": "application/json"
             },
@@ -269,8 +265,9 @@ The key must be an unencrypted PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`), the f
 `additional_claims`, not as a `parameters.scopes` entry. The assertion carries no `sub` claim unless
 `subject` is set.
 
-`project_id`, `location` and `model` are stored on the connector: the host of the action URL comes
-from `location`, so it must be stored on the connector and cannot be changed per request. The create
+`project_id`, `location` and `model` are stored on the connector. If the host of the action URL comes
+from `location`, as it does for a single Region, `location` must be stored on the connector and cannot
+be changed per request. The create
 request is also rejected when an action URL does not use `https`, when an action defines its own
 `Authorization` header, or when `client_config.skip_ssl_verification` is set.
 
