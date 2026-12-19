@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -26,6 +27,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.core.common.ParsingException;
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
@@ -185,6 +187,57 @@ public class MLControllerTest {
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
+        });
+    }
+
+    @Test
+    public void parseWithNonJsonStringRateLimiterThrowsIllegalArgument() {
+        String input = "{\"model_id\":\"testModelId\",\"user_rate_limiter\":{\"testUser\":\"abc\"}}";
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> testParseFromJsonString(input, parsed -> {}));
+        assertTrue(e.getMessage().startsWith("Invalid rate limiter for user testUser: "));
+    }
+
+    @Test
+    public void parseWithTruncatedJsonStringRateLimiterThrowsIllegalArgument() {
+        String input = "{\"model_id\":\"testModelId\",\"user_rate_limiter\":{\"testUser\":\"{\"}}";
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> testParseFromJsonString(input, parsed -> {}));
+        assertTrue(e.getMessage().startsWith("Invalid rate limiter for user testUser: "));
+    }
+
+    @Test
+    public void parseWithArrayUserRateLimiterThrowsParsingException() {
+        for (String value : new String[] { "[1]", "[]" }) {
+            String input = "{\"model_id\":\"testModelId\",\"user_rate_limiter\":" + value + "}";
+            ParsingException e = assertThrows(ParsingException.class, () -> testParseFromJsonString(input, parsed -> {}));
+            assertTrue(e.getMessage().contains("expecting token of type [START_OBJECT] but found [START_ARRAY]"));
+        }
+    }
+
+    @Test
+    public void parseWithScalarUserRateLimiterThrowsParsingException() {
+        for (String value : new String[] { "\"testUser\"", "5", "true" }) {
+            String input = "{\"model_id\":\"testModelId\",\"user_rate_limiter\":" + value + "}";
+            ParsingException e = assertThrows(ParsingException.class, () -> testParseFromJsonString(input, parsed -> {}));
+            assertTrue(e.getMessage().contains("expecting token of type [START_OBJECT]"));
+        }
+    }
+
+    @Test
+    public void parseWithEmptyUserRateLimiterObject() throws Exception {
+        testParseFromJsonString(
+            "{\"model_id\":\"testModelId\",\"user_rate_limiter\":{}}",
+            parsed -> assertTrue(parsed.getUserRateLimiter().isEmpty())
+        );
+    }
+
+    @Test
+    public void parseWithJsonStringRateLimiterStillParses() throws Exception {
+        String input = "{\"model_id\":\"testModelId\",\"user_rate_limiter\":"
+            + "{\"testUser\":\"{\\\"limit\\\":\\\"1\\\",\\\"unit\\\":\\\"MILLISECONDS\\\"}\"}}";
+        testParseFromJsonString(input, parsed -> {
+            MLRateLimiter rateLimiter = parsed.getUserRateLimiter().get("testUser");
+            assertEquals("1", rateLimiter.getLimit());
+            assertEquals(TimeUnit.MILLISECONDS, rateLimiter.getUnit());
         });
     }
 
