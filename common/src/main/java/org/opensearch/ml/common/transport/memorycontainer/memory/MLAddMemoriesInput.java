@@ -44,6 +44,7 @@ import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.memorycontainer.PayloadType;
+import org.opensearch.ml.common.utils.ParserUtils;
 import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
@@ -339,25 +340,25 @@ public class MLAddMemoriesInput implements ToXContentObject, Writeable {
                     binaryData = parser.text();
                     break;
                 case STRUCTURED_DATA_FIELD:
-                    structuredData = parser.map();
+                    structuredData = ParserUtils.parseObject(parser);
                     break;
                 case STRUCTURED_DATA_BLOB_FIELD:
-                    structuredDataBlob = parser.map();
+                    structuredDataBlob = ParserUtils.parseObject(parser);
                     break;
                 case NAMESPACE_FIELD:
-                    namespace = StringUtils.getParameterMap(parser.map());
+                    namespace = StringUtils.getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case INFER_FIELD:
                     infer = parser.booleanValue();
                     break;
                 case METADATA_FIELD:
-                    metadata = StringUtils.getParameterMap(parser.map());
+                    metadata = StringUtils.getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case TAGS_FIELD:
-                    tags = StringUtils.getParameterMap(parser.map());
+                    tags = StringUtils.getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = parser.map();
+                    parameters = ParserUtils.parseObject(parser);
                     break;
                 case OWNER_ID_FIELD:
                     ownerId = parser.text();
