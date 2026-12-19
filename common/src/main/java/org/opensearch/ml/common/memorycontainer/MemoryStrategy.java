@@ -24,6 +24,7 @@ import org.opensearch.core.common.io.stream.Writeable;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -153,7 +154,7 @@ public class MemoryStrategy implements ToXContentObject, Writeable {
                     }
                     break;
                 case STRATEGY_CONFIG_FIELD:
-                    strategyConfig = parser.map();
+                    strategyConfig = ParserUtils.parseObject(parser);
                     break;
                 default:
                     parser.skipChildren();
