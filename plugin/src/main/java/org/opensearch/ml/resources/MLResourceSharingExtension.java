@@ -10,8 +10,11 @@ import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.CommonValue.RESOURCE_TYPE_FIELD;
+import static org.opensearch.ml.common.MLModel.MODEL_ID_FIELD;
+import static org.opensearch.ml.common.MLModel.MODEL_STATE_FIELD;
 
 import java.util.Set;
+import java.util.function.Function;
 
 import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.security.spi.resources.ResourceProvider;
@@ -63,6 +66,21 @@ public class MLResourceSharingExtension implements ResourceSharingExtension {
         @Override
         public String typeField() {
             return RESOURCE_TYPE_FIELD;
+        }
+
+        /**
+         * Matches a metadata document by its {@code resource_type}. A document written before {@code resource_type}
+         * existed matches by its {@code model_state}, or, if it was written before 2.4, by the absence of
+         * {@code model_id}, which every chunk carries. Both are keyword fields; the index listener cannot read a numeric
+         * field such as {@code chunk_number}.
+         */
+        @Override
+        public boolean matchesResource(Function<String, String> fieldValue) {
+            String type = fieldValue.apply(RESOURCE_TYPE_FIELD);
+            if (type != null) {
+                return ML_MODEL_RESOURCE_TYPE.equals(type);
+            }
+            return fieldValue.apply(MODEL_STATE_FIELD) != null || fieldValue.apply(MODEL_ID_FIELD) == null;
         }
 
         /**

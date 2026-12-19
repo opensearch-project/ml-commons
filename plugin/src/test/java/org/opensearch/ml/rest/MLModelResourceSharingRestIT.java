@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -39,6 +40,8 @@ import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkInput;
 import org.opensearch.ml.utils.TestHelper;
 
 import com.google.common.collect.ImmutableList;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 /**
  * End-to-end coverage for models as a resource-sharing resource type.
@@ -254,6 +257,47 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
         assertTrue("the model must have a sharing record", hasSharingRecord(modelId));
         assertFalse("chunk 0 must not have a sharing record", hasSharingRecord(modelId + "_0"));
         assertFalse("chunk 1 must not have a sharing record", hasSharingRecord(modelId + "_1"));
+    }
+
+    /**
+     * A model written before {@code resource_type} existed has no record and returns 403 once the type is protected.
+     * The migrate API finds it because it has no {@code model_id}, as a model trained before 2.4 has no
+     * {@code model_state}, so no backfill of {@code resource_type} is needed.
+     */
+    public void testMigrateFindsAModelWrittenBeforeResourceType() throws IOException {
+        String modelId = registerModelAs(ownerClient);
+        // Gson keeps each number as written, so the rewritten document differs only by the removed fields
+        JsonObject source = JsonParser
+            .parseString(
+                TestHelper
+                    .httpEntityToString(
+                        adminClient().performRequest(new Request("GET", "/.plugins-ml-model/_source/" + modelId)).getEntity()
+                    )
+            )
+            .getAsJsonObject();
+        source.remove("resource_type");
+        source.remove("all_shared_principals");
+        source.remove("model_state");
+        Request rewrite = new Request("PUT", "/.plugins-ml-model/_doc/" + modelId + "?refresh=true");
+        rewrite.setJsonEntity(source.toString());
+        adminClient().performRequest(rewrite);
+        adminClient().performRequest(new Request("DELETE", "/.plugins-ml-model-sharing/_doc/" + modelId + "?refresh=true"));
+        assertForbidden(() -> getModel(ownerClient, modelId));
+
+        Request migrate = new Request("POST", "/_plugins/_security/api/resources/migrate");
+        migrate
+            .setJsonEntity(
+                "{\"source_index\": \".plugins-ml-model\", \"username_path\": \"/user/name\","
+                    + " \"backend_roles_path\": \"/user/backend_roles\", \"default_owner\": \""
+                    + owner
+                    + "\","
+                    + " \"default_access_level\": {\"ml-model\": \"ml_read_only\"}}"
+            );
+        Map<String, Object> response = parseResponse(adminClient().performRequest(migrate));
+
+        assertFalse("the model must not be skipped: " + response, ((List<?>) response.get("skippedResources")).contains(modelId));
+        assertTrue("the model must have a sharing record", hasSharingRecord(modelId));
+        assertEquals(RestStatus.OK, TestHelper.restStatus(getModel(ownerClient, modelId)));
     }
 
     /** A move needs read-write access to the target group and keeps the model's own shares. */

@@ -44,15 +44,64 @@ Access levels for `ml-model` are `ml_read_only` (get, predict, and get the statu
 
 ### Migrating existing models
 
-**Migrate before adding `ml-model` to `protected_types`.** A protected type requires every model to have a sharing record. Models registered before the type was protected have none, so they return 403 to every caller, including the user who registered them, until they are migrated.
+Each existing model gets its own sharing record from the security plugin's migrate API, `POST /_plugins/_security/api/resources/migrate`. The record takes the owner and the sharing of the model's group. The steps need a security plugin version that accepts `query`, `general_access` and `inherit_from`, and that migrates a type before it is protected.
 
-Migration of existing models has three prerequisites:
+Run steps 1 and 2 before you change `plugins.security.resource_sharing.protected_types`. A protected type requires every resource to have a record, so a model with no record returns 403, also to its owner.
 
-- The migrate endpoint must derive each model's owner and recipients from its model group, because model documents do not carry a populated owner. `MLModel` declares a `user` field and the index maps it, but registration does not fill it in. Tracked in <https://github.com/opensearch-project/security/issues/6525>.
-- The migrate endpoint must skip chunk documents, which share the model index. Tracked in <https://github.com/opensearch-project/security/issues/6526>.
-- Existing model documents must get a `resource_type` field. The migrate endpoint finds the resources of a type through the provider's `typeField`, and models registered before this field existed do not have it, so the endpoint skips them.
+**1. Model groups.** Skip this step if `ml-model-group` has been protected before, because then each group has a record. Otherwise, migrate the public groups first, then the rest:
 
-Until these are in place there is no supported migration for existing models, which is why `ml-model` is not protected by default. Newly registered models are unaffected: they receive a sharing record on write.
+```
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model-group",
+  "username_path": "/owner/name",
+  "backend_roles_path": "/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model-group": "ml_read_only" },
+  "query": { "term": { "access": "public" } },
+  "general_access": { "ml-model-group": "ml_read_only" }
+}
+
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model-group",
+  "username_path": "/owner/name",
+  "backend_roles_path": "/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model-group": "ml_read_write" }
+}
+```
+
+The second call skips the public groups, because they have records. Each access mode becomes this record:
+
+| `access` | Sharing record of the group |
+|---|---|
+| `public` | `general_access` at the level of the first call |
+| `restricted` | shared with the group's `backend_roles` at the level of the second call |
+| `private` | no sharees; only the owner has access |
+
+A group records its `owner` and `backend_roles` only when `plugins.ml_commons.model_access_control_enabled` was `true`. When it was `false`, every group is `public` and has no owner. So every group gets `default_owner` and general access, and every user with ML roles keeps access to every model.
+
+**2. Models.** Each model takes its group's owner, tenant and sharing. The access level names are the same for both types, so no level map is needed:
+
+```
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model",
+  "username_path": "/user/name",
+  "backend_roles_path": "/user/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model": "ml_read_only" },
+  "inherit_from": { "resource_type": "ml-model-group", "id_path": "/model_group_id" },
+  "query": { "bool": { "must_not": { "exists": { "field": "chunk_number" } } } }
+}
+```
+
+The `query` is optional. Chunks never get a record, but without the query the call reads each chunk, with its content, before it skips it. A model written before `resource_type` existed is found too. A model whose group exists but has no record fails and counts in `failed`: run step 1, then this call again. A model whose group is gone gets `default_owner` and no sharing.
+
+The level names are the same, but they grant different actions on a model. A group sharee at `ml_read_only` could only get the group's models. On the model, `ml_read_only` also allows predict. A group sharee at `ml_read_write` could do every ML action. On the model, `ml_read_write` does not include delete or share, which need `ml_full_access`.
+
+**3. Protect the types.** Add `ml-model` and `ml-model-group` to `protected_types` together. Then run steps 1 and 2 again: they add records for the groups and models created after the first run, and skip the records that exist. A record that exists keeps what the first run wrote, so keep the time between the runs short.
 
 ## Setup
 

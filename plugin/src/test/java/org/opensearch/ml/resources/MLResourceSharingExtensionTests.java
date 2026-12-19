@@ -15,10 +15,12 @@ import static org.mockito.Mockito.mock;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.junit.After;
 import org.junit.Test;
 import org.opensearch.ml.common.CommonValue;
+import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.ResourceSharingClientAccessor;
 import org.opensearch.security.spi.resources.ResourceProvider;
 import org.opensearch.security.spi.resources.client.ResourceSharingClient;
@@ -76,6 +78,34 @@ public class MLResourceSharingExtensionTests {
         assertThat(model.ownerNamePath(), equalTo("/user/name"));
         assertThat(model.ownerBackendRolesPath(), equalTo("/user/backend_roles"));
         assertThat("model index maps no workspaces field", model.workspacesField(), is(nullValue()));
+    }
+
+    @Test
+    public void testModelProviderMatchesMetadataDocumentsOnly() {
+        ResourceProvider model = providerFor(new MLResourceSharingExtension().getResourceProviders(), CommonValue.ML_MODEL_RESOURCE_TYPE);
+
+        assertThat(model.matchesResource(fields(CommonValue.RESOURCE_TYPE_FIELD, CommonValue.ML_MODEL_RESOURCE_TYPE)), is(true));
+        // A model written before resource_type existed
+        assertThat(model.matchesResource(fields(MLModel.MODEL_STATE_FIELD, "DEPLOYED")), is(true));
+        // A model trained before 2.4, which wrote no model_state
+        assertThat(model.matchesResource(fields(MLModel.MODEL_NAME_FIELD, "kmeans", MLModel.ALGORITHM_FIELD, "KMEANS")), is(true));
+        // A chunk, from register or from chunk upload
+        assertThat(
+            model.matchesResource(fields(MLModel.CHUNK_NUMBER_FIELD, "0", MLModel.MODEL_ID_FIELD, "m", MLModel.MODEL_GROUP_ID_FIELD, "g")),
+            is(false)
+        );
+        assertThat(
+            model.matchesResource(fields(CommonValue.RESOURCE_TYPE_FIELD, "other", MLModel.MODEL_STATE_FIELD, "DEPLOYED")),
+            is(false)
+        );
+    }
+
+    private static Function<String, String> fields(String... namesAndValues) {
+        Map<String, String> values = new HashMap<>();
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            values.put(namesAndValues[i], namesAndValues[i + 1]);
+        }
+        return values::get;
     }
 
     @Test
