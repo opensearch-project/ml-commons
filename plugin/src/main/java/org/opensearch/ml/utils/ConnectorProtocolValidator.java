@@ -9,6 +9,7 @@ import static org.opensearch.ml.common.connector.HttpConnector.MINIMAL_SUPPORTED
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MUTUAL_TLS_DISABLED_MESSAGE;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.ConnectorProtocols;
+import org.opensearch.ml.common.connector.GoogleCloudConnector;
 import org.opensearch.ml.common.connector.auth.CredentialReference;
 import org.opensearch.ml.common.connector.auth.JwtSpec;
 import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
@@ -410,26 +412,34 @@ public class ConnectorProtocolValidator {
      * A stored {@code none} is a lasting change: no later update can remove it, and it holds the connector to the
      * protocols that take {@code auth_config}. Such a change is not written while the feature is off.
      * <p>
-     * A request without {@code auth_config} is not judged, and neither the flag nor the cluster state is read. A
+     * A request without {@code auth_config} is not judged, and neither the flag nor the cluster state is read, except
+     * for a {@code google_cloud} connector that uses application default credentials ({@code auth_mode: adc}): it lends
+     * the node's own identity, so it also needs {@code plugins.ml_commons.connector.vertexai_adc_enabled}. A
      * configuration without a protocol is rejected like one on a protocol that does not take {@code auth_config};
      * every request parser that leads to a write already rejects a missing protocol, so only a dry run or a connector
      * built in code can reach here without one.
      *
      * @param protocol the connector protocol
      * @param authConfig the configuration the request carries; may be null
+     * @param parameters the connector's parameters; may be null
      * @param mlFeatureEnabledSetting feature flag accessor
      * @param clusterState the current cluster state; read only for a configuration
      * @throws IllegalArgumentException when the configuration is not accepted
      * @throws OpenSearchStatusException with {@link RestStatus#FORBIDDEN} for a configuration while
-     *     {@code plugins.ml_commons.connector.auth_enabled} is off, or for a type that attaches credentials while the
-     *     protocol's flag is off
+     *     {@code plugins.ml_commons.connector.auth_enabled} is off, for a type that attaches credentials while the
+     *     protocol's flag is off, or for application default credentials while
+     *     {@code plugins.ml_commons.connector.vertexai_adc_enabled} is off
      */
     public static void validateAuth(
         String protocol,
         OAuth2AuthConfig authConfig,
+        Map<String, String> parameters,
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         Supplier<ClusterState> clusterState
     ) {
+        if (usesAdc(protocol, authConfig, parameters)) {
+            requireVertexAIAdcEnabled(mlFeatureEnabledSetting);
+        }
         if (authConfig == null) {
             return;
         }
@@ -466,11 +476,18 @@ public class ConnectorProtocolValidator {
      * {@code none} passes with the flag off, so that every stored configuration can be disarmed before the feature is
      * turned off. A request that writes {@code none} onto a connector without a stored configuration, or over a stored
      * {@code none}, needs the flag as a create does.
+     * <p>
+     * Every request, whether or not it is judged otherwise, is refused while
+     * {@code plugins.ml_commons.connector.vertexai_adc_enabled} is off when it turns application default credentials
+     * on: when the connector it leaves uses them and the stored one does not. {@code auth_mode} is a parameter, so a
+     * request that only changes parameters can do that. A stored connector that already uses them is left alone, so an
+     * operator can still fix or scope down a connector the setting refuses before every token request.
      *
      * @param stored the connector as fetched; never null
      * @param updatedProtocol the protocol the request sets, or null
      * @param updated the configuration the request carries, or null
      * @param updatedCredential the credential the request carries; null or empty means none
+     * @param updatedParameters the parameters the request carries, merged into the stored ones; null or empty means none
      * @param mlFeatureEnabledSetting feature flag accessor
      * @param clusterState the current cluster state; read only when a configuration is judged
      */
@@ -479,11 +496,15 @@ public class ConnectorProtocolValidator {
         String updatedProtocol,
         OAuth2AuthConfig updated,
         Map<String, String> updatedCredential,
+        Map<String, String> updatedParameters,
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         Supplier<ClusterState> clusterState
     ) {
         boolean carriesAuth = updated != null;
         String storedProtocol = stored.getProtocol();
+        if (turnsAdcOn(stored, updatedProtocol, updated, updatedParameters)) {
+            requireVertexAIAdcEnabled(mlFeatureEnabledSetting);
+        }
         if (!touchesAuthOrProtocol(updated, updatedProtocol, storedProtocol)) {
             return;
         }
@@ -658,5 +679,40 @@ public class ConnectorProtocolValidator {
         if (!mlFeatureEnabledSetting.isConnectorAuthEnabled()) {
             throw new OpenSearchStatusException(ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
         }
+    }
+
+    private static void requireVertexAIAdcEnabled(MLFeatureEnabledSetting mlFeatureEnabledSetting) {
+        if (!mlFeatureEnabledSetting.isVertexAIAdcEnabled()) {
+            throw new OpenSearchStatusException(ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
+        }
+    }
+
+    /** Whether a connector of {@code protocol} with {@code authConfig} and {@code parameters} uses application default credentials. */
+    private static boolean usesAdc(String protocol, OAuth2AuthConfig authConfig, Map<String, String> parameters) {
+        return ConnectorProtocols.GOOGLE_CLOUD.equals(protocol) && GoogleCloudConnector.usesAdc(authConfig, parameters);
+    }
+
+    /**
+     * Whether the connector an update leaves uses application default credentials while the stored one does not. The
+     * resulting connector is the one {@code Connector#update} writes: the request's protocol and {@code auth_config}
+     * when it sets them, and its parameters merged into the stored ones.
+     */
+    private static boolean turnsAdcOn(
+        Connector stored,
+        String updatedProtocol,
+        OAuth2AuthConfig updated,
+        Map<String, String> updatedParameters
+    ) {
+        String resultingProtocol = updatedProtocol != null ? updatedProtocol : stored.getProtocol();
+        OAuth2AuthConfig resultingConfig = updated != null ? updated : stored.getAuthConfig();
+        Map<String, String> resultingParameters = new HashMap<>();
+        if (stored.getParameters() != null) {
+            resultingParameters.putAll(stored.getParameters());
+        }
+        if (updatedParameters != null) {
+            resultingParameters.putAll(updatedParameters);
+        }
+        return usesAdc(resultingProtocol, resultingConfig, resultingParameters)
+            && !usesAdc(stored.getProtocol(), stored.getAuthConfig(), stored.getParameters());
     }
 }

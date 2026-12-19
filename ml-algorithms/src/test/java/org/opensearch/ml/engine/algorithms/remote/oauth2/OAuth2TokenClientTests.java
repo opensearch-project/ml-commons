@@ -20,6 +20,7 @@ import static org.mockito.Mockito.withSettings;
 import static org.opensearch.ml.common.connector.auth.OAuth2AuthConfig.CLIENT_AUTH_METHOD_CLIENT_SECRET_POST;
 import static org.opensearch.ml.common.connector.auth.OAuth2AuthConfig.GRANT_TYPE_JWT_BEARER;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor.RETRY_EXECUTOR;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.APIKEY_KEY;
@@ -363,6 +364,10 @@ public class OAuth2TokenClientTests {
         assertEquals(
             "vertexai_disabled",
             Gate.labelOf(new OpenSearchStatusException(ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE, RestStatus.FORBIDDEN))
+        );
+        assertEquals(
+            "vertexai_adc_disabled",
+            Gate.labelOf(new OpenSearchStatusException(ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE, RestStatus.FORBIDDEN))
         );
         assertEquals("gate_closed", Gate.labelOf(new OpenSearchStatusException("other", RestStatus.FORBIDDEN)));
     }
