@@ -192,7 +192,8 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
         try {
             NDManager manager = ctx.getNDManager();
             String question = input.getAsString(MLInput.QUESTION_FIELD);
-            String context = input.getAsString(MLInput.CONTEXT_FIELD);
+            // The tokenizer decodes a string with an unpaired surrogate lossily, so its token offsets no longer match the context
+            String context = replaceUnpairedSurrogates(input.getAsString(MLInput.CONTEXT_FIELD));
             int chunkNumber = Integer.parseInt(input.getAsString(HIGHLIGHTING_MODEL_CHUNK_NUMBER_KEY));
 
             // Store the full context and question for reference
@@ -216,6 +217,25 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
             log.error("Error processing input", e);
             throw new IllegalArgumentException(String.format(Locale.ROOT, "Error processing input: %s", e.getMessage()), e);
         }
+    }
+
+    /**
+     * Replace each unpaired surrogate with U+FFFD. Both are one UTF-16 char, so no index moves.
+     */
+    static String replaceUnpairedSurrogates(String text) {
+        StringBuilder replaced = null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                if (replaced == null) {
+                    replaced = new StringBuilder(text);
+                }
+                replaced.setCharAt(i, '\uFFFD');
+            }
+        }
+        return replaced == null ? text : replaced.toString();
     }
 
     /**

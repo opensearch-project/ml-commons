@@ -7,8 +7,11 @@ package org.opensearch.ml.engine.algorithms.question_answering;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.ml.engine.algorithms.question_answering.QAConstants.*;
 
@@ -20,6 +23,8 @@ import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
+import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.model.MLModelConfig;
 import org.opensearch.ml.common.output.model.ModelTensor;
 import org.opensearch.ml.common.output.model.ModelTensors;
@@ -29,9 +34,11 @@ import org.opensearch.ml.engine.algorithms.question_answering.sentence.SentenceS
 
 import ai.djl.huggingface.tokenizers.Encoding;
 import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.djl.modality.Input;
 import ai.djl.modality.Output;
 import ai.djl.ndarray.NDArray;
 import ai.djl.ndarray.NDList;
+import ai.djl.ndarray.NDManager;
 import ai.djl.ndarray.types.Shape;
 import ai.djl.translate.TranslatorContext;
 import lombok.extern.log4j.Log4j2;
@@ -323,6 +330,45 @@ public class SentenceHighlightingQATranslatorTest {
             }
         }
         assertEquals("[a:0, [UNK]:0, [UNK]:0, [UNK]:0, b:0, .:0, cc:1, dd:1, .:1, ee:2, ff:2, .:2]", mapped.toString());
+    }
+
+    @Test
+    public void testReplaceUnpairedSurrogates_KeepsPairsAndLength() {
+        assertEquals("a\uFFFDb", SentenceHighlightingQATranslator.replaceUnpairedSurrogates("a\uD83Db"));
+        assertEquals("a\uFFFDb", SentenceHighlightingQATranslator.replaceUnpairedSurrogates("a\uDE00b"));
+        assertEquals("\uFFFD\uFFFD", SentenceHighlightingQATranslator.replaceUnpairedSurrogates("\uDE00\uD83D"));
+        assertEquals("a\uD83D\uDE00\uFFFD", SentenceHighlightingQATranslator.replaceUnpairedSurrogates("a\uD83D\uDE00\uD83D"));
+        String wellFormed = "a \uD83D\uDE00 b";
+        assertSame(wellFormed, SentenceHighlightingQATranslator.replaceUnpairedSurrogates(wellFormed));
+    }
+
+    @Test
+    public void testProcessInput_UnpairedSurrogateInContext() throws Exception {
+        // the tokenizer decodes a string with an unpaired surrogate lossily, which moves every later token offset
+        String context = "Alpha \uD83D beta. Gamma \uD83D\uDE00 delta.";
+        HuggingFaceTokenizer tokenizer = tokenizer(512);
+        NDManager manager = mock(NDManager.class);
+        when(manager.create(any(int[].class))).thenReturn(mock(NDArray.class));
+        when(manager.create(any(long[].class))).thenReturn(mock(NDArray.class));
+        when(translatorContext.getNDManager()).thenReturn(manager);
+        Input input = new Input();
+        input.add(MLInput.QUESTION_FIELD, "What?");
+        input.add(MLInput.CONTEXT_FIELD, context);
+        input.add(HIGHLIGHTING_MODEL_CHUNK_NUMBER_KEY, "0");
+
+        SentenceHighlightingQATranslator.builder().tokenizer(tokenizer).build().processInput(translatorContext, input);
+
+        ArgumentCaptor<int[]> sentenceIds = ArgumentCaptor.forClass(int[].class);
+        verify(manager).create(sentenceIds.capture());
+        int[] ids = sentenceIds.getValue();
+        String[] tokens = tokenizer.encode("What?", SentenceHighlightingQATranslator.replaceUnpairedSurrogates(context)).getTokens();
+        List<String> mapped = new java.util.ArrayList<>();
+        for (int i = 0; i < tokens.length; i++) {
+            if (ids[i] != IGNORE_TOKEN_ID) {
+                mapped.add(tokens[i] + ":" + ids[i]);
+            }
+        }
+        assertEquals("[alpha:0, beta:0, .:0, gamma:1, [UNK]:1, delta:1, .:1]", mapped.toString());
     }
 
     private HuggingFaceTokenizer tokenizer(int maxLength) throws Exception {
