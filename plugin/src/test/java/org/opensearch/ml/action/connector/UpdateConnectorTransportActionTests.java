@@ -1097,7 +1097,11 @@ public class UpdateConnectorTransportActionTests extends OpenSearchTestCase {
         }).when(connectorAccessControlHelper).getConnector(any(), any(), any(), any(), any(), any(), anyBoolean());
     }
 
-    /** An update that sets only parameters, so no protocol, and turns a service account connector into an ADC one. */
+    /**
+     * An update that sets only parameters, so no protocol, and turns a service account connector into an ADC one. The
+     * credential is not needed for the check, which judges the request the same way without it; it mirrors the example
+     * on #5375.
+     */
     private static MLCreateConnectorInput switchToAdc() {
         return MLCreateConnectorInput
             .builder()

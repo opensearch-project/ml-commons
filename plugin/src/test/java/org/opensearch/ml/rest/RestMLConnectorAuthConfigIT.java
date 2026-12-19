@@ -707,7 +707,8 @@ public class RestMLConnectorAuthConfigIT extends MLCommonsRestTestCase {
         try {
             assertRejected(RestStatus.FORBIDDEN, VERTEXAI_ADC_DISABLED, () -> createConnector(adc));
             String c1 = registerConnector(legacy);
-            // A parameters-only update sets no protocol, and still turns ADC on.
+            // A parameters-only update sets no protocol, and still turns ADC on. The credential is not needed for the
+            // check; it mirrors the example on #5375.
             String toAdc = "{\"parameters\": {\"auth_mode\": \"adc\"}, \"credential\": {\"note\": \"x\"}}";
             assertRejected(RestStatus.FORBIDDEN, VERTEXAI_ADC_DISABLED, () -> updateConnector(c1, toAdc));
             assertNull(((Map<String, Object>) getConnector(c1).get("parameters")).get("auth_mode"));
