@@ -319,9 +319,9 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
                                         listener.onFailure(new RuntimeException("No response to create ML Connector index"));
                                         return;
                                     }
-                                    // The connector was read with its credential stripped, so a partial update keeps the
-                                    // stored credential when this update doesn't set one. A partial update also merges the
-                                    // credential map, though, so when this update does set one the whole document is
+                                    // The credential was removed from the connector after its key names were taken, so a partial
+                                    // update keeps the stored credential when this update doesn't set one. A partial update also
+                                    // merges the credential map, though, so when this update does set one the whole document is
                                     // written instead: otherwise a key left out of the new credential (for example an old
                                     // session_token) would stay and keep being used.
                                     boolean replaceCredential = updateContent.getCredential() != null
@@ -442,7 +442,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
 
     /**
      * Writes the updated connector: the whole document when {@code replaceDocument} is set, otherwise a partial update
-     * that keeps stored fields the connector object doesn't carry (its credential, which was stripped on read).
+     * that keeps stored fields the connector object doesn't carry (its credential, removed after its key names were taken).
      */
     private void writeConnector(
         String connectorId,
