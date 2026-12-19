@@ -111,7 +111,7 @@ POST /_plugins/_ml/connectors/_create
             "headers": {
                 "Content-Type": "application/json"
             },
-            "request_body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
+            "request_body": "{\"systemInstruction\":{\"parts\":[{\"text\":\"${parameters.system_prompt:-You are a helpful assistant.}\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
         }
     ]
 }
@@ -176,10 +176,13 @@ POST /_plugins/_ml/models/<MODEL_ID>/_deploy
 
 ## 6. Test inference
 
+The optional `system_prompt` parameter sets the system instruction. It defaults to `You are a helpful assistant.`
+
 ```json
 POST /_plugins/_ml/models/<MODEL_ID>/_predict
 {
     "parameters": {
+        "system_prompt": "Answer in one sentence.",
         "prompt": "Hello from Vertex AI!"
     }
 }
@@ -252,7 +255,7 @@ POST /_plugins/_ml/connectors/_create
             "headers": {
                 "Content-Type": "application/json"
             },
-            "request_body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
+            "request_body": "{\"systemInstruction\":{\"parts\":[{\"text\":\"${parameters.system_prompt:-You are a helpful assistant.}\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
         }
     ]
 }

@@ -88,6 +88,10 @@ POST /_plugins/_ml/models/<MODEL_ID>/_predict
   "parameters": {
     "messages": [
       {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
         "role": "user",
         "content": "What is OpenSearch?"
       }

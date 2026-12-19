@@ -166,6 +166,10 @@ POST /_plugins/_ml/models/<model_id>/_predict
   "parameters": {
     "messages": [
       {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
         "role": "user",
         "content": "Explain how bees can fly"
       }

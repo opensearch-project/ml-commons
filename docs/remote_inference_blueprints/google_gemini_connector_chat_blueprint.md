@@ -32,6 +32,8 @@ PUT /_cluster/settings
 
 The Gemini API uses `contents` (not `messages`) with `role` and `parts`. `generationConfig` is optional and can be passed per-request if needed.
 
+The optional `system_prompt` parameter sets the system instruction. It defaults to `You are a helpful assistant.`
+
 ```json
 POST /_plugins/_ml/connectors/_create
 {
@@ -55,7 +57,7 @@ POST /_plugins/_ml/connectors/_create
         "Content-Type": "application/json",
         "x-goog-api-key": "${credential.gemini_key}"
       },
-      "request_body": "{ \"contents\": ${parameters.contents} }"
+      "request_body": "{ \"systemInstruction\": {\"parts\": [{\"text\": \"${parameters.system_prompt:-You are a helpful assistant.}\"}]}, \"contents\": ${parameters.contents} }"
     }
   ]
 }
@@ -85,6 +87,7 @@ POST /_plugins/_ml/models/<MODEL_ID>/_deploy
 POST /_plugins/_ml/models/<MODEL_ID>/_predict
 {
   "parameters": {
+    "system_prompt": "Answer in one sentence.",
     "contents": [
       {
         "role": "user",
