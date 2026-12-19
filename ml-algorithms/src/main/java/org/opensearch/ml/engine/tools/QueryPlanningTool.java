@@ -337,7 +337,13 @@ public class QueryPlanningTool implements WithModelTool {
                 return plannedQuery;
             }
             Map<String, Object> replaced = new LinkedHashMap<>(body);
-            replaced.put(QUERY_KEY, Map.of("multi_match", Map.of(QUERY_KEY, question, "_name", LEXICAL_FALLBACK_QUERY_NAME)));
+            // Mutable like the parsed maps around it, in case a caller edits the query
+            Map<String, Object> multiMatch = new LinkedHashMap<>();
+            multiMatch.put(QUERY_KEY, question);
+            multiMatch.put("_name", LEXICAL_FALLBACK_QUERY_NAME);
+            Map<String, Object> lexical = new LinkedHashMap<>();
+            lexical.put("multi_match", multiMatch);
+            replaced.put(QUERY_KEY, lexical);
             log.info("Query planning returned match_all, replacing it with a lexical query on the question");
             return replaced;
         }
