@@ -160,4 +160,18 @@ public class MLUpdateModelRequestTest {
         assertEquals("Validation Failed: 1: Model Description " + SAFE_INPUT_DESCRIPTION + ";", exception.getMessage());
     }
 
+    @Test
+    public void validate_Exception_BlankName() {
+        for (String name : new String[] { "", "   " }) {
+            MLUpdateModelInput input = MLUpdateModelInput.builder().modelId("test-model_id").name(name).build();
+            ActionRequestValidationException exception = MLUpdateModelRequest.builder().updateModelInput(input).build().validate();
+            assertEquals("Validation Failed: 1: Model Name cannot be blank;", exception.getMessage());
+        }
+    }
+
+    @Test
+    public void validate_Success_BlankDescription() {
+        MLUpdateModelInput input = MLUpdateModelInput.builder().modelId("test-model_id").description("").build();
+        assertNull(MLUpdateModelRequest.builder().updateModelInput(input).build().validate());
+    }
 }
