@@ -30,6 +30,7 @@ If you are using self-managed Opensearch, you should supply AWS credentials:
 
 Note:
 1. Users need to use an [inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html) to invoke this model. The profile IDs for Claude Sonnet 4 and Claude Opus 4 are `us.anthropic.claude-sonnet-4-20250514-v1:0` and `us.anthropic.claude-opus-4-20250514-v1:0` respectively, for three available US regions `us-east-1`, `us-east-2` and `us-west-2`.
+2. This blueprint also works with Claude Haiku 4.5 (`us.anthropic.claude-haiku-4-5-20251001-v1:0`), in both standard and extended thinking mode.
 
 ```json
 POST /_plugins/_ml/connectors/_create
