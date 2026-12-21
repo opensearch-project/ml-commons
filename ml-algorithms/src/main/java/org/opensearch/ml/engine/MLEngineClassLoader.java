@@ -179,6 +179,9 @@ public class MLEngineClassLoader {
             Throwable cause = e.getCause();
             if (cause instanceof MLException) {
                 throw (MLException) cause;
+            } else if (cause instanceof IllegalArgumentException) {
+                // The constructor rejected a parameter, for example a non-positive KMeans centroids value.
+                throw (IllegalArgumentException) cause;
             } else {
                 logger.error("Failed to init instance for type " + type, e);
                 return null;
