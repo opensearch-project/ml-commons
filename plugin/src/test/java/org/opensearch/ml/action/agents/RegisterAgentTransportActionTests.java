@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -345,6 +346,48 @@ public class RegisterAgentTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void test_execute_registerAgent_PlanExecuteAndReflect_NullParameters() {
+        MLRegisterAgentRequest request = mock(MLRegisterAgentRequest.class);
+        MLAgent mlAgent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.PLAN_EXECUTE_AND_REFLECT.name())
+            .description("Test agent for plan-execute-and-reflect")
+            .llm(new LLMSpec("test-model-id", new HashMap<>()))
+            .build();
+        assertNull(mlAgent.getParameters());
+        when(request.getMlAgent()).thenReturn(mlAgent);
+
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(0);
+            listener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLAgentIndex(any());
+
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> al = invocation.getArgument(1);
+            al.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(), any());
+
+        transportRegisterAgentAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<MLRegisterAgentResponse> argumentCaptor = ArgumentCaptor.forClass(MLRegisterAgentResponse.class);
+        verify(actionListener).onResponse(argumentCaptor.capture());
+        verify(actionListener, never()).onFailure(any());
+        assertEquals("AGENT_ID", argumentCaptor.getValue().getAgentId());
+
+        ArgumentCaptor<IndexRequest> indexRequestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
+        verify(client, times(2)).index(indexRequestCaptor.capture(), any());
+        Map<String, Object> executorSource = indexRequestCaptor.getAllValues().get(0).sourceAsMap();
+        assertEquals(MLAgentType.CONVERSATIONAL.name(), executorSource.get("type"));
+        assertNull(executorSource.get("parameters"));
+        Map<String, Object> parentSource = indexRequestCaptor.getAllValues().get(1).sourceAsMap();
+        assertEquals(MLAgentType.PLAN_EXECUTE_AND_REFLECT.name(), parentSource.get("type"));
+        assertEquals(Map.of(EXECUTOR_AGENT_ID_FIELD, "AGENT_ID"), parentSource.get("parameters"));
+    }
+
+    @Test
     public void test_execute_registerAgent_PlanExecuteAndReflect_WithExecutorAgentId() {
         MLRegisterAgentRequest request = mock(MLRegisterAgentRequest.class);
         Map<String, String> parameters = new HashMap<>();
@@ -517,6 +560,7 @@ public class RegisterAgentTransportActionTests extends OpenSearchTestCase {
             .modelId("anthropic.claude-v2")
             .modelParameters(modelParameters)
             .credential(credential)
+            .clientConfig(org.opensearch.ml.common.connector.ConnectorClientConfig.builder().readTimeout(120).build())
             .build();
 
         Map<String, String> agentParameters = new HashMap<>();
@@ -568,8 +612,15 @@ public class RegisterAgentTransportActionTests extends OpenSearchTestCase {
         assertNotNull(response);
         assertEquals("AGENT_ID", response.getAgentId());
 
-        // Verify model registration was called
-        verify(client, times(1)).execute(eq(org.opensearch.ml.common.transport.register.MLRegisterModelAction.INSTANCE), any(), any());
+        // Verify model registration was called, with client_config applied to the auto-created connector
+        ArgumentCaptor<org.opensearch.ml.common.transport.register.MLRegisterModelRequest> modelRequestCaptor = ArgumentCaptor
+            .forClass(org.opensearch.ml.common.transport.register.MLRegisterModelRequest.class);
+        verify(client, times(1))
+            .execute(eq(org.opensearch.ml.common.transport.register.MLRegisterModelAction.INSTANCE), modelRequestCaptor.capture(), any());
+        assertEquals(
+            Integer.valueOf(120),
+            modelRequestCaptor.getValue().getRegisterModelInput().getConnector().getConnectorClientConfig().getReadTimeout()
+        );
 
         // Verify agent was indexed with the created model ID in LLMSpec
         ArgumentCaptor<IndexRequest> indexRequestCaptor = ArgumentCaptor.forClass(IndexRequest.class);
@@ -581,6 +632,7 @@ public class RegisterAgentTransportActionTests extends OpenSearchTestCase {
         assertTrue("Agent source should contain created model_id", source.contains("\"model_id\":\"created_model_id\""));
         assertTrue("Agent source should contain _llm_interface", source.contains("\"_llm_interface\":\"bedrock/converse/claude\""));
         assertFalse("Agent source should not contain credential", source.contains("access_key"));
+        assertFalse("Agent source should not contain client_config, it lives on the connector", source.contains("client_config"));
     }
 
     @Test

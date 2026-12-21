@@ -29,6 +29,7 @@ import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.action.agent.MLAgentRegistrationValidator;
+import org.opensearch.ml.action.agenticsearch.SearchTemplateFillToolValidator;
 import org.opensearch.ml.action.contextmanagement.ContextManagementTemplateService;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.MLMemoryType;
@@ -133,9 +134,15 @@ public class TransportRegisterAgentAction extends HandledTransportAction<ActionR
 
                 LLMSpec llmSpec = LLMSpec.builder().modelId(modelId).parameters(mlAgent.getModel().getModelParameters()).build();
 
-                // Create sanitized model spec without credentials and model parameters
-                // (stored in the model document and LLMSpec respectively)
-                MLAgentModelSpec sanitizedModelSpec = mlAgent.getModel().toBuilder().modelParameters(null).credential(null).build();
+                // Create sanitized model spec without credentials, model parameters and client config
+                // (stored in the model document, LLMSpec and the model's connector respectively)
+                MLAgentModelSpec sanitizedModelSpec = mlAgent
+                    .getModel()
+                    .toBuilder()
+                    .modelParameters(null)
+                    .credential(null)
+                    .clientConfig(null)
+                    .build();
                 // ToDo: store model details within agent to prevent creating a new model document
                 MLAgent agent = mlAgent.toBuilder().llm(llmSpec).model(sanitizedModelSpec).parameters(parameters).build();
                 // The model is provisioned before the agent is validated and indexed, so any later failure
@@ -188,6 +195,13 @@ public class TransportRegisterAgentAction extends HandledTransportAction<ActionR
             return;
         }
 
+        try {
+            SearchTemplateFillToolValidator.validate(agent.getTools(), mlFeatureEnabledSetting);
+        } catch (Exception e) {
+            listener.onFailure(e);
+            return;
+        }
+
         String llmInterface = (agent.getParameters() != null) ? agent.getParameters().get(LLM_INTERFACE) : null;
         if (llmInterface != null) {
             if (llmInterface.trim().isEmpty()) {
@@ -211,11 +225,14 @@ public class TransportRegisterAgentAction extends HandledTransportAction<ActionR
             return;
         }
 
+        // parameters is optional on register (an empty map also arrives as null), so treat a missing block as empty
+        Map<String, String> agentParameters = mlAgent.getParameters() == null ? Map.of() : mlAgent.getParameters();
+
         // If the agent is a PLAN_EXECUTE_AND_REFLECT agent and does not have an executor agent id, create an executor (reAct) agent
         if (MLAgentType.from(mlAgent.getType()) == MLAgentType.PLAN_EXECUTE_AND_REFLECT
-            && !mlAgent.getParameters().containsKey(MLPlanExecuteAndReflectAgentRunner.EXECUTOR_AGENT_ID_FIELD)) {
+            && !agentParameters.containsKey(MLPlanExecuteAndReflectAgentRunner.EXECUTOR_AGENT_ID_FIELD)) {
             createConversationAgent(mlAgent, tenantId, ActionListener.wrap(conversationAgentId -> {
-                Map<String, String> parameters = new HashMap<>(mlAgent.getParameters());
+                Map<String, String> parameters = new HashMap<>(agentParameters);
                 parameters.put(MLPlanExecuteAndReflectAgentRunner.EXECUTOR_AGENT_ID_FIELD, conversationAgentId);
                 MLAgent updatedAgent = mlAgent.toBuilder().parameters(parameters).build();
                 registerAgentToIndex(

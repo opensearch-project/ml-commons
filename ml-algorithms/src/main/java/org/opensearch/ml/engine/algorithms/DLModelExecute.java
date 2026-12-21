@@ -1,3 +1,8 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package org.opensearch.ml.engine.algorithms;
 
 import static org.opensearch.ml.engine.ModelHelper.ONNX_FILE_EXTENSION;
@@ -98,14 +103,19 @@ public abstract class DLModelExecute implements MLExecutable {
     public void close() {
         if (modelHelper != null && modelId != null) {
             modelHelper.deleteFileCache(modelId);
-            if (predictors != null) {
-                closePredictors(predictors);
-                predictors = null;
-            }
-            if (models != null) {
-                closeModels(models);
-                models = null;
-            }
+            release();
+        }
+    }
+
+    @Override
+    public void release() {
+        if (predictors != null) {
+            closePredictors(predictors);
+            predictors = null;
+        }
+        if (models != null) {
+            closeModels(models);
+            models = null;
         }
     }
 

@@ -154,6 +154,35 @@ public class ConnectorAccessControlHelperTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void test_hasPermission_connectorOwner_is_null_access_private_return_false() {
+        HttpConnector httpConnector = mock(HttpConnector.class);
+        when(httpConnector.getOwner()).thenReturn(null);
+        when(httpConnector.getAccess()).thenReturn(AccessMode.PRIVATE);
+        boolean hasPermission = connectorAccessControlHelper.hasPermission(user, httpConnector);
+        assertFalse(hasPermission);
+    }
+
+    @Test
+    public void test_hasPermission_connectorOwner_is_null_access_restricted_userHasBackendRole_return_true() {
+        HttpConnector httpConnector = mock(HttpConnector.class);
+        when(httpConnector.getOwner()).thenReturn(null);
+        when(httpConnector.getAccess()).thenReturn(AccessMode.RESTRICTED);
+        when(httpConnector.getBackendRoles()).thenReturn(ImmutableList.of("role-1"));
+        boolean hasPermission = connectorAccessControlHelper.hasPermission(user, httpConnector);
+        assertTrue(hasPermission);
+    }
+
+    @Test
+    public void test_hasPermission_connectorOwner_is_null_access_restricted_userNotHasBackendRole_return_false() {
+        HttpConnector httpConnector = mock(HttpConnector.class);
+        when(httpConnector.getOwner()).thenReturn(null);
+        when(httpConnector.getAccess()).thenReturn(AccessMode.RESTRICTED);
+        when(httpConnector.getBackendRoles()).thenReturn(ImmutableList.of("role-3"));
+        boolean hasPermission = connectorAccessControlHelper.hasPermission(user, httpConnector);
+        assertFalse(hasPermission);
+    }
+
+    @Test
     public void test_hasPermission_user_is_admin_return_true() {
         User user = User.parse("admin|role-1|all_access");
         boolean hasPermission = connectorAccessControlHelper.hasPermission(user, mock(HttpConnector.class));
@@ -823,6 +852,32 @@ public class ConnectorAccessControlHelperTests extends OpenSearchTestCase {
     public void test_isAdmin_allAccessRole_returnsTrue() {
         User admin = User.parse("admin|role-1|all_access");
         assertTrue(ConnectorAccessControlHelper.isAdmin(admin));
+    }
+
+    @Test
+    public void testGetConnector_keepingTheCredential_returnsItIntact() throws IOException {
+        GetDataObjectRequest getRequest = GetDataObjectRequest.builder().index(CommonValue.ML_CONNECTOR_INDEX).id("connectorId").build();
+        GetResponse getResponse = prepareConnectorWithCredential();
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+
+        connectorAccessControlHelper
+            .getConnector(
+                sdkClient,
+                client,
+                client.threadPool().getThreadContext().newStoredContext(true),
+                getRequest,
+                "connectorId",
+                getConnectorActionListener,
+                true
+            );
+
+        ArgumentCaptor<Connector> argumentCaptor = ArgumentCaptor.forClass(Connector.class);
+        verify(getConnectorActionListener).onResponse(argumentCaptor.capture());
+        assertEquals(Map.of("api_key", "secret"), argumentCaptor.getValue().getCredential());
     }
 
     private GetResponse createGetResponse(List<String> backendRoles) {
