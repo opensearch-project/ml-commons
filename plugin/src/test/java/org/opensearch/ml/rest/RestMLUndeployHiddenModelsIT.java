@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
@@ -37,6 +38,7 @@ public class RestMLUndeployHiddenModelsIT extends MLCommonsRestTestCase {
 
     @Before
     public void setup() throws Exception {
+        Assume.assumeFalse("Needs direct system index access, which the security plugin blocks", isHttps());
         RestMLRemoteInferenceIT.disableClusterConnectorAccessControl();
     }
 
