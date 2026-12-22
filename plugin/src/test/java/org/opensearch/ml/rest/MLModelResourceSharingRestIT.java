@@ -261,8 +261,8 @@ public class MLModelResourceSharingRestIT extends MLCommonsRestTestCase {
 
     /**
      * A model written before {@code resource_type} existed has no record and returns 403 once the type is protected.
-     * The migrate API finds it because it has no {@code model_id}, as a model trained before 2.4 has no
-     * {@code model_state}, so no backfill of {@code resource_type} is needed.
+     * The migrate API finds it because it has no {@code chunk_number}, also when it has no {@code model_state}, as a
+     * model trained before 2.4 has none, so no backfill of {@code resource_type} is needed.
      */
     public void testMigrateFindsAModelWrittenBeforeResourceType() throws IOException {
         String modelId = registerModelAs(ownerClient);

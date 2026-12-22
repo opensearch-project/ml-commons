@@ -89,7 +89,8 @@ public class MLResourceSharingExtensionTests {
         assertThat(model.matchesResource(fields(MLModel.MODEL_STATE_FIELD, "DEPLOYED")), is(true));
         // A model trained before 2.4, which wrote no model_state
         assertThat(model.matchesResource(fields(MLModel.MODEL_NAME_FIELD, "kmeans", MLModel.ALGORITHM_FIELD, "KMEANS")), is(true));
-        // A chunk, from register or from chunk upload
+        // A chunk, from register or from chunk upload, with or without model_id
+        assertThat(model.matchesResource(fields(MLModel.CHUNK_NUMBER_FIELD, "0")), is(false));
         assertThat(
             model.matchesResource(fields(MLModel.CHUNK_NUMBER_FIELD, "0", MLModel.MODEL_ID_FIELD, "m", MLModel.MODEL_GROUP_ID_FIELD, "g")),
             is(false)

@@ -24,7 +24,7 @@ The security plugin's resource sharing and access control authorizes a resource 
 | `ml-model` | `.plugins-ml-model` | current: models are the shareable unit |
 | `ml-model-group` | `.plugins-ml-model-group` | superseded: share models instead; removal gated on [issue 5107](https://github.com/opensearch-project/ml-commons/issues/5107) |
 
-Model documents carry a `resource_type` field that marks them as resources. Model chunks live in the same index and deliberately omit it, so they receive no sharing records.
+Model documents carry a `resource_type` field that marks them as resources. Model chunks live in the same index and deliberately omit it, so they receive no sharing records. A model written before that field existed is matched because it has no `chunk_number`, which every chunk carries.
 
 A model's own sharing record is its only authority. A share of its model group grants nothing on the model, and search returns a model only when the model's own record grants the caller. A model group still decides who can add a version to it, or move a model into it. While `ml-model-group` is not protected, only the group's owner or an admin can update or delete the group.
 
