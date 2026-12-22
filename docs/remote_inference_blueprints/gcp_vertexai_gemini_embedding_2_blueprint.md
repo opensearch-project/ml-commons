@@ -327,6 +327,9 @@ field with the same dimension. Query that field with the first (query-prefix) mo
 ## Limits
 
 - Text and images only. The model also accepts video, audio and PDF, which this connector does not send.
+- Images must be PNG, JPEG, WebP or BMP. The model also accepts HEIC, HEIF and AVIF (for example,
+  iPhone photos), but the pre-process function does not recognize them and rejects them. Convert
+  these images to one of the supported formats before ingesting them.
 - A request is limited to 8,192 input tokens across all parts; an image counts as 258. Longer
   input is truncated without an error.
 - Up to 16384 x 16384 pixels per image.
