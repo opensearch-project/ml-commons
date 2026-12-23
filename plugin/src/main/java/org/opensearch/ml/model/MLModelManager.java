@@ -1081,6 +1081,12 @@ public class MLModelManager {
                         }
                         String chunkId = getModelChunkId(modelId, chunkNum);
                         indexRequest.id(chunkId);
+                        // A custom model id makes the chunk ids predictable, and they share an id namespace with model
+                        // documents, so never replace a document that is already there. Hidden models are re-registered
+                        // over their own fixed id and must keep overwriting.
+                        if (registerModelInput.getModelId() != null && !Boolean.TRUE.equals(registerModelInput.getIsHidden())) {
+                            indexRequest.opType(DocWriteRequest.OpType.CREATE);
+                        }
                         indexRequest.source(mlModel.toXContent(XContentBuilder.builder(JSON.xContent()), EMPTY_PARAMS));
                         indexRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
                         client.index(indexRequest, ActionListener.wrap(r -> {

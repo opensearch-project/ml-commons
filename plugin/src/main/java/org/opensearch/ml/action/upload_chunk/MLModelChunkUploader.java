@@ -13,7 +13,6 @@ import static org.opensearch.ml.utils.MLNodeUtils.createXContentParserFromRegist
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
-import java.util.concurrent.Semaphore;
 
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetRequest;
@@ -151,31 +150,33 @@ public class MLModelChunkUploader {
                                                         uploadModelChunkInput.getModelId(),
                                                         chunkNum + 1
                                                     );
-                                                if (existingModel.getTotalChunks() == (uploadModelChunkInput.getChunkNumber() + 1)) {
-                                                    Semaphore semaphore = new Semaphore(1);
-                                                    semaphore.acquire();
-                                                    // Partial update: re-indexing would drop every field not copied over.
-                                                    UpdateRequest updateReq = new UpdateRequest(ML_MODEL_INDEX, modelId)
-                                                        .doc(
-                                                            Map
-                                                                .of(
-                                                                    MLModel.MODEL_STATE_FIELD,
-                                                                    MLModelState.REGISTERED,
-                                                                    MLModel.LAST_UPDATED_TIME_FIELD,
-                                                                    Instant.now().toEpochMilli()
-                                                                )
-                                                        );
-                                                    updateReq.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-                                                    client.update(updateReq, ActionListener.wrap(re -> {
-                                                        log.debug("Index model successful", existingModel.getName());
-                                                        semaphore.release();
-                                                    }, e -> {
-                                                        log.error("Failed to update model state", e);
-                                                        semaphore.release();
-                                                        wrappedListener.onFailure(e);
-                                                    }));
+                                                if (existingModel.getTotalChunks() != (uploadModelChunkInput.getChunkNumber() + 1)) {
+                                                    wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                    return;
                                                 }
-                                                wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                // Partial update: re-indexing would drop every field not copied over.
+                                                // Unlike the plain index it replaces, an update is versioned, so retry
+                                                // when another write to the model document lands in between.
+                                                UpdateRequest updateReq = new UpdateRequest(ML_MODEL_INDEX, modelId)
+                                                    .doc(
+                                                        Map
+                                                            .of(
+                                                                MLModel.MODEL_STATE_FIELD,
+                                                                MLModelState.REGISTERED.name(),
+                                                                MLModel.LAST_UPDATED_TIME_FIELD,
+                                                                Instant.now().toEpochMilli()
+                                                            )
+                                                    )
+                                                    .retryOnConflict(3);
+                                                updateReq.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                                                // The upload is only complete once the model is REGISTERED, so answer from here.
+                                                client.update(updateReq, ActionListener.wrap(re -> {
+                                                    log.debug("Model {} marked as registered", modelId);
+                                                    wrappedListener.onResponse(new MLUploadModelChunkResponse("Uploaded"));
+                                                }, e -> {
+                                                    log.error("Failed to update model state", e);
+                                                    wrappedListener.onFailure(e);
+                                                }));
                                             }, e -> {
                                                 log.error("Failed to upload chunk model", e);
                                                 wrappedListener.onFailure(e);
