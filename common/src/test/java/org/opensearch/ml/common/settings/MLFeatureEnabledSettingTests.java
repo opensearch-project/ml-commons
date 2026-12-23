@@ -56,6 +56,7 @@ public class MLFeatureEnabledSettingTests {
                     MLCommonsSettings.ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED,
                     MLCommonsSettings.ML_COMMONS_MEMORY_RETENTION_ENABLED,
                     MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED,
+                    MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED,
                     MLCommonsSettings.ML_COMMONS_MUTUAL_TLS_ENABLED,
                     MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED,
                     MLCommonsSettings.ML_COMMONS_STREAM_ENABLED,
@@ -327,6 +328,34 @@ public class MLFeatureEnabledSettingTests {
         mockClusterSettings.applySettings(Settings.builder().put("plugins.ml_commons.connector.vertexai_enabled", true).build());
 
         assertTrue(setting.isVertexAIConnectorEnabled());
+    }
+
+    @Test
+    public void testVertexAIAdcDisabledByDefault() {
+        MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, Settings.EMPTY);
+
+        // Application default credentials lend the node's identity, so they are opt-in on top of vertexai_enabled.
+        assertFalse(setting.isVertexAIAdcEnabled());
+    }
+
+    @Test
+    public void testVertexAIAdcCanBeEnabled() {
+        Settings settings = Settings.builder().put("plugins.ml_commons.connector.vertexai_adc_enabled", true).build();
+
+        MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, settings);
+        assertTrue(setting.isVertexAIAdcEnabled());
+    }
+
+    @Test
+    public void testVertexAIAdcDynamicUpdate() {
+        MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, Settings.EMPTY);
+        assertFalse(setting.isVertexAIAdcEnabled());
+
+        mockClusterSettings.applySettings(Settings.builder().put("plugins.ml_commons.connector.vertexai_adc_enabled", true).build());
+        assertTrue(setting.isVertexAIAdcEnabled());
+
+        mockClusterSettings.applySettings(Settings.builder().put("plugins.ml_commons.connector.vertexai_adc_enabled", false).build());
+        assertFalse(setting.isVertexAIAdcEnabled());
     }
 
     @Test

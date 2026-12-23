@@ -303,6 +303,7 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
                             .validateAuth(
                                 inlineConnector.getProtocol(),
                                 inlineConnector.getAuthConfig(),
+                                inlineConnector.getParameters(),
                                 mlFeatureEnabledSetting,
                                 clusterService::state
                             );
@@ -482,7 +483,13 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
         // than as whatever the next validation happens to find.
         ConnectorProtocolValidator.validateProtocolEnabled(connector.getProtocol(), mlFeatureEnabledSetting);
         ConnectorProtocolValidator
-            .validateAuth(connector.getProtocol(), connector.getAuthConfig(), mlFeatureEnabledSetting, clusterService::state);
+            .validateAuth(
+                connector.getProtocol(),
+                connector.getAuthConfig(),
+                connector.getParameters(),
+                mlFeatureEnabledSetting,
+                clusterService::state
+            );
         // An MCP connector carries no actions, so every action accessor used below - and later by the preset
         // model interface lookup - throws UnsupportedOperationException on one. Reject it before reading any
         // of them, otherwise an unusable request escapes as a 500 "Not implemented." instead of a 4xx.
