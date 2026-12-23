@@ -1959,22 +1959,52 @@ public class QueryPlanningToolTests {
         QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
         tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
         String matchAll = "{\"size\":10,\"query\":{\"match_all\":{}}}";
-        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, " "));
-        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, null));
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, " ", matchAll));
+        assertEquals(matchAll, tool.applyFallbackPolicy(matchAll, null, matchAll));
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testLexicalPolicy_ConfiguredFallbackQuery() {
         QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
         tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
         // a fallback_query that searches something is kept
         String custom = "{\"query\":{\"match\":{\"title\":\"wind\"}}}";
-        assertEquals(custom, tool.applyFallbackPolicy(custom, "books about wind"));
-        // one that is only match_all is replaced like any other, and its sort is kept
+        assertEquals(custom, tool.applyFallbackPolicy(custom, "books about wind", custom));
+        // one that is only match_all is replaced even with a sort, because it is only returned when planning failed
         String sorted = "{\"query\":{\"match_all\":{}},\"sort\":[{\"timestamp\":{\"order\":\"desc\"}}]}";
-        Map<String, Object> result = gson.fromJson((String) tool.applyFallbackPolicy(sorted, "books about wind"), Map.class);
-        assertTrue(((Map<?, ?>) result.get("query")).containsKey("multi_match"));
-        assertTrue(result.containsKey("sort"));
+        for (Object returned : List
+            .of(
+                sorted,
+                gson.fromJson(sorted, Map.class),
+                "{ \"sort\": [{\"timestamp\": {\"order\": \"desc\"}}], \"query\": {\"match_all\": {}} }"
+            )) {
+            Object replaced = tool.applyFallbackPolicy(returned, "books about wind", sorted);
+            Map<String, Object> result = replaced instanceof String
+                ? gson.fromJson((String) replaced, Map.class)
+                : (Map<String, Object>) replaced;
+            assertTrue(((Map<?, ?>) result.get("query")).containsKey("multi_match"));
+            assertTrue(result.containsKey("sort"));
+        }
+    }
+
+    @Test
+    public void testLexicalPolicy_MatchAllWithSortOrAggregationIsKept() throws Exception {
+        // "Show me the 3 most expensive orders" is answered with match_all and a sort, which is a planned query
+        String topN = "{\"size\":3,\"query\":{\"match_all\":{}},\"sort\":[{\"price\":{\"order\":\"desc\"}}]}";
+        assertEquals(topN, runWithLexicalPolicy(topN, false));
+        assertEquals(gson.fromJson(topN, Map.class), gson.fromJson(runWithLexicalPolicy(topN, true), Map.class));
+        for (String aggregationKey : List.of("aggs", "aggregations")) {
+            String counts = "{\"size\":0,\"query\":{\"match_all\":{}},\""
+                + aggregationKey
+                + "\":{\"by_status\":{\"terms\":{\"field\":\"status\"}}}}";
+            assertEquals(counts, runWithLexicalPolicy(counts, false));
+        }
+        // a different sort than the configured fallback_query's is still a planned query
+        QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
+        tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
+        String fallback = "{\"query\":{\"match_all\":{}},\"sort\":[{\"timestamp\":{\"order\":\"desc\"}}]}";
+        assertEquals(topN, tool.applyFallbackPolicy(topN, "the 3 most expensive orders", fallback));
     }
 
     @Test
@@ -1983,7 +2013,7 @@ public class QueryPlanningToolTests {
         QueryPlanningTool tool = new QueryPlanningTool(LLM_GENERATED_TYPE_FIELD, queryGenerationTool, client, null, null);
         tool.setFallbackPolicy(QueryPlanningTool.FALLBACK_POLICY_LEXICAL);
         Map<String, Object> body = gson.fromJson("{\"query\":{\"match_all\":{}}}", Map.class);
-        Map<String, Object> replaced = (Map<String, Object>) tool.applyFallbackPolicy(body, "books about wind");
+        Map<String, Object> replaced = (Map<String, Object>) tool.applyFallbackPolicy(body, "books about wind", null);
         Map<String, Object> multiMatch = (Map<String, Object>) ((Map<String, Object>) replaced.get("query")).get("multi_match");
         multiMatch.put("fields", List.of("title"));
         assertEquals(List.of("title"), multiMatch.get("fields"));

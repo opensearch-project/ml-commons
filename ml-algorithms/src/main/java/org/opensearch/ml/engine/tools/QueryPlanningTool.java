@@ -290,14 +290,15 @@ public class QueryPlanningTool implements WithModelTool {
                     ActionListener<T> modelListener = ActionListener.wrap(r -> {
                         try {
                             String queryString = (String) r;
+                            StringSubstitutor substitutor = new StringSubstitutor(parameters, "${parameters.", "}");
+                            String defaultQueryString = substitutor.replace(effectiveFallbackQuery);
+                            String question = parameters.get(QUESTION_FIELD);
                             if (queryString == null || queryString.isBlank() || queryString.equals("null")) {
                                 log.debug("Model failed to generate the DSL query, returning the fallback query");
-                                StringSubstitutor substitutor = new StringSubstitutor(parameters, "${parameters.", "}");
-                                String defaultQueryString = substitutor.replace(effectiveFallbackQuery);
-                                listener.onResponse((T) applyFallbackPolicy(defaultQueryString, parameters.get(QUESTION_FIELD)));
+                                listener.onResponse((T) applyFallbackPolicy(defaultQueryString, question, defaultQueryString));
                             } else {
                                 Object plannedQuery = outputParser != null ? outputParser.parse(queryString) : queryString;
-                                listener.onResponse((T) applyFallbackPolicy(plannedQuery, parameters.get(QUESTION_FIELD)));
+                                listener.onResponse((T) applyFallbackPolicy(plannedQuery, question, defaultQueryString));
                             }
                         } catch (Exception e) {
                             IllegalArgumentException parsingException = new IllegalArgumentException(
@@ -321,19 +322,24 @@ public class QueryPlanningTool implements WithModelTool {
      * With the {@code lexical} policy, replaces a query that is only {@code match_all} with a {@code multi_match}
      * on the question. A bare match_all is what the planner returns when it finds no field for the question,
      * when the model returns nothing, and when no JSON can be extracted, and it ranks no document above another.
-     * The rest of the search body (size, sort, _source) is kept. The multi_match names no fields, so it searches
+     * The rest of the search body (size, _source) is kept. The multi_match names no fields, so it searches
      * the index's {@code index.query.default_field}.
+     *
+     * A match_all with a {@code sort} or an aggregation is a planned query, not a failed plan: it is how
+     * "the 3 most expensive orders" or "orders per status" is answered. It is kept, unless the body is the
+     * fallback query itself, which is only ever returned when planning failed.
+     *
+     * @param fallbackQueryString the fallback query the model was told to return, with its parameters filled in
      */
     @SuppressWarnings("unchecked")
-    Object applyFallbackPolicy(Object plannedQuery, String question) {
+    Object applyFallbackPolicy(Object plannedQuery, String question, String fallbackQueryString) {
         // A blank question would match nothing, so match_all is kept for it
         if (!FALLBACK_POLICY_LEXICAL.equals(fallbackPolicy) || question == null || question.isBlank()) {
             return plannedQuery;
         }
         if (plannedQuery instanceof Map) {
             Map<String, Object> body = (Map<String, Object>) plannedQuery;
-            Object query = body.get(QUERY_KEY);
-            if (!(query instanceof Map) || ((Map<?, ?>) query).size() != 1 || !((Map<?, ?>) query).containsKey(MATCH_ALL_KEY)) {
+            if (!isFailedPlan(gson.toJsonTree(body), fallbackQueryString)) {
                 return plannedQuery;
             }
             Map<String, Object> replaced = new LinkedHashMap<>(body);
@@ -350,17 +356,10 @@ public class QueryPlanningTool implements WithModelTool {
         if (plannedQuery instanceof String) {
             try {
                 JsonElement parsed = JsonParser.parseString((String) plannedQuery);
-                if (!parsed.isJsonObject()) {
+                if (!isFailedPlan(parsed, fallbackQueryString)) {
                     return plannedQuery;
                 }
                 JsonObject body = parsed.getAsJsonObject();
-                JsonElement query = body.get(QUERY_KEY);
-                if (query == null
-                    || !query.isJsonObject()
-                    || query.getAsJsonObject().size() != 1
-                    || !query.getAsJsonObject().has(MATCH_ALL_KEY)) {
-                    return plannedQuery;
-                }
                 JsonObject multiMatch = new JsonObject();
                 multiMatch.addProperty(QUERY_KEY, question);
                 multiMatch.addProperty("_name", LEXICAL_FALLBACK_QUERY_NAME);
@@ -374,6 +373,26 @@ public class QueryPlanningTool implements WithModelTool {
             }
         }
         return plannedQuery;
+    }
+
+    /** Whether a search body is what the planner returns when it has no query for the question. */
+    private static boolean isFailedPlan(JsonElement parsed, String fallbackQueryString) {
+        if (!parsed.isJsonObject()) {
+            return false;
+        }
+        JsonObject body = parsed.getAsJsonObject();
+        JsonElement query = body.get(QUERY_KEY);
+        if (query == null || !query.isJsonObject() || query.getAsJsonObject().size() != 1 || !query.getAsJsonObject().has(MATCH_ALL_KEY)) {
+            return false;
+        }
+        if (!(body.has("sort") || body.has("aggs") || body.has("aggregations"))) {
+            return true;
+        }
+        try {
+            return fallbackQueryString != null && parsed.equals(JsonParser.parseString(fallbackQueryString));
+        } catch (JsonSyntaxException e) {
+            return false;
+        }
     }
 
     private void getSampleDocAsync(String indexName, ActionListener<String> listener) {
