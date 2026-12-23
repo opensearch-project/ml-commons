@@ -43,6 +43,30 @@ public abstract class ModelProvider {
     }
 
     /**
+     * Validates that a parameter value is a positive integer, for values placed unquoted into a request
+     * body template. Surrounding whitespace is ignored.
+     *
+     * @param value the parameter value to validate
+     * @param paramName the parameter name (for error messages)
+     * @return the validated value, trimmed
+     * @throws IllegalArgumentException if the value is not a positive integer
+     */
+    protected static String validatePositiveIntegerParameter(String value, String paramName) {
+        if (value == null) {
+            throw new IllegalArgumentException(paramName + " must not be null");
+        }
+        String trimmed = value.trim();
+        try {
+            if (Integer.parseInt(trimmed) > 0) {
+                return trimmed;
+            }
+        } catch (NumberFormatException e) {
+            // Falls through to the error below
+        }
+        throw new IllegalArgumentException(paramName + " must be a positive integer, got: " + value);
+    }
+
+    /**
      * Creates a connector for this model provider
      * @param modelName the model name (e.g., "us.anthropic.claude-3-7-sonnet-20250219-v1:0")
      * @param credential credential map for the connector
@@ -105,12 +129,74 @@ public abstract class ModelProvider {
     public abstract String extractMessageFromResponse(Map<String, ?> responseData);
 
     /**
+     * The provider's reason for ending a response, read from the full LLM response (for example
+     * OpenAI {@code finish_reason}, Bedrock {@code stopReason}, Gemini {@code finishReason}).
+     * Used to explain an empty reply and decide whether retrying it can help.
+     *
+     * @param responseData the full LLM response data map
+     * @return the finish reason as the provider reports it, or null if it reports none
+     */
+    public String extractFinishReason(Map<String, ?> responseData) {
+        return null;
+    }
+
+    /**
+     * Whether a response is a reply with nothing in it: the provider's usual response shape, but no text
+     * and no tool calls (for example only reasoning, or no content at all after a token limit). The agent
+     * reports such a reply as empty, and may retry it. A response that can't be read for any other reason
+     * is reported as an unexpected format instead.
+     *
+     * The default is false, so every unreadable response is reported as an unexpected format.
+     *
+     * @param responseData the full LLM response data map
+     * @return true if the response is well formed but has no text and no tool calls
+     */
+    public boolean isEmptyReply(Map<String, ?> responseData) {
+        return false;
+    }
+
+    /**
      * Parses an provider-specific format response message JSON string into a unified Message object.
      *
      * @param json JSON string in the provider's native message format
      * @return a Message with content blocks
      */
     public abstract Message parseToUnifiedMessage(String json);
+
+    /**
+     * Parses a provider-specific message into one or more unified messages. Override when one
+     * message can carry several tool results, as Gemini's can. Defaults to
+     * {@link #parseToUnifiedMessage}.
+     *
+     * @param json JSON string in the provider's native message format
+     * @return the parsed messages; empty if the message has no content
+     */
+    public List<Message> parseToUnifiedMessages(String json) {
+        Message message = parseToUnifiedMessage(json);
+        return message == null ? List.of() : List.of(message);
+    }
+
+    /**
+     * Adds prompt-cache breakpoints after the tool definitions and at the end of the conversation, when
+     * the agent's model parameters enable them (see {@link org.opensearch.ml.common.agent.PromptCacheSettings}).
+     * V2 agent runners call this on every request, once the request parameters hold the mapped messages
+     * ({@code body}) and the rendered tools ({@code _tools}); implementations check each flag themselves.
+     * The breakpoint after the system prompt is part of the connector's request template instead, because it
+     * does not change between requests.
+     *
+     * The default does nothing, for providers that don't support explicit cache breakpoints.
+     *
+     * @param llmParams the request parameters to update in place
+     * @param messages the messages that {@code body} was mapped from
+     * @param type the agent type
+     * @param modelParameters the agent's model parameters; may be null
+     */
+    public void applyPromptCache(
+        Map<String, String> llmParams,
+        List<Message> messages,
+        MLAgentType type,
+        Map<String, String> modelParameters
+    ) {}
 
     /**
      * Maps standardized AgentInput to provider-specific request body parameters.

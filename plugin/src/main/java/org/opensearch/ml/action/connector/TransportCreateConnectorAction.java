@@ -32,6 +32,7 @@ import org.opensearch.ml.common.connector.AbstractConnector;
 import org.opensearch.ml.common.connector.CertificateProcessor;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
+import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
 import org.opensearch.ml.common.exception.MLValidationException;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorAction;
@@ -61,6 +62,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
     private static final CertificateProcessor CERTIFICATE_PROCESSOR = new CertificateProcessor();
     private final MLIndicesHandler mlIndicesHandler;
     private final Client client;
+    private final ClusterService clusterService;
     private final SdkClient sdkClient;
     private final MLEngine mlEngine;
     private final MLModelManager mlModelManager;
@@ -87,6 +89,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         super(MLCreateConnectorAction.NAME, transportService, actionFilters, MLCreateConnectorRequest::new);
         this.mlIndicesHandler = mlIndicesHandler;
         this.client = client;
+        this.clusterService = clusterService;
         this.sdkClient = sdkClient;
         this.mlEngine = mlEngine;
         this.connectorAccessControlHelper = connectorAccessControlHelper;
@@ -110,6 +113,15 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         }
         try {
             ConnectorProtocolValidator.validateProtocolEnabled(mlCreateConnectorInput.getProtocol(), mlFeatureEnabledSetting);
+            // Before the dry-run return below, so a dry run gets these checks too. AuthConfigValidator runs only on the
+            // real request, after that return.
+            ConnectorProtocolValidator
+                .validateAuth(
+                    mlCreateConnectorInput.getProtocol(),
+                    mlCreateConnectorInput.getAuthConfig(),
+                    mlFeatureEnabledSetting,
+                    clusterService::state
+                );
             ConnectorProtocolValidator
                 .validateMutualTlsSupported(mlCreateConnectorInput.getProtocol(), mlCreateConnectorInput.getConnectorClientConfig());
             ConnectorProtocolValidator.validateMutualTlsEnabled(mlCreateConnectorInput.getConnectorClientConfig(), mlFeatureEnabledSetting);
@@ -147,6 +159,17 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
             // Fail fast: otherwise an invalid mutual TLS configuration is only caught at execution
             // time, and then on every single request the connector serves.
             validateMutualTlsConfig(connector);
+            AuthConfigValidator
+                .validate(
+                    connector,
+                    connector.getAuthConfig(),
+                    AuthConfigValidator.keysOf(connector.getCredential()),
+                    mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints(),
+                    mlFeatureEnabledSetting.getOAuth2ExtensionGrants()
+                );
+            // The credential is still plaintext here; it is encrypted just before the write. A private key the
+            // configuration references is parsed while it is, so a key that could not sign is refused now.
+            AuthConfigValidator.validatePrivateKey(connector.getAuthConfig(), connector.getCredential());
 
             User user = RestActionUtils.getUserContext(client);
             String connectorId = mlCreateConnectorInput.getConnectorId();
@@ -241,9 +264,9 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         }
     }
 
-    private void validateRequest4AccessControl(MLCreateConnectorInput input, User user) {
+    static void validateRequest4AccessControl(MLCreateConnectorInput input, User user) {
         Boolean isAddAllBackendRoles = input.getAddAllBackendRoles();
-        if (connectorAccessControlHelper.isAdmin(user)) {
+        if (ConnectorAccessControlHelper.isAdmin(user)) {
             if (Boolean.TRUE.equals(isAddAllBackendRoles)) {
                 throw new IllegalArgumentException("Admin can't add all backend roles");
             }
@@ -277,7 +300,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                     throw new IllegalArgumentException(
                         "You must specify at least one backend role or make the connector public/private for registering it."
                     );
-                } else if (!connectorAccessControlHelper.isAdmin(user)
+                } else if (!ConnectorAccessControlHelper.isAdmin(user)
                     && !new HashSet<>(user.getBackendRoles()).containsAll(input.getBackendRoles())) {
                     throw new IllegalArgumentException("You don't have the backend roles specified.");
                 }
@@ -285,7 +308,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         }
     }
 
-    private void validateSecurityDisabledOrConnectorAccessControlDisabled(MLCreateConnectorInput input) {
+    static void validateSecurityDisabledOrConnectorAccessControlDisabled(MLCreateConnectorInput input) {
         if (input.getAccess() != null || input.getAddAllBackendRoles() != null || !CollectionUtils.isEmpty(input.getBackendRoles())) {
             throw new IllegalArgumentException(
                 "You cannot specify connector access control parameters because the Security plugin or connector access control is disabled on your cluster."
