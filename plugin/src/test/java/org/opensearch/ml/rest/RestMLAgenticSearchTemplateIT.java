@@ -246,6 +246,29 @@ public class RestMLAgenticSearchTemplateIT extends MLCommonsRestTestCase {
         assertEquals(1, ((Number) ((Map<?, ?>) hits.get("total")).get("value")).intValue());
     }
 
+    // ---- #5454: a field of the wrong type is a 400 --------------------------
+
+    public void testWrongFieldTypesAreRejected() throws IOException {
+        String id = putScript("types", "{\"query\":{\"match\":{\"title\":\"{{q}}\"}}}");
+        String fields = "\"template_id\":\"" + id + "\",\"index\":\"" + index + "\"";
+
+        assertBadRequest(
+            () -> request("POST", TEMPLATES_URI, "{\"template_id\":\"" + id + "\",\"index\":[\"" + index + "\"]}"),
+            "'index' must be a string"
+        );
+        assertBadRequest(
+            () -> request("POST", TEMPLATES_URI, "{" + fields + ",\"description\":{\"a\":1}}"),
+            "'description' must be a string"
+        );
+        assertBadRequest(() -> request("POST", TEMPLATES_URI, "{" + fields + ",\"param_schema\":[1]}"), "'param_schema' must be an object");
+
+        register(id, null);
+        String description = (String) get(id).get("description");
+        assertBadRequest(() -> request("PUT", TEMPLATES_URI + "/" + id, "{\"description\":[\"a\"]}"), "'description' must be a string");
+        assertBadRequest(() -> request("PUT", TEMPLATES_URI + "/" + id, "{\"param_schema\":\"x\"}"), "'param_schema' must be an object");
+        assertEquals(description, get(id).get("description"));
+    }
+
     // ---- helpers -----------------------------------------------------------
 
     private interface Call {

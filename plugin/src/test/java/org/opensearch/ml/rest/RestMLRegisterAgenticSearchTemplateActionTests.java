@@ -104,6 +104,40 @@ public class RestMLRegisterAgenticSearchTemplateActionTests extends OpenSearchTe
         assertNull(result.getParamSchema());
     }
 
+    public void testGetRequestRejectsNonStringFields() {
+        assertRejected("{\"template_id\":{\"a\":1},\"index\":\"products\"}", "'template_id' must be a string");
+        assertRejected("{\"template_id\":\"product_search\",\"index\":[\"products\"]}", "'index' must be a string");
+        assertRejected(
+            "{\"template_id\":\"product_search\",\"index\":\"products\",\"description\":{\"a\":1}}",
+            "'description' must be a string"
+        );
+    }
+
+    public void testGetRequestRejectsNonObjectParamSchema() {
+        assertRejected(
+            "{\"template_id\":\"product_search\",\"index\":\"products\",\"param_schema\":[1]}",
+            "'param_schema' must be an object"
+        );
+        assertRejected(
+            "{\"template_id\":\"product_search\",\"index\":\"products\",\"param_schema\":\"x\"}",
+            "'param_schema' must be an object"
+        );
+    }
+
+    public void testGetRequestNullFieldsAreAbsent() throws Exception {
+        RestRequest request = bodyRequest(
+            "{\"template_id\":\"product_search\",\"index\":\"products\",\"description\":null,\"param_schema\":null}"
+        );
+        MLRegisterAgenticSearchTemplateRequest result = restAction.getRequest(request);
+        assertNull(result.getDescription());
+        assertNull(result.getParamSchema());
+    }
+
+    private void assertRejected(String json, String message) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> restAction.getRequest(bodyRequest(json)));
+        assertEquals(message, e.getMessage());
+    }
+
     public void testGetRequestMissingTemplateId() throws Exception {
         RestRequest request = bodyRequest("{\"index\":\"products\"}");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> restAction.getRequest(request));
