@@ -295,9 +295,10 @@ POST /images/_search
 
 ## Limits
 
-- Vertex AI rejects text longer than 1024 characters.
-- Images can be JPEG, PNG, WebP, BMP, HEIC, HEIF or AVIF, up to 20 MB. See the
-  [Vertex AI multimodal embeddings documentation](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/embeddings/get-multimodal-embeddings).
+- Text is English only. The model embeds only the first 32 tokens (about 32 words) and drops the
+  rest without an error. Vertex AI rejects text longer than 1024 characters.
+- Images can be BMP, GIF, JPEG or PNG, up to 20 MB. See the
+  [Vertex AI multimodal embeddings limits](https://docs.cloud.google.com/gemini/platform/models/embeddings/get-multimodal-embeddings#use-multimodal).
 - Each document gets one vector. To search an image's description as well, add a second vector
   field and embed the text separately.
 
