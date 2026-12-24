@@ -88,6 +88,12 @@ public class ContextManagementTemplateService {
                 return;
             }
 
+            String inputError = template.validateRequestInput();
+            if (inputError != null) {
+                listener.onFailure(new IllegalArgumentException(inputError));
+                return;
+            }
+
             User user = RestActionUtils.getUserContext(client);
             try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
                 ActionListener<Boolean> wrappedListener = ActionListener.runBefore(listener, context::restore);
@@ -343,6 +349,12 @@ public class ContextManagementTemplateService {
             // Validate full template
             if (!template.isValid()) {
                 listener.onFailure(new IllegalArgumentException(INVALID_CONTEXT_MANAGEMENT_CONFIG_ERROR));
+                return;
+            }
+
+            String inputError = template.validateRequestInput();
+            if (inputError != null) {
+                listener.onFailure(new IllegalArgumentException(inputError));
                 return;
             }
 

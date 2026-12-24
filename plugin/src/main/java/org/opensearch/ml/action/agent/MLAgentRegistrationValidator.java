@@ -265,6 +265,11 @@ public class MLAgentRegistrationValidator {
             return "Context management configuration must define at least one hook";
         }
 
+        String inputError = contextManagement.validateRequestInput();
+        if (inputError != null) {
+            return inputError;
+        }
+
         // Validate hook names and configurations
         return validateContextManagementHooks(contextManagement.getHooks());
     }
@@ -306,46 +311,10 @@ public class MLAgentRegistrationValidator {
                         + hookName
                         + ": type cannot be null or empty";
                 }
-
-                // Validate context manager type
-                if (config.getType() != null) {
-                    String typeError = validateContextManagerType(config.getType(), hookName, i);
-                    if (typeError != null) {
-                        return typeError;
-                    }
-                }
             }
         }
 
         return null; // Valid
     }
 
-    /**
-     * Validates context manager type for known types.
-     * 
-     * @param type     the context manager type to validate
-     * @param hookName the hook name for error reporting
-     * @param index    the configuration index for error reporting
-     * @return validation error message if invalid, null if valid
-     */
-    private String validateContextManagerType(String type, String hookName, int index) {
-        // Define known context manager types
-        java.util.Set<String> knownTypes = java.util.Set
-            .of("ToolsOutputTruncateManager", "SummarizationManager", "MemoryManager", "ConversationManager");
-
-        // For now, we'll allow unknown types to provide flexibility for future context
-        // manager types
-        // This provides extensibility while still validating known ones
-        if (!knownTypes.contains(type)) {
-            log
-                .debug(
-                    "Unknown context manager type '{}' in hook '{}' at index {}. This may be a custom or future type.",
-                    type,
-                    hookName,
-                    index
-                );
-        }
-
-        return null; // Valid - we allow unknown types for extensibility
-    }
 }

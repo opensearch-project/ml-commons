@@ -11,6 +11,7 @@ import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.ml.utils.TestHelper;
 
 public class MLContextManagementRestIT extends MLCommonsRestTestCase {
@@ -34,7 +35,7 @@ public class MLContextManagementRestIT extends MLCommonsRestTestCase {
             + "  \"hooks\": {\n"
             + "    \"pre_execution\": [\n"
             + "      {\n"
-            + "        \"type\": \"TestContextManager\"\n"
+            + "        \"type\": \"SlidingWindowManager\"\n"
             + "      }\n"
             + "    ]\n"
             + "  }\n"
@@ -60,7 +61,7 @@ public class MLContextManagementRestIT extends MLCommonsRestTestCase {
             + "  \"hooks\": {\n"
             + "    \"pre_execution\": [\n"
             + "      {\n"
-            + "        \"type\": \"TestContextManager\"\n"
+            + "        \"type\": \"SlidingWindowManager\"\n"
             + "      }\n"
             + "    ]\n"
             + "  }\n"
@@ -86,5 +87,57 @@ public class MLContextManagementRestIT extends MLCommonsRestTestCase {
 
         // Clean up
         TestHelper.makeRequest(client(), "DELETE", "/_plugins/_ml/context_management/" + templateName, null, "", null);
+    }
+
+    private static final String PATH = "/_plugins/_ml/context_management/";
+
+    private static String body(String description, String typeJson) {
+        return "{\"description\": \"" + description + "\", \"hooks\": {\"PRE_LLM\": [{\"type\": " + typeJson + "}]}}";
+    }
+
+    private void assertBadRequest(String method, String templateName, String requestBody, String expectedReason) {
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> TestHelper.makeRequest(client(), method, PATH + templateName, null, TestHelper.toHttpEntity(requestBody), null)
+        );
+        assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains(expectedReason));
+    }
+
+    @Test
+    public void testCreateAndUpdateRejectInvalidInput() throws IOException {
+        String templateName = "invalid_input_" + System.currentTimeMillis();
+        String longDescription = "a".repeat(1001);
+        String tooLong = "must be at most 1000 characters";
+        String unsupportedType = "Invalid context manager type";
+        String notString = "expecting token of type [VALUE_STRING]";
+
+        // Create
+        assertBadRequest("POST", templateName, body(longDescription, "\"SlidingWindowManager\""), tooLong);
+        assertBadRequest("POST", templateName, body("ok", "\"Bogus\""), unsupportedType);
+        assertBadRequest("POST", templateName, body("ok", "5000"), notString);
+
+        // Update an existing template
+        Response createResponse = TestHelper
+            .makeRequest(
+                client(),
+                "POST",
+                PATH + templateName,
+                null,
+                TestHelper.toHttpEntity(body("ok", "\"SlidingWindowManager\"")),
+                null
+            );
+        assertEquals(200, createResponse.getStatusLine().getStatusCode());
+        try {
+            assertBadRequest("PUT", templateName, body(longDescription, "\"SlidingWindowManager\""), tooLong);
+            assertBadRequest("PUT", templateName, body("ok", "\"Bogus\""), unsupportedType);
+            assertBadRequest("PUT", templateName, body("ok", "5000"), notString);
+
+            // Rejected updates leave the stored template unchanged
+            Response getResponse = TestHelper.makeRequest(client(), "GET", PATH + templateName, null, "", null);
+            assertEquals("ok", parseResponseToMap(getResponse).get("description"));
+        } finally {
+            TestHelper.makeRequest(client(), "DELETE", PATH + templateName, null, "", null);
+        }
     }
 }
