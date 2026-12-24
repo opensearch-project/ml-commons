@@ -59,6 +59,10 @@ public class MLController implements ToXContentObject, Writeable {
                     modelId = parser.text();
                     break;
                 case USER_RATE_LIMITER:
+                    if (parser.currentToken() == XContentParser.Token.VALUE_NULL) {
+                        break;
+                    }
+                    ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
                     Map<String, String> userRateLimiterStringMap = getParameterMap(parser.map());
                     userRateLimiterStringMap.forEach((user, rateLimiterString) -> {
                         try {
@@ -71,7 +75,7 @@ public class MLController implements ToXContentObject, Writeable {
                                 userRateLimiter.put(user, rateLimiter);
                             }
                         } catch (IOException e) {
-                            throw new RuntimeException(e);
+                            throw new IllegalArgumentException("Invalid rate limiter for user " + user + ": " + e.getMessage(), e);
                         }
                     });
                     break;
