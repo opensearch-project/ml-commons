@@ -29,6 +29,7 @@ import org.opensearch.ml.autoredeploy.MLModelAutoReDeployer;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.Scheduler;
@@ -99,6 +100,7 @@ public class SyncUpCronStartInterleavingTests extends OpenSearchTestCase {
             listener = new MLCommonsClusterManagerEventListener(
                 clusterService,
                 mock(Client.class),
+                new PluginClient(mock(Client.class)),
                 mock(SdkClient.class),
                 settings,
                 threadPool,

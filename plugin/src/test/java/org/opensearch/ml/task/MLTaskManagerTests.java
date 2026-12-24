@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -21,9 +22,11 @@ import static org.opensearch.ml.common.CommonValue.ML_TASK_INDEX;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -36,9 +39,11 @@ import org.mockito.ArgumentCaptor;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexAction;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.WriteRequest;
+import org.opensearch.action.update.UpdateAction;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.common.settings.Settings;
@@ -58,6 +63,8 @@ import org.opensearch.ml.common.MLTaskType;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.jobs.MLJobParameter;
 import org.opensearch.ml.jobs.MLJobType;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
 import org.opensearch.test.OpenSearchTestCase;
@@ -280,7 +287,7 @@ public class MLTaskManagerTests extends OpenSearchTestCase {
         assertEquals(errorMessage, argumentCaptor.getValue().getMessage());
     }
 
-    public void testCreateMlTask_FailToGetThreadPool() {
+    public void testCreateMlTask_IndexCallThrows() {
         doAnswer(invocation -> {
             ActionListener<Boolean> listener = invocation.getArgument(0);
             listener.onResponse(true);
@@ -288,12 +295,54 @@ public class MLTaskManagerTests extends OpenSearchTestCase {
         }).when(mlIndicesHandler).initMLTaskIndex(any(ActionListener.class));
 
         String errorMessage = "test error message";
-        doThrow(new RuntimeException(errorMessage)).when(threadPool).getThreadContext();
+        doThrow(new RuntimeException(errorMessage)).when(client).index(any(), any());
         ActionListener listener = mock(ActionListener.class);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         mlTaskManager.createMLTask(mlTask, listener);
         verify(listener).onFailure(argumentCaptor.capture());
         assertEquals(errorMessage, argumentCaptor.getValue().getMessage());
+    }
+
+    public void testWritesRunAsPluginSubject() {
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(0);
+            listener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLTaskIndex(any(ActionListener.class));
+        List<String> actionsAsSubject = new ArrayList<>();
+        doAnswer(invocation -> {
+            if (TestPluginSubject.runsAsSubject(threadContext)) {
+                actionsAsSubject.add("index");
+            }
+            ActionListener<IndexResponse> listener = invocation.getArgument(2);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).execute(eq(IndexAction.INSTANCE), any(), any());
+        doAnswer(invocation -> {
+            if (TestPluginSubject.runsAsSubject(threadContext)) {
+                actionsAsSubject.add("update");
+            }
+            ActionListener<UpdateResponse> listener = invocation.getArgument(2);
+            listener.onResponse(mock(UpdateResponse.class));
+            return null;
+        }).when(client).execute(eq(UpdateAction.INSTANCE), any(), any());
+        PluginClient pluginClient = TestPluginSubject.pluginClient(client);
+        MLTaskManager taskManager = new MLTaskManager(
+            pluginClient,
+            SdkClientFactory.createSdkClient(pluginClient, NamedXContentRegistry.EMPTY, Collections.emptyMap()),
+            threadPool,
+            mlIndicesHandler
+        );
+
+        taskManager.createMLTask(mlTask, ActionListener.wrap(r -> {}, e -> fail("unexpected failure: " + e)));
+        taskManager
+            .updateMLTaskDirectly(
+                "task id",
+                Map.of(MLTask.STATE_FIELD, MLTaskState.COMPLETED),
+                ActionListener.wrap(r -> {}, e -> fail("unexpected failure: " + e))
+            );
+
+        assertEquals(List.of("index", "update"), actionsAsSubject);
     }
 
     public void testGetAllTaskIds() {

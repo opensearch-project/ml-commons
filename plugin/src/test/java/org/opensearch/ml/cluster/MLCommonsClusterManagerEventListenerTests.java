@@ -8,6 +8,7 @@ package org.opensearch.ml.cluster;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -18,12 +19,14 @@ import static org.opensearch.ml.utils.TestHelper.clusterSetting;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.Version;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.node.DiscoveryNode;
@@ -31,11 +34,14 @@ import org.opensearch.cluster.node.DiscoveryNodes;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.ml.autoredeploy.MLModelAutoReDeployer;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.Scheduler;
@@ -78,6 +84,7 @@ public class MLCommonsClusterManagerEventListenerTests extends OpenSearchTestCas
         listener = new MLCommonsClusterManagerEventListener(
             clusterService,
             mock(Client.class),
+            new PluginClient(mock(Client.class)),
             mock(SdkClient.class),
             settings,
             threadPool,
@@ -186,5 +193,50 @@ public class MLCommonsClusterManagerEventListenerTests extends OpenSearchTestCas
         ArgumentCaptor<Runnable> cron = ArgumentCaptor.forClass(Runnable.class);
         verify(threadPool).scheduleWithFixedDelay(cron.capture(), any(TimeValue.class), anyString());
         assertEquals(java.util.Set.of("queuedModel"), ((MLSyncUpCron) cron.getValue()).getModelsPendingRedeploy().get());
+    }
+
+    public void testSyncUpCron_readsConfigWithThePluginClient() {
+        Client nodeClient = mock(Client.class);
+        Client delegate = mock(Client.class);
+        ThreadPool delegateThreadPool = mock(ThreadPool.class);
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        when(delegate.threadPool()).thenReturn(delegateThreadPool);
+        when(delegateThreadPool.getThreadContext()).thenReturn(threadContext);
+        AtomicBoolean readAsSubject = new AtomicBoolean();
+        doAnswer(invocation -> {
+            readAsSubject.set(TestPluginSubject.runsAsSubject(threadContext));
+            return null;
+        }).when(delegate).execute(eq(GetAction.INSTANCE), any(), any());
+        MLIndicesHandler mlIndicesHandler = mock(MLIndicesHandler.class);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> indexCreated = invocation.getArgument(0);
+            indexCreated.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+        MLCommonsClusterManagerEventListener cronStarter = new MLCommonsClusterManagerEventListener(
+            clusterService,
+            nodeClient,
+            TestPluginSubject.pluginClient(delegate),
+            mock(SdkClient.class),
+            Settings.builder().put(ML_COMMONS_SYNC_UP_JOB_INTERVAL_IN_SECONDS.getKey(), 10).build(),
+            threadPool,
+            mock(DiscoveryNodeHelper.class),
+            mlIndicesHandler,
+            mock(Encryptor.class),
+            mlModelAutoReDeployer,
+            mock(MLFeatureEnabledSetting.class)
+        );
+        electedClusterManager(true);
+        cronStarter.onClusterManager();
+        ArgumentCaptor<ActionListener<Boolean>> startCron = ArgumentCaptor.forClass(ActionListener.class);
+        verify(mlModelAutoReDeployer).setStartCronJobListener(startCron.capture());
+        startCron.getValue().onResponse(true);
+        ArgumentCaptor<Runnable> cron = ArgumentCaptor.forClass(Runnable.class);
+        verify(threadPool).scheduleWithFixedDelay(cron.capture(), any(TimeValue.class), anyString());
+
+        ((MLSyncUpCron) cron.getValue()).initMLConfig();
+
+        assertTrue("the sync up job must read the config index as the plugin subject", readAsSubject.get());
+        verify(nodeClient, never()).get(any(), any());
     }
 }

@@ -57,6 +57,7 @@ import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.MLMemoryType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.agent.LLMSpec;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLAgentModelSpec;
@@ -175,6 +176,7 @@ public class MLAgentExecutorTest {
         mlAgentExecutor = new MLAgentExecutor(
             client,
             sdkClient,
+            new PluginSdkClient(sdkClient),
             settings,
             clusterService,
             xContentRegistry,

@@ -2,6 +2,11 @@ cluster_permissions:
   - "indices:data/read*"
   - "indices:data/write/index*"
   - "cluster:admin/opensearch/ml/*"
+  # The security plugin checks these as cluster actions, so the grant on the plugin's own system indices does not cover them.
+  - "indices:data/write/bulk"
+  - "indices:data/read/mget"
+  - "indices:data/read/scroll"
+  - "indices:data/read/scroll/clear"
 index_permissions:
   - index_patterns:
       - ".plugins-ml-agent"
@@ -22,3 +27,11 @@ index_permissions:
       - "indices:data/write/index*"
       - "indices:data/read*"
       - "indices:admin/create"
+  # MLIndicesHandler creates and updates these as the plugin subject, but they are not registered as system indices yet.
+  - index_patterns:
+      - ".plugins-ml-index-insight-config"
+      - ".plugins-ml-index-insight-storage"
+    allowed_actions:
+      - "indices:admin/create"
+      - "indices:admin/mapping/put"
+      - "indices:admin/settings/update"

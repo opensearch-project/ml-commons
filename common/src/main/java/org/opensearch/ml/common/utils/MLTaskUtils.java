@@ -13,13 +13,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.opensearch.action.update.UpdateResponse;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.ml.common.MLTaskState;
-import org.opensearch.remote.metadata.client.SdkClient;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
-import org.opensearch.transport.client.Client;
 
 import com.google.common.collect.ImmutableSet;
 
@@ -40,8 +38,7 @@ public class MLTaskUtils {
      * @param taskId The ID of the ML task to update
      * @param tenantId The tenant ID for the task
      * @param updatedFields Map containing the fields to update in the ML task document
-     * @param client The OpenSearch client to use for thread context
-     * @param sdkClient The SDK client to use for the update operation
+     * @param pluginSdkClient The SDK client that updates the ML task index as the plugin subject
      * @param listener ActionListener to handle the response or failure of the update operation
      * @throws IllegalArgumentException if taskId is null/empty, updatedFields is null/empty, or if the state field contains an invalid MLTaskState
      */
@@ -49,8 +46,7 @@ public class MLTaskUtils {
         String taskId,
         String tenantId,
         Map<String, Object> updatedFields,
-        Client client,
-        SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         ActionListener<UpdateResponse> listener
     ) {
         if (taskId == null || taskId.isEmpty()) {
@@ -84,9 +80,8 @@ public class MLTaskUtils {
 
         UpdateDataObjectRequest updateDataObjectRequest = requestBuilder.build();
 
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
-                context.restore();
+        try {
+            pluginSdkClient.get().updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
                 if (throwable != null) {
                     Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
                     log.error("Failed to update ML task {}", taskId, cause);

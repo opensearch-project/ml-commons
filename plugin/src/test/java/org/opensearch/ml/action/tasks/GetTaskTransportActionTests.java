@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Before;
 import org.junit.Ignore;
@@ -43,6 +44,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.ResourceNotFoundException;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.cluster.ClusterState;
@@ -64,6 +66,7 @@ import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.connector.BatchJobStatusMapping;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
@@ -82,6 +85,7 @@ import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.ml.utils.AuthConfigTestFixtures;
 import org.opensearch.remote.metadata.client.SdkClient;
@@ -196,6 +200,7 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
                 actionFilters,
                 client,
                 sdkClient,
+                new PluginSdkClient(sdkClient),
                 xContentRegistry,
                 clusterService,
                 scriptService,
@@ -286,6 +291,50 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Failed to find task", argumentCaptor.getValue().getMessage());
+    }
+
+    public void testGetTask_ReadsTaskAsPluginSubjectAndRespondsAsCaller() throws IOException {
+        GetResponse getResponse = prepareMLTask(FunctionName.TEXT_EMBEDDING, MLTaskType.REGISTER_MODEL, null);
+        threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
+        AtomicBoolean readAsSubject = new AtomicBoolean();
+        doAnswer(invocation -> {
+            readAsSubject
+                .set(TestPluginSubject.runsAsSubject(threadContext) && threadContext.getHeader(TestPluginSubject.CALLER_HEADER) == null);
+            ActionListener<GetResponse> listener = invocation.getArgument(2);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
+        AtomicBoolean respondedAsCaller = new AtomicBoolean();
+        ActionListener<MLTaskGetResponse> listener = ActionListener
+            .wrap(
+                r -> respondedAsCaller.set("caller".equals(threadContext.getHeader(TestPluginSubject.CALLER_HEADER))),
+                e -> fail("unexpected failure: " + e)
+            );
+        PluginSdkClient pluginSdkClient = TestPluginSubject.pluginSdkClient(client);
+        GetTaskTransportAction action = new GetTaskTransportAction(
+            transportService,
+            actionFilters,
+            client,
+            sdkClient,
+            pluginSdkClient,
+            xContentRegistry,
+            clusterService,
+            scriptService,
+            connectorAccessControlHelper,
+            modelAccessControlHelper,
+            encryptor,
+            mlTaskManager,
+            mlModelManager,
+            mlFeatureEnabledSetting,
+            clusterService.getSettings(),
+            mlEngine,
+            authorizationProviderFactory
+        );
+
+        action.doExecute(null, mlTaskGetRequest, listener);
+
+        assertTrue("the task index must be read as the plugin subject", readAsSubject.get());
+        assertTrue("the response must reach the caller in the caller's context", respondedAsCaller.get());
     }
 
     public void testGetTask_RuntimeException() {
