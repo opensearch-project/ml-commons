@@ -36,6 +36,9 @@ These blueprints include pre- and post-processing functions, suitable when you n
 
 [List of available models]:
 
+- AssetFeed:
+  - text embedding: [assetfeed-embed-v1](https://github.com/opensearch-project/ml-commons/blob/main/docs/remote_inference_blueprints/assetfeed_connector_embedding_blueprint.md)
+  - rerank: [assetfeed-rerank-v1](https://github.com/opensearch-project/ml-commons/blob/main/docs/remote_inference_blueprints/assetfeed_connector_rerank_blueprint.md)
 - Bedrock:
   - [amazon.titan-embed-text-v1](https://github.com/opensearch-project/ml-commons/blob/main/docs/remote_inference_blueprints/bedrock_connector_titan_embedding_blueprint.md)
   - [amazon.titan-embed-image-v1](https://github.com/opensearch-project/ml-commons/blob/main/docs/remote_inference_blueprints/bedrock_connector_titan_multimodal_embedding_blueprint.md)
