@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +27,6 @@ import lombok.extern.log4j.Log4j2;
 public class RestOpenaiV1ChatCompletionsFunctionCallingIT extends RestBaseAgentToolsIT {
 
     private static final String OPENAI_API_KEY = System.getenv("OPENAI_KEY");
-    private static final String OPENAI_MODEL_ID = "gpt-5";
     private String testIndex = "openai_test_index";
 
     @Before
@@ -87,6 +88,7 @@ public class RestOpenaiV1ChatCompletionsFunctionCallingIT extends RestBaseAgentT
                     + "    },\n"
                     + "    \"model_parameters\": {\n"
                     + "      \"max_iteration\": 5,\n"
+                    + "      \"reasoning_effort\": \"none\",\n"
                     + "      \"stop_when_no_tool_found\": true,\n"
                     + "      \"system_prompt\": \"You are a helpful assistant. Use tools when needed.\"\n"
                     + "    }\n"
@@ -100,7 +102,7 @@ public class RestOpenaiV1ChatCompletionsFunctionCallingIT extends RestBaseAgentT
                     + "    \"type\": \"conversation_index\"\n"
                     + "  }\n"
                     + "}",
-                OPENAI_MODEL_ID,
+                OPENAI_CHAT_MODEL,
                 OPENAI_API_KEY
             );
 
