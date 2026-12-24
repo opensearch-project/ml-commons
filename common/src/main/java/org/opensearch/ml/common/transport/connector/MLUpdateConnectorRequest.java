@@ -71,6 +71,9 @@ public class MLUpdateConnectorRequest extends ActionRequest {
                     exception = addValidationError(error, exception);
                 }
             }
+            if (updateContent.getName() != null && updateContent.getName().isBlank()) {
+                exception = addValidationError("Model connector name cannot be blank", exception);
+            }
         }
         return exception;
     }
