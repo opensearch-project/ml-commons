@@ -259,10 +259,11 @@ public class MLFeatureEnabledSetting {
 
     /**
      * Whether the local model feature is enabled. If disabled, APIs in ml-commons will block local model inference.
+     * Local models are never enabled with multi-tenancy, which has no tenant isolation for model chunks or loaded models.
      * @return whether the local inference is enabled.
      */
     public boolean isLocalModelEnabled() {
-        return isLocalModelEnabled;
+        return isLocalModelEnabled && !isMultiTenancyEnabled;
     }
 
     public boolean isConnectorPrivateIpEnabled() {

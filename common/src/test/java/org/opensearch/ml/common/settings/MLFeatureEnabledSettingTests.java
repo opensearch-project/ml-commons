@@ -102,7 +102,8 @@ public class MLFeatureEnabledSettingTests {
 
         assertTrue(setting.isRemoteInferenceEnabled());
         assertTrue(setting.isAgentFrameworkEnabled());
-        assertTrue(setting.isLocalModelEnabled());
+        // Local models are never enabled together with multi-tenancy.
+        assertFalse(setting.isLocalModelEnabled());
         assertTrue(setting.isConnectorPrivateIpEnabled());
         assertTrue(setting.isControllerEnabled());
         assertTrue(setting.isOfflineBatchIngestionEnabled());
@@ -250,6 +251,29 @@ public class MLFeatureEnabledSettingTests {
 
         MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, settings);
         assertFalse(setting.isAgenticSearchTemplateEnabled());
+    }
+
+    @Test
+    public void testLocalModelDisabledWithMultiTenancy() {
+        // Model chunks and loaded models have no tenant isolation, so local models stay off on a multi-tenant node.
+        Settings settings = Settings
+            .builder()
+            .put("plugins.ml_commons.local_model.enabled", true)
+            .put("plugins.ml_commons.multi_tenancy_enabled", true)
+            .build();
+
+        MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, settings);
+        assertFalse(setting.isLocalModelEnabled());
+    }
+
+    @Test
+    public void testLocalModelDynamicUpdate_staysDisabledWithMultiTenancy() {
+        Settings settings = Settings.builder().put("plugins.ml_commons.multi_tenancy_enabled", true).build();
+        MLFeatureEnabledSetting setting = new MLFeatureEnabledSetting(mockClusterService, settings);
+
+        mockClusterSettings.applySettings(Settings.builder().put("plugins.ml_commons.local_model.enabled", true).build());
+
+        assertFalse(setting.isLocalModelEnabled());
     }
 
     @Test

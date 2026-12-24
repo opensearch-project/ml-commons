@@ -5,7 +5,11 @@
 
 package org.opensearch.ml.utils;
 
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_DISABLED_ERR_MSG;
+import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_MULTI_TENANCY_ERR_MSG;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
@@ -19,6 +23,7 @@ import org.mockito.MockitoAnnotations;
 import org.opensearch.core.common.io.stream.NotSerializableExceptionWrapper;
 import org.opensearch.ml.common.exception.MLLimitExceededException;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
+import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.test.OpenSearchIntegTestCase;
 
 import com.google.common.collect.ImmutableMap;
@@ -31,6 +36,14 @@ public class MLExceptionUtilsTests extends OpenSearchIntegTestCase {
     @Before
     public void setup() throws URISyntaxException {
         MockitoAnnotations.openMocks(this);
+    }
+
+    public void testLocalModelDisabledMessage() {
+        MLFeatureEnabledSetting setting = mock(MLFeatureEnabledSetting.class);
+        assertEquals(LOCAL_MODEL_DISABLED_ERR_MSG, MLExceptionUtils.localModelDisabledMessage(setting));
+
+        when(setting.isMultiTenancyEnabled()).thenReturn(true);
+        assertEquals(LOCAL_MODEL_MULTI_TENANCY_ERR_MSG, MLExceptionUtils.localModelDisabledMessage(setting));
     }
 
     public void testGetRootCauseMessage() {
