@@ -142,6 +142,20 @@ public class MLSearchHandlerTests extends OpenSearchTestCase {
         assertTrue(s.contains("\"exists\""));
     }
 
+    // ---------- restrictToAccessible (per-model gate) ----------
+
+    public void testRestrictToAccessible_deniesAllWhenNothingAccessible() {
+        QueryBuilder qb = MLSearchHandler.restrictToAccessible(null, Collections.emptyList());
+        assertTrue("an empty accessible set must deny rather than match all: " + qb, qb.toString().contains("must_not"));
+    }
+
+    public void testRestrictToAccessible_matchesOnlyTheAccessibleModelIds() {
+        QueryBuilder qb = MLSearchHandler.restrictToAccessible(null, List.of("m1", "m2"));
+        String rendered = qb.toString();
+        assertTrue("expected an ids clause: " + rendered, rendered.contains("ids"));
+        assertFalse("a group grants nothing on its models: " + rendered, rendered.contains("model_group_id"));
+    }
+
     // ---------- rewriteQueryBuilderRSC (resource-sharing client gate) ----------
 
     public void testRewriteQueryBuilderRSC_emptyIds_returnsDenyAll_whenExistingNull() {

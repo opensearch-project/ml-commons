@@ -11,8 +11,97 @@ We have implemented backend role-based access in which members of the same back-
 
 Note: 
 - Model access control is an experimental feature. If you see any bug or have any suggestion, feel free to cut Github issue.
+- **Superseded.** Everything on this page (`plugins.ml_commons.model_access_control_enabled`, model-group access modes, and backend-role based access) is superseded by the security plugin's resource sharing and access control. Models are now shareable in their own right; see [Resource sharing for models](#resource-sharing-for-models) below. Nothing here is deprecated or scheduled for removal: existing models cannot be migrated to per-model sharing until the prerequisites listed in that section are in place, and on a cluster that does not run resource sharing this page describes the only access control over models. Removal is tracked in [issue 5107](https://github.com/opensearch-project/ml-commons/issues/5107), gated on a migration path that has shipped in 3.x.
 
 
+
+## Resource sharing for models
+
+The security plugin's resource sharing and access control authorizes a resource by the access level it is shared at, rather than by backend-role overlap. ml-commons registers two resource types with it:
+
+| Resource type | Index | Status |
+|---|---|---|
+| `ml-model` | `.plugins-ml-model` | current: models are the shareable unit |
+| `ml-model-group` | `.plugins-ml-model-group` | superseded: share models instead; removal gated on [issue 5107](https://github.com/opensearch-project/ml-commons/issues/5107) |
+
+Model documents carry a `resource_type` field that marks them as resources. Model chunks live in the same index and deliberately omit it, so they receive no sharing records. A model written before that field existed is matched because it has no `chunk_number`, which every chunk carries.
+
+A model's own sharing record is its only authority. A share of its model group grants nothing on the model, and search returns a model only when the model's own record grants the caller. A model group still decides who can add a version to it, or move a model into it. While `ml-model-group` is not protected, only the group's owner or an admin can update or delete the group.
+
+### Enabling it
+
+```
+PUT /_cluster/settings
+{
+  "persistent": {
+    "plugins.security.resource_sharing.enabled": true,
+    "plugins.security.resource_sharing.protected_types": ["ml-model"]
+  }
+}
+```
+
+Access levels for `ml-model` are `ml_read_only` (get, predict, and get the status of a task), `ml_read_write` (adds update, deploy, undeploy, cancel a batch job, upload a model chunk, and create, get, update and delete the model's controller) and `ml_full_access` (adds delete and the ability to share). A predict is authorized in two steps: the caller's roles must grant `cluster:admin/opensearch/ml/predict`, as on a cluster without resource sharing, and the model must be shared with the caller at a level that includes predict. A hidden model is not checked against a sharing record.
+
+### Migrating existing models
+
+Each existing model gets its own sharing record from the security plugin's migrate API, `POST /_plugins/_security/api/resources/migrate`. The record takes the owner and the sharing of the model's group. The steps need a security plugin version that accepts `query`, `general_access` and `inherit_from`, and that migrates a type before it is protected.
+
+Run steps 1 and 2 before you change `plugins.security.resource_sharing.protected_types`. A protected type requires every resource to have a record, so a model with no record returns 403, also to its owner.
+
+**1. Model groups.** Skip this step if `ml-model-group` has been protected before, because then each group has a record. Otherwise, migrate the public groups first, then the rest:
+
+```
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model-group",
+  "username_path": "/owner/name",
+  "backend_roles_path": "/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model-group": "ml_read_only" },
+  "query": { "term": { "access": "public" } },
+  "general_access": { "ml-model-group": "ml_read_only" }
+}
+
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model-group",
+  "username_path": "/owner/name",
+  "backend_roles_path": "/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model-group": "ml_read_write" }
+}
+```
+
+The second call skips the public groups, because they have records. Each access mode becomes this record:
+
+| `access` | Sharing record of the group |
+|---|---|
+| `public` | `general_access` at the level of the first call |
+| `restricted` | shared with the group's `backend_roles` at the level of the second call |
+| `private` | no sharees; only the owner has access |
+
+A group records its `owner` and `backend_roles` only when `plugins.ml_commons.model_access_control_enabled` was `true`. When it was `false`, every group is `public` and has no owner. So every group gets `default_owner` and general access, and every user with ML roles keeps access to every model.
+
+**2. Models.** Each model takes its group's owner, tenant and sharing. The access level names are the same for both types, so no level map is needed:
+
+```
+POST /_plugins/_security/api/resources/migrate
+{
+  "source_index": ".plugins-ml-model",
+  "username_path": "/user/name",
+  "backend_roles_path": "/user/backend_roles",
+  "default_owner": "<admin user>",
+  "default_access_level": { "ml-model": "ml_read_only" },
+  "inherit_from": { "resource_type": "ml-model-group", "id_path": "/model_group_id" },
+  "query": { "bool": { "must_not": { "exists": { "field": "chunk_number" } } } }
+}
+```
+
+The `query` is optional. Chunks never get a record, but without the query the call reads each chunk, with its content, before it skips it. A model written before `resource_type` existed is found too. A model whose group exists but has no record fails and counts in `failed`: run step 1, then this call again. A model whose group is gone gets `default_owner` and no sharing.
+
+The level names are the same, but they grant different actions on a model. A group sharee at `ml_read_only` could only get the group's models. On the model, `ml_read_only` also allows predict. A group sharee at `ml_read_write` could do every ML action. On the model, `ml_read_write` does not include delete or share, which need `ml_full_access`.
+
+**3. Protect the types.** Add `ml-model` and `ml-model-group` to `protected_types` together. Then run steps 1 and 2 again: they add records for the groups and models created after the first run, and skip the records that exist. A record that exists keeps what the first run wrote, so keep the time between the runs short.
 
 ## Setup
 
