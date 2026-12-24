@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.common.contextmanager;
 
+import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
+
 import java.io.IOException;
 import java.util.Map;
 
@@ -90,9 +92,10 @@ public class ContextManagerConfig implements ToXContentObject, Writeable {
         Map<String, Object> activation = null;
         Map<String, Object> config = null;
 
-        if (parser.currentToken() != XContentParser.Token.START_OBJECT) {
+        if (parser.currentToken() == null) {
             parser.nextToken();
         }
+        ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
 
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
             String fieldName = parser.currentName();
@@ -103,10 +106,10 @@ public class ContextManagerConfig implements ToXContentObject, Writeable {
                     type = parser.text();
                     break;
                 case ACTIVATION_FIELD:
-                    activation = parser.map();
+                    activation = parseObjectOrNull(parser);
                     break;
                 case CONFIG_FIELD:
-                    config = parser.map();
+                    config = parseObjectOrNull(parser);
                     break;
                 default:
                     parser.skipChildren();
@@ -115,6 +118,15 @@ public class ContextManagerConfig implements ToXContentObject, Writeable {
         }
 
         return new ContextManagerConfig(type, activation, config);
+    }
+
+    private static Map<String, Object> parseObjectOrNull(XContentParser parser) throws IOException {
+        if (parser.currentToken() == XContentParser.Token.VALUE_NULL) {
+            return null;
+        }
+        // parser.map() doesn't fail on a string, so a non-object value would be dropped without an error.
+        ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
+        return parser.map();
     }
 
     /**
