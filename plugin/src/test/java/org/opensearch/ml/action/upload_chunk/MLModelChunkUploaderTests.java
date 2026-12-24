@@ -285,6 +285,7 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk size either 0 or null", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
     }
 
     public void testUploadModelChunkNumberGreaterThanTotalCount() {
@@ -294,6 +295,18 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk number exceeds total chunks", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
+    }
+
+    public void testUploadModelChunkNegativeNumber() {
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        uploadModelChunkInput.setChunkNumber(-1);
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("Chunk number must not be negative", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
+        verify(client, never()).index(any(), any());
     }
 
     public void testUploadModelChunkSizeMorethan10MB() {
@@ -305,6 +318,7 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk size exceeds 10MB", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
     }
 
     public void testUploadModelChunkModelNotFound() {
