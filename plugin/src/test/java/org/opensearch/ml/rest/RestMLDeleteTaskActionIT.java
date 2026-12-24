@@ -45,7 +45,7 @@ public class RestMLDeleteTaskActionIT extends MLCommonsRestTestCase {
         // Put the task back in RUNNING, as a task is while its work is in progress.
         TestHelper
             .makeRequest(
-                client(),
+                adminClient(),
                 "POST",
                 "/.plugins-ml-task/_update/" + taskId.get() + "?refresh=true",
                 null,
