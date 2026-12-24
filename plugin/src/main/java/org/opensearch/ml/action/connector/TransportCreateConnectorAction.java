@@ -6,7 +6,6 @@
 package org.opensearch.ml.action.connector;
 
 import static org.opensearch.ml.common.CommonValue.ML_CONNECTOR_INDEX;
-import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.time.Instant;
@@ -14,7 +13,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
-import org.opensearch.OpenSearchException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -31,19 +29,23 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.ml.common.AccessMode;
 import org.opensearch.ml.common.connector.AbstractConnector;
+import org.opensearch.ml.common.connector.CertificateProcessor;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
-import org.opensearch.ml.common.connector.ConnectorProtocols;
+import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
+import org.opensearch.ml.common.exception.MLValidationException;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorAction;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorInput;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorRequest;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorResponse;
+import org.opensearch.ml.common.utils.MLResourceIdUtils;
 import org.opensearch.ml.engine.MLEngine;
 import org.opensearch.ml.engine.exceptions.MetaDataException;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.utils.ConnectorProtocolValidator;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
@@ -57,8 +59,10 @@ import lombok.extern.log4j.Log4j2;
 
 @Log4j2
 public class TransportCreateConnectorAction extends HandledTransportAction<ActionRequest, MLCreateConnectorResponse> {
+    private static final CertificateProcessor CERTIFICATE_PROCESSOR = new CertificateProcessor();
     private final MLIndicesHandler mlIndicesHandler;
     private final Client client;
+    private final ClusterService clusterService;
     private final SdkClient sdkClient;
     private final MLEngine mlEngine;
     private final MLModelManager mlModelManager;
@@ -85,6 +89,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         super(MLCreateConnectorAction.NAME, transportService, actionFilters, MLCreateConnectorRequest::new);
         this.mlIndicesHandler = mlIndicesHandler;
         this.client = client;
+        this.clusterService = clusterService;
         this.sdkClient = sdkClient;
         this.mlEngine = mlEngine;
         this.connectorAccessControlHelper = connectorAccessControlHelper;
@@ -106,16 +111,41 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                 AbstractConnector.validateConnectorHeaders(headers, mlCreateConnectorInput.getProtocol());
             }
         }
-        if (mlCreateConnectorInput.getProtocol() != null
-            && mlCreateConnectorInput.getProtocol().equals(ConnectorProtocols.MCP_SSE)
-            && !mlFeatureEnabledSetting.isMcpConnectorEnabled()) {
-            // MCP connector provided but MCP feature is disabled, so abort.
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE));
+        try {
+            ConnectorProtocolValidator.validateProtocolEnabled(mlCreateConnectorInput.getProtocol(), mlFeatureEnabledSetting);
+            // Before the dry-run return below, so a dry run gets these checks too. AuthConfigValidator runs only on the
+            // real request, after that return.
+            ConnectorProtocolValidator
+                .validateAuth(
+                    mlCreateConnectorInput.getProtocol(),
+                    mlCreateConnectorInput.getAuthConfig(),
+                    mlCreateConnectorInput.getParameters(),
+                    mlFeatureEnabledSetting,
+                    clusterService::state
+                );
+            ConnectorProtocolValidator
+                .validateMutualTlsSupported(mlCreateConnectorInput.getProtocol(), mlCreateConnectorInput.getConnectorClientConfig());
+            ConnectorProtocolValidator.validateMutualTlsEnabled(mlCreateConnectorInput.getConnectorClientConfig(), mlFeatureEnabledSetting);
+            ConnectorProtocolValidator
+                .validateMutualTlsScheme(
+                    mlCreateConnectorInput.getActions(),
+                    mlCreateConnectorInput.getParameters(),
+                    mlCreateConnectorInput.getConnectorClientConfig()
+                );
+            ConnectorProtocolValidator
+                .validateMcpMutualTlsScheme(
+                    mlCreateConnectorInput.getProtocol(),
+                    mlCreateConnectorInput.getUrl(),
+                    mlCreateConnectorInput.getConnectorClientConfig()
+                );
+        } catch (Exception e) {
+            listener.onFailure(e);
             return;
         }
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, mlCreateConnectorInput.getTenantId(), listener)) {
             return;
         }
+        MLResourceIdUtils.validateCustomDocumentId(mlCreateConnectorInput.getConnectorId(), "connector id");
         if (mlCreateConnectorInput.isDryRun()) {
             MLCreateConnectorResponse response = new MLCreateConnectorResponse(MLCreateConnectorInput.DRY_RUN_CONNECTOR_NAME);
             listener.onResponse(response);
@@ -127,11 +157,26 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
             mlCreateConnectorInput.toXContent(builder, ToXContent.EMPTY_PARAMS);
             Connector connector = Connector.createConnector(builder, mlCreateConnectorInput.getProtocol());
             connector.validateConnectorURL(trustedConnectorEndpointsRegex);
+            // Fail fast: otherwise an invalid mutual TLS configuration is only caught at execution
+            // time, and then on every single request the connector serves.
+            validateMutualTlsConfig(connector);
+            AuthConfigValidator
+                .validate(
+                    connector,
+                    connector.getAuthConfig(),
+                    AuthConfigValidator.keysOf(connector.getCredential()),
+                    mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints(),
+                    mlFeatureEnabledSetting.getOAuth2ExtensionGrants()
+                );
+            // The credential is still plaintext here; it is encrypted just before the write. A private key the
+            // configuration references is parsed while it is, so a key that could not sign is refused now.
+            AuthConfigValidator.validatePrivateKey(connector.getAuthConfig(), connector.getCredential());
 
             User user = RestActionUtils.getUserContext(client);
+            String connectorId = mlCreateConnectorInput.getConnectorId();
             if (connectorAccessControlHelper.accessControlNotEnabled(user)) {
                 validateSecurityDisabledOrConnectorAccessControlDisabled(mlCreateConnectorInput);
-                indexConnector(connector, listener);
+                indexConnector(connector, connectorId, listener);
             } else {
                 validateRequest4AccessControl(mlCreateConnectorInput, user);
                 if (Boolean.TRUE.equals(mlCreateConnectorInput.getAddAllBackendRoles())) {
@@ -140,7 +185,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                 connector.setBackendRoles(mlCreateConnectorInput.getBackendRoles());
                 connector.setOwner(user);
                 connector.setAccess(mlCreateConnectorInput.getAccess());
-                indexConnector(connector, listener);
+                indexConnector(connector, connectorId, listener);
             }
         } catch (MetaDataException e) {
             log.error("The masterKey for credential encryption is missing in connector creation");
@@ -151,7 +196,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         }
     }
 
-    private void indexConnector(Connector connector, ActionListener<MLCreateConnectorResponse> listener) {
+    private void indexConnector(Connector connector, String connectorId, ActionListener<MLCreateConnectorResponse> listener) {
         ActionListener<Boolean> encryptSuccessfulListener = ActionListener.wrap(res -> {
             log.info("connector created, indexing into the connector system index");
             mlIndicesHandler.initMLConnectorIndex(ActionListener.wrap(indexCreated -> {
@@ -163,36 +208,35 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                     Instant currentTime = Instant.now();
                     connector.setCreatedTime(currentTime);
                     connector.setLastUpdateTime(currentTime);
-                    sdkClient
-                        .putDataObjectAsync(
-                            PutDataObjectRequest
-                                .builder()
-                                .tenantId(connector.getTenantId())
-                                .index(ML_CONNECTOR_INDEX)
-                                .dataObject(connector)
-                                .build()
-                        )
-                        .whenComplete((r, throwable) -> {
-                            context.restore();
-                            if (throwable != null) {
-                                Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
-                                log.error("Failed to create ML connector", cause);
-                                listener.onFailure(cause);
-                            } else {
-                                try {
-                                    IndexResponse indexResponse = r.indexResponse();
-                                    log
-                                        .info(
-                                            "Connector creation result: {}, connector id: {}",
-                                            indexResponse.getResult(),
-                                            indexResponse.getId()
-                                        );
-                                    listener.onResponse(new MLCreateConnectorResponse(indexResponse.getId()));
-                                } catch (Exception e) {
-                                    listener.onFailure(e);
-                                }
+                    PutDataObjectRequest.Builder putRequestBuilder = PutDataObjectRequest
+                        .builder()
+                        .tenantId(connector.getTenantId())
+                        .index(ML_CONNECTOR_INDEX)
+                        .dataObject(connector);
+                    if (connectorId != null) {
+                        putRequestBuilder.id(connectorId).overwriteIfExists(false);
+                    }
+                    sdkClient.putDataObjectAsync(putRequestBuilder.build()).whenComplete((r, throwable) -> {
+                        context.restore();
+                        if (throwable != null) {
+                            Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                            log.error("Failed to create ML connector", cause);
+                            listener.onFailure(MLResourceIdUtils.toDocumentAlreadyExistsException(connectorId, "connector id", cause));
+                        } else {
+                            try {
+                                IndexResponse indexResponse = r.indexResponse();
+                                log
+                                    .info(
+                                        "Connector creation result: {}, connector id: {}",
+                                        indexResponse.getResult(),
+                                        indexResponse.getId()
+                                    );
+                                listener.onResponse(new MLCreateConnectorResponse(indexResponse.getId()));
+                            } catch (Exception e) {
+                                listener.onFailure(e);
                             }
-                        });
+                        }
+                    });
                 } catch (Exception e) {
                     log.error("Failed to save ML connector", e);
                     listener.onFailure(e);
@@ -208,9 +252,22 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         connector.encrypt(mlEngine::encrypt, connector.getTenantId(), encryptSuccessfulListener);
     }
 
-    private void validateRequest4AccessControl(MLCreateConnectorInput input, User user) {
+    /**
+     * Rejects an invalid mutual TLS configuration. MLValidationException carries no REST status, so
+     * it surfaces as 500; translating it keeps a malformed request a 400, consistent with the other
+     * validation in this action.
+     */
+    private static void validateMutualTlsConfig(Connector connector) {
+        try {
+            CERTIFICATE_PROCESSOR.validateCertificateConfig(connector.getConnectorClientConfig(), connector.getCredential());
+        } catch (MLValidationException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    static void validateRequest4AccessControl(MLCreateConnectorInput input, User user) {
         Boolean isAddAllBackendRoles = input.getAddAllBackendRoles();
-        if (connectorAccessControlHelper.isAdmin(user)) {
+        if (ConnectorAccessControlHelper.isAdmin(user)) {
             if (Boolean.TRUE.equals(isAddAllBackendRoles)) {
                 throw new IllegalArgumentException("Admin can't add all backend roles");
             }
@@ -244,7 +301,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                     throw new IllegalArgumentException(
                         "You must specify at least one backend role or make the connector public/private for registering it."
                     );
-                } else if (!connectorAccessControlHelper.isAdmin(user)
+                } else if (!ConnectorAccessControlHelper.isAdmin(user)
                     && !new HashSet<>(user.getBackendRoles()).containsAll(input.getBackendRoles())) {
                     throw new IllegalArgumentException("You don't have the backend roles specified.");
                 }
@@ -252,7 +309,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
         }
     }
 
-    private void validateSecurityDisabledOrConnectorAccessControlDisabled(MLCreateConnectorInput input) {
+    static void validateSecurityDisabledOrConnectorAccessControlDisabled(MLCreateConnectorInput input) {
         if (input.getAccess() != null || input.getAddAllBackendRoles() != null || !CollectionUtils.isEmpty(input.getBackendRoles())) {
             throw new IllegalArgumentException(
                 "You cannot specify connector access control parameters because the Security plugin or connector access control is disabled on your cluster."

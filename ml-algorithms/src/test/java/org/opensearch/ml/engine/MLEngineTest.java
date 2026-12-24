@@ -8,6 +8,7 @@ package org.opensearch.ml.engine;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -455,6 +456,48 @@ public class MLEngineTest extends MLStaticMockBase {
     }
 
     @Test
+    public void getModelCachePath_keepsRelativeRepositoryNameInsideCache() {
+        String modelName = "huggingface/sentence-transformers/all-MiniLM-L6-v2";
+        Path actualPath = mlEngine.getModelCachePath("cachedModel", modelName, "1.0.0");
+
+        assertTrue(actualPath.startsWith(mlEngine.getModelCacheRootPath()));
+        assertEquals("all-MiniLM-L6-v2", actualPath.getFileName().toString());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsAbsoluteModelName() {
+        mlEngine.getModelCachePath("cachedModel", "/tmp/outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsAbsoluteVersion() {
+        mlEngine.getModelCachePath("cachedModel", "myModel", "/tmp/outside-cache");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsDotDotEscape() {
+        mlEngine.getModelCachePath("cachedModel", "foo/../../../../../../outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getRegisterModelPath_rejectsAbsoluteModelName() {
+        mlEngine.getRegisterModelPath("cachedModel", "/tmp/outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getDeployModelZipPath_rejectsAbsoluteModelName() {
+        mlEngine.getDeployModelZipPath("cachedModel", "/tmp/outside-cache");
+    }
+
+    @Test
+    public void getDeployModelZipPath_keepsRelativeNameUnderDeployRoot() {
+        String zipPath = mlEngine.getDeployModelZipPath("cachedModel", "huggingface/sentence-transformers/all-MiniLM-L6-v2");
+
+        assertTrue(Path.of(zipPath).startsWith(mlEngine.getDeployModelRootPath()));
+        assertTrue(zipPath.endsWith(".zip"));
+    }
+
+    @Test
     public void testMLEngineInitialization() {
         Path testPath = Path.of("/tmp/test" + UUID.randomUUID());
         mlEngine = new MLEngine(testPath, new EncryptorImpl(null, "m+dWmfmnNRiNlOdej/QelEkvMTyH//frS2TBeS2BP4w="));
@@ -559,6 +602,40 @@ public class MLEngineTest extends MLStaticMockBase {
             parser.nextToken();
 
             HttpConnector connector = new HttpConnector("http", parser);
+            ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
+                assertNotNull(credential);
+                assertEquals(credential.get("key"), "test_key_value");
+                assertEquals(credential.get("region"), null);
+            }, e -> { fail("Failed to get credential"); });
+            mlEngine.getConnectorCredential(connector, credentialListener);
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("test_key_value"), null, resultListener);
+    }
+
+    @Test
+    public void testGetConnectorCredentialWithoutParameters() throws IOException {
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
+                + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
+                + "\"credential\":{\"key\":\""
+                + r.getFirst()
+                + "\"},"
+                + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
+                + "\"headers\":{\"api_key\":\"${credential.key}\"},"
+                + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
+                + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
+
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    test_connector_string
+                );
+            parser.nextToken();
+
+            HttpConnector connector = new HttpConnector("http", parser);
+            assertNull(connector.getParameters());
             ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
                 assertNotNull(credential);
                 assertEquals(credential.get("key"), "test_key_value");

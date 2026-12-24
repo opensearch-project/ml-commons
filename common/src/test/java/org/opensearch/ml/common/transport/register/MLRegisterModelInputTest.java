@@ -1,13 +1,21 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package org.opensearch.ml.common.transport.register;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.opensearch.ml.common.CommonValue.VERSION_2_19_0;
 import static org.opensearch.ml.common.CommonValue.VERSION_3_5_0;
 import static org.opensearch.ml.common.CommonValue.VERSION_3_7_0;
+import static org.opensearch.ml.common.CommonValue.VERSION_3_9_0;
+import static org.opensearch.ml.common.connector.auth.AuthTestFixtures.parseMessage;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -35,6 +43,7 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.connector.HttpConnector;
 import org.opensearch.ml.common.connector.HttpConnectorTest;
+import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
 import org.opensearch.ml.common.model.BaseModelConfig;
 import org.opensearch.ml.common.model.MLModelConfig;
 import org.opensearch.ml.common.model.MLModelFormat;
@@ -292,6 +301,26 @@ public class MLRegisterModelInputTest {
             assertNotNull(additionalConfig);
             assertEquals("l2", additionalConfig.get("space_type"));
         });
+    }
+
+    @Test
+    public void parse_RejectsUnknownFieldInBatchInferenceConfig() throws Exception {
+        // Register model is caller-supplied input, so a typo here must be reported rather than silently ignored.
+        String json = "{\"function_name\":\"REMOTE\",\"name\":\"m\",\"model_group_id\":\"g\","
+            + "\"batch_inference_config\":{\"max_items\":2}}";
+
+        Exception e = assertThrows(IllegalArgumentException.class, () -> testParseFromJsonString(true, json, parsed -> {}));
+        assertTrue(e.getMessage().contains("Unsupported field [max_items]"));
+    }
+
+    @Test
+    public void parse_RejectsUnknownFieldInBatchInferenceDynamicBatchingConfig() throws Exception {
+        String json = "{\"function_name\":\"REMOTE\",\"name\":\"m\",\"model_group_id\":\"g\","
+            + "\"batch_inference_config\":{\"max_items_per_request\":2,\"dynamic_batching\":{\"enabled\":true,\"flush_timeout\":100}}}";
+
+        Exception e = assertThrows(IllegalArgumentException.class, () -> testParseFromJsonString(true, json, parsed -> {}));
+        assertTrue(e.getMessage().contains("Unsupported field [flush_timeout]"));
+        assertTrue(e.getMessage().contains("batch_inference_config dynamic_batching block"));
     }
 
     private void testParseFromJsonString(
@@ -762,4 +791,91 @@ public class MLRegisterModelInputTest {
         MLRegisterModelInput deserialized = new MLRegisterModelInput(streamInput);
         assertNull(deserialized.getProvisionedBy());
     }
+
+    @Test
+    public void builder_WithCustomModelId() {
+        MLRegisterModelInput withModelId = input.toBuilder().modelId("text_embedding_v1").build();
+        assertEquals("text_embedding_v1", withModelId.getModelId());
+    }
+
+    @Test
+    public void toXContent_WithCustomModelId() throws Exception {
+        MLRegisterModelInput withModelId = input.toBuilder().modelId("text_embedding_v1").build();
+        XContentBuilder builder = MediaTypeRegistry.contentBuilder(XContentType.JSON);
+        withModelId.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        assertTrue(builder.toString().contains("\"model_id\":\"text_embedding_v1\""));
+    }
+
+    @Test
+    public void parse_WithCustomModelId() throws Exception {
+        String json = "{\"name\":\"modelName\",\"version\":\"version\",\"model_format\":\"ONNX\","
+            + "\"function_name\":\"TEXT_EMBEDDING\",\"model_id\":\"text_embedding_v1\"}";
+        testParseFromJsonString(
+            "modelName",
+            "version",
+            true,
+            json,
+            parsedInput -> { assertEquals("text_embedding_v1", parsedInput.getModelId()); }
+        );
+    }
+
+    @Test
+    public void writeTo_ReadFrom_WithCustomModelId() throws IOException {
+        MLRegisterModelInput inputWithModelId = input.toBuilder().modelId("text_embedding_v1").build();
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(VERSION_3_9_0);
+        inputWithModelId.writeTo(output);
+        StreamInput streamInput = output.bytes().streamInput();
+        streamInput.setVersion(VERSION_3_9_0);
+        MLRegisterModelInput deserialized = new MLRegisterModelInput(streamInput);
+        assertEquals("text_embedding_v1", deserialized.getModelId());
+    }
+
+    // The inline connector of a register request goes through the strict auth_config checks.
+
+    private static final String INLINE_HEAD = "{'name':'c','version':'1','protocol':'http','credential':{'key':'v'},"
+        + "'actions':[{'action_type':'PREDICT','method':'POST','url':'https://api.openai.com/v1/chat'}]";
+
+    private static String registerWith(String inlineFields) {
+        String connector = INLINE_HEAD + (inlineFields.isEmpty() ? "" : "," + inlineFields) + "}";
+        return ("{'name':'m','function_name':'remote','connector':" + connector + "}").replace('\'', '"');
+    }
+
+    /** Parses with both overloads, which must agree. */
+    private MLRegisterModelInput parseBoth(String inlineFields) throws Exception {
+        MLRegisterModelInput[] parsed = new MLRegisterModelInput[2];
+        testParseFromJsonString("m", "1", false, registerWith(inlineFields), input -> parsed[0] = input);
+        testParseFromJsonString(false, registerWith(inlineFields), input -> parsed[1] = input);
+        assertEquals(parsed[0].getConnector().getAuthConfig(), parsed[1].getConnector().getAuthConfig());
+        assertEquals(parsed[0].getConnector().getParameters(), parsed[1].getConnector().getParameters());
+        return parsed[1];
+    }
+
+    private void bothFail(String inlineFields, String message) {
+        IllegalArgumentException first = assertThrows(
+            IllegalArgumentException.class,
+            () -> testParseFromJsonString("m", "1", false, registerWith(inlineFields), input -> {})
+        );
+        assertEquals(inlineFields, message, first.getMessage());
+        IllegalArgumentException second = assertThrows(
+            IllegalArgumentException.class,
+            () -> testParseFromJsonString(false, registerWith(inlineFields), input -> {})
+        );
+        assertEquals(inlineFields, message, second.getMessage());
+    }
+
+    @Test
+    public void parse_readsTheInlineAuthConfigIntoTheFieldOnBothOverloads() throws Exception {
+        MLRegisterModelInput input = parseBoth("'parameters':{'model':'x'},'auth_config':{'type':'none'}");
+        assertEquals(OAuth2AuthConfig.NONE, input.getConnector().getAuthConfig());
+        assertEquals(Map.of("model", "x"), input.getConnector().getParameters());
+        assertNull(parseBoth("'parameters':{'model':'x'}").getConnector().getAuthConfig());
+    }
+
+    @Test
+    public void parse_rejectsInvalidInlineAuthConfig() {
+        bothFail("'auth_config':[]", OAuth2AuthConfig.NOT_AN_OBJECT_MESSAGE);
+        bothFail("'auth_config':{'type':'OAuth2'}", parseMessage(Map.of("type", "OAuth2")));
+    }
+
 }

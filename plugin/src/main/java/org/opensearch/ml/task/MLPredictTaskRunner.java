@@ -44,6 +44,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.batch.BatchInferenceRouter;
 import org.opensearch.ml.breaker.MLCircuitBreakerService;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.FunctionName;
@@ -57,6 +58,7 @@ import org.opensearch.ml.common.dataset.MLInputDataType;
 import org.opensearch.ml.common.dataset.MLInputDataset;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
 import org.opensearch.ml.common.input.MLInput;
+import org.opensearch.ml.common.model.BatchInferenceConfig;
 import org.opensearch.ml.common.output.MLOutput;
 import org.opensearch.ml.common.output.MLPredictionOutput;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
@@ -105,6 +107,7 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
     private final MLModelManager mlModelManager;
     private final DiscoveryNodeHelper nodeHelper;
     private final MLEngine mlEngine;
+    private final BatchInferenceRouter batchInferenceRouter;
     private volatile boolean autoDeploymentEnabled;
 
     public static final String BUCKET_FIELD = "bucket";
@@ -134,6 +137,7 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
         this.mlModelManager = mlModelManager;
         this.nodeHelper = nodeHelper;
         this.mlEngine = mlEngine;
+        this.batchInferenceRouter = new BatchInferenceRouter(threadPool, clusterService, settings);
         autoDeploymentEnabled = ML_COMMONS_MODEL_AUTO_DEPLOY_ENABLE.get(settings);
         clusterService
             .getClusterSettings()
@@ -247,12 +251,30 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
             String[] workerNodes = mlModelManager.getWorkerNodes(modelId, functionName, true);
             String[] targetWorkerNodes = mlModelManager.getTargetWorkerNodes(modelId);
 
-            if (requiresAutoDeployment(workerNodes, targetWorkerNodes)) {
-                if (FunctionName.isAutoDeployEnabled(autoDeploymentEnabled, functionName)) {
+            boolean noWorkerNode = workerNodes == null || workerNodes.length == 0;
+            boolean canAutoDeploy = FunctionName.isAutoDeployEnabled(autoDeploymentEnabled, functionName);
+            // A model that is loaded on some, but not all, of its target nodes can still serve predictions from the nodes
+            // that have it. Only models that can auto-deploy (remote models) should try to fill the remaining nodes first;
+            // for every other model (e.g. local text embedding models), rejecting the request here turns a node join or a
+            // single failed node into a cluster-wide outage.
+            if (noWorkerNode || (canAutoDeploy && isPartiallyDeployed(workerNodes, targetWorkerNodes))) {
+                if (canAutoDeploy) {
+                    final String[] currentWorkerNodes = workerNodes;
                     try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
                         mlModelManager.getModel(modelId, request.getTenantId(), ActionListener.runBefore(ActionListener.wrap(model -> {
                             Boolean isHidden = model.getIsHidden();
                             if (!checkModelAutoDeployEnabled(model)) {
+                                if (!noWorkerNode) {
+                                    // The cluster allows auto deploy, but this model's deploy_setting.is_auto_deploy_enabled is
+                                    // false. It is already deployed on some nodes, so serve from those instead of rejecting.
+                                    // The usual way to get here is nodes joining (scale-out, node replacement, blue/green):
+                                    // the model is not on the new nodes yet. deploy_setting.is_auto_deploy_enabled only controls
+                                    // deploying the model because of a predict request; auto redeploy on node join
+                                    // (plugins.ml_commons.model_auto_redeploy.enable) does not read it and deploys the model to
+                                    // the new nodes independently.
+                                    mlTaskDispatcher.dispatchPredictTask(currentWorkerNodes, actionListener);
+                                    return;
+                                }
                                 final String errorMsg = getErrorMessage(
                                     "Auto deployment disabled for this model, please deploy model first",
                                     modelId,
@@ -411,6 +433,24 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
 
     private String getPredictThreadPool(FunctionName functionName) {
         return functionName == FunctionName.REMOTE ? REMOTE_PREDICT_THREAD_POOL : PREDICT_THREAD_POOL;
+    }
+
+    // Batch inference config lives on the cached model; null means the request is not batched.
+    private BatchInferenceConfig getBatchInferenceConfig(String modelId) {
+        if (modelId == null) {
+            return null;
+        }
+        MLModel cachedModel = mlModelManager.getModelInfo(modelId);
+        if (cachedModel == null) {
+            log
+                .warn(
+                    "No cached model metadata for model {} while running predict, so batch inference limits cannot be "
+                        + "applied to this request",
+                    modelId
+                );
+            return null;
+        }
+        return cachedModel.getBatchInferenceConfig();
     }
 
     private void predict(
@@ -586,7 +626,20 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
                                 // recordPredictMetrics(modelId, durationInMs, output, internalListener);
                             }
                         }, e -> handlePredictFailure(mlTask, internalListener, e, shouldTrackRemoteFailure(e), modelId, actionName));
-                        predictor.asyncPredict(mlInput, trackPredictDurationListener, channel); // with listener
+                        // Offline batch prediction calls the model directly; online predict goes through the router.
+                        if (mlTask.getTaskType().equals(MLTaskType.BATCH_PREDICTION)) {
+                            predictor.asyncPredict(mlInput, trackPredictDurationListener, channel); // with listener
+                        } else {
+                            batchInferenceRouter
+                                .route(
+                                    modelId,
+                                    mlInput,
+                                    getBatchInferenceConfig(modelId),
+                                    predictor,
+                                    channel,
+                                    trackPredictDurationListener
+                                );
+                        }
                     } else {
                         // long startTime = System.nanoTime();
                         MLOutput output = mlModelManager.trackPredictDuration(modelId, () -> predictor.predict(mlInput)); // without
@@ -751,9 +804,7 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
         return true;
     }
 
-    private boolean requiresAutoDeployment(String[] workerNodes, String[] targetWorkerNodes) {
-        return workerNodes == null
-            || workerNodes.length == 0
-            || (targetWorkerNodes != null && workerNodes.length < targetWorkerNodes.length);
+    private static boolean isPartiallyDeployed(String[] workerNodes, String[] targetWorkerNodes) {
+        return workerNodes != null && targetWorkerNodes != null && workerNodes.length < targetWorkerNodes.length;
     }
 }

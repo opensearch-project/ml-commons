@@ -19,6 +19,7 @@ import org.junit.rules.ExpectedException;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.connector.AwsConnector;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.input.execute.agent.AgentInput;
 import org.opensearch.ml.common.input.execute.agent.ContentBlock;
 import org.opensearch.ml.common.input.execute.agent.ContentType;
@@ -28,6 +29,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.utils.StringUtils;
 
 public class BedrockConverseModelProviderTest {
 
@@ -1345,5 +1347,62 @@ public class BedrockConverseModelProviderTest {
         assertNotNull(result);
         assertTrue(result.contains("\"role\":\"assistant\""));
         assertTrue(result.contains("toolUse"));
+    }
+
+    @Test
+    public void testCreateConnector_SystemPromptDefaultsWhenNotSet() {
+        // Arrange — a direct _predict against the auto-created model runs without an agent runner and so
+        // never sets system_prompt
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+        Connector connector = provider.createConnector("anthropic.claude-v2", credential, new HashMap<>());
+
+        // Act — validatePayload is the gate that rejects a placeholder the template left unfilled
+        Map<String, String> params = new HashMap<>(connector.getParameters());
+        params.put("body", "{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}");
+        String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
+        connector.validatePayload(payload);
+
+        // Assert
+        assertTrue(StringUtils.isJson(payload));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> system = (List<Map<String, Object>>) StringUtils.gson.fromJson(payload, Map.class).get("system");
+        assertEquals("You are a helpful assistant", system.get(0).get("text"));
+    }
+
+    @Test
+    public void testExtractFinishReason() {
+        assertEquals("max_tokens", provider.extractFinishReason(Map.of("stopReason", "max_tokens", "output", Map.of())));
+    }
+
+    @Test
+    public void testExtractFinishReasonMissingIsNull() {
+        assertNull(provider.extractFinishReason(null));
+        assertNull(provider.extractFinishReason(Map.of("output", Map.of())));
+    }
+
+    @Test
+    public void testIsEmptyReply_NoContentOrOnlyReasoning() {
+        Map<String, Object> reasoning = Map.of("reasoningContent", Map.of("reasoningText", Map.of("text", "thinking...")));
+        for (Object content : List.of(List.of(), List.of(reasoning))) {
+            Map<String, Object> response = Map
+                .of("stopReason", "max_tokens", "output", Map.of("message", Map.of("role", "assistant", "content", content)));
+            assertTrue(content.toString(), provider.isEmptyReply(response));
+        }
+        assertTrue(provider.isEmptyReply(Map.of("output", Map.of("message", Map.of("role", "assistant")))));
+    }
+
+    @Test
+    public void testIsEmptyReply_FalseForAnswerBlocksOrAMissingMessage() {
+        List<Object> toolUse = List.of(Map.of("toolUse", Map.of("toolUseId", "t1", "name", "search", "input", Map.of())));
+        List<Object> unknownBlock = List.of(Map.of("citationsContent", Map.of()));
+        for (Object content : List.of(List.of(Map.of("text", "hi")), toolUse, unknownBlock)) {
+            Map<String, Object> response = Map.of("stopReason", "end_turn", "output", Map.of("message", Map.of("content", content)));
+            assertFalse(content.toString(), provider.isEmptyReply(response));
+        }
+        assertFalse(provider.isEmptyReply(null));
+        // A missing output.message is not the usual shape (e.g. a post-process stripped it), so it's a format error
+        assertFalse(provider.isEmptyReply(Map.of("stopReason", "end_turn", "output", Map.of())));
     }
 }

@@ -27,7 +27,8 @@ import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
-import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.query.IdsQueryBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.ml.common.CommonValue;
@@ -36,6 +37,7 @@ import org.opensearch.ml.common.spi.tools.Tool;
 import org.opensearch.ml.common.transport.mcpserver.requests.McpToolBaseInput;
 import org.opensearch.ml.common.transport.mcpserver.requests.register.McpToolRegisterInput;
 import org.opensearch.ml.common.utils.StringUtils;
+import org.opensearch.ml.common.utils.ToolUtils;
 import org.opensearch.ml.rest.mcpserver.ToolFactoryWrapper;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.transport.client.Client;
@@ -90,9 +92,19 @@ public class McpToolsHelper {
                 .inputSchema(new JacksonMcpJsonMapper(JsonMapper.shared()), schema)
                 .build(),
             (ctx, request) -> Mono.create(sink -> {
-                ActionListener<String> actionListener = ActionListener
+                // Tools may respond with non-String outputs (e.g. SearchIndexTool returns ModelTensorOutput when
+                // return_raw_response is true), so serialize the output instead of assuming it is a String.
+                ActionListener<Object> actionListener = ActionListener
                     .wrap(
-                        r -> sink.success(new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(r)), false, null, Map.of())),
+                        r -> sink
+                            .success(
+                                new McpSchema.CallToolResult(
+                                    List.of(new McpSchema.TextContent(ToolUtils.parseResponse(r))),
+                                    false,
+                                    null,
+                                    Map.of()
+                                )
+                            ),
                         e -> {
                             log.error("Failed to execute tool, tool name: {}", toolName, e);
                             sink.error(e);
@@ -165,6 +177,10 @@ public class McpToolsHelper {
                     restoreListener.onResponse(mcpTools);
                 }
             }, e -> {
+                if (e instanceof IndexNotFoundException) {
+                    restoreListener.onResponse(new ArrayList<>());
+                    return;
+                }
                 String errMsg = String.format(Locale.ROOT, "Failed to search mcp tools index with error: %s", e.getMessage());
                 log.error(errMsg, e);
                 restoreListener.onFailure(new OpenSearchException(errMsg));
@@ -290,8 +306,15 @@ public class McpToolsHelper {
         SearchRequest searchRequest = new SearchRequest();
         searchRequest.indices(MLIndex.MCP_TOOLS.getIndexName());
 
-        BoolQueryBuilder queryBuilder = QueryBuilders.boolQuery();
-        toolNames.forEach(toolName -> queryBuilder.should(QueryBuilders.matchQuery("name", toolName)));
+        // Tool documents are always indexed, updated and deleted with the tool name as the document id, so look the
+        // tools up by document id. An analysed match query on the `name` text field splits on '-' and lowercases, so it
+        // returned every tool sharing a single token, which made `_remove` delete unrelated tools. (Note '_' does not
+        // split: it is Word_Break=ExtendNumLet in UAX #29, so `a_b` stays one token. Only '-' breaks.)
+        //
+        // Callers must pass a non-empty list: an ids query with no ids matches nothing, whereas the bool/should query
+        // this replaced matched everything when it had no clauses. Every caller reaches here via a request whose
+        // validate() rejects an empty tool list, so this is a precondition rather than a case to handle.
+        IdsQueryBuilder queryBuilder = QueryBuilders.idsQuery().addIds(toolNames.toArray(new String[0]));
         SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
         searchSourceBuilder.query(queryBuilder);
         searchRequest.source(searchSourceBuilder);

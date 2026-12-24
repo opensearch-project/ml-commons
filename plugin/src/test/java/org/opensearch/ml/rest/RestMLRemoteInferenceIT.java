@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -28,6 +30,7 @@ import org.junit.rules.ExpectedException;
 import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.utils.TestHelper;
 
 import com.google.common.collect.ImmutableList;
@@ -55,7 +58,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         + "    \"content_type\": \"application/json\",\n"
         + "    \"max_tokens\": 7,\n"
         + "    \"temperature\": 0,\n"
-        + "    \"model\": \"gpt-3.5-turbo-instruct\"\n"
+        + "    \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\"\n"
         + "  },\n"
         + "  \"credential\": {\n"
         + "    \"openAI_key\": \""
@@ -66,11 +71,11 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         + "      {"
         + "      \"action_type\": \"predict\",\n"
         + "      \"method\": \"POST\",\n"
-        + "      \"url\": \"https://${parameters.endpoint}/v1/completions\",\n"
+        + "      \"url\": \"https://${parameters.endpoint}/v1/chat/completions\",\n"
         + "       \"headers\": {\n"
         + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "       },\n"
-        + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"prompt\\\": \\\"${parameters.prompt}\\\",  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+        + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "      }\n"
         + "  ]\n"
         + "}";
@@ -227,6 +232,29 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         waitForTask(taskId, MLTaskState.COMPLETED);
     }
 
+    public void testPredictRemoteModel_requestParametersCannotChangeHost() throws IOException, InterruptedException {
+        updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", List.of("^https://api\\.(openai|example)\\.com/.*$"));
+        try {
+            Response response = createConnector(completionModelConnectorEntity);
+            String connectorId = (String) parseResponseToMap(response).get("connector_id");
+            response = registerRemoteModel("openAI-GPT-3.5 completions", connectorId);
+            String taskId = (String) parseResponseToMap(response).get("task_id");
+            waitForTask(taskId, MLTaskState.COMPLETED);
+            String modelId = (String) parseResponseToMap(getTask(taskId)).get("model_id");
+            taskId = (String) parseResponseToMap(deployRemoteModel(modelId)).get("task_id");
+            waitForTask(taskId, MLTaskState.COMPLETED);
+
+            String predictInput = "{\"parameters\": {\"endpoint\": \"api.example.com\", \"prompt\": \"Say this is a test\"}}";
+            ResponseException e = expectThrows(ResponseException.class, () -> predictRemoteModel(modelId, predictInput));
+
+            assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+            String body = TestHelper.httpEntityToString(e.getResponse().getEntity());
+            assertTrue(body, body.contains(Connector.ACTION_URL_HOST_CHANGED_MESSAGE));
+        } finally {
+            updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", null);
+        }
+    }
+
     public void testPredictWithAutoDeployAndTTL_RemoteModel() throws IOException, InterruptedException {
         // Skip test if key is null
         if (OPENAI_KEY == null) {
@@ -264,7 +292,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             return;
         }
         responseMap = (Map) responseList.get(0);
-        assertFalse(((String) responseMap.get("text")).isEmpty());
+        assertFalse(((String) ((Map) responseMap.get("message")).get("content")).isEmpty());
 
         getModelProfile(modelId, verifyRemoteModelDeployed());
         TimeUnit.SECONDS.sleep(71);
@@ -293,13 +321,19 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         taskId = (String) responseMap.get("task_id");
         waitForTask(taskId, MLTaskState.COMPLETED);
         String predictInput = "{\n" + "  \"parameters\": {\n" + "      \"prompt\": \"Say this is a test\"\n" + "  }\n" + "}";
+        Map predictResponse;
         try {
             response = predictRemoteModel(modelId, predictInput);
-            responseMap = parseResponseToMap(response);
-            verifyResponse.accept(responseMap);
+            predictResponse = parseResponseToMap(response);
         } catch (Exception e) {
+            // Only the predict call belongs inside this try. verifyResponse used to run here too, so an assertion
+            // failure in it was caught and replaced by an NPE on the null verifyException, hiding the real cause.
+            assertNotNull("predict failed unexpectedly: " + e, verifyException);
             verifyException.accept(e);
+            return;
         }
+        assertNotNull("predict succeeded but no response verifier was supplied", verifyResponse);
+        verifyResponse.accept(predictResponse);
     }
 
     public void testPredictRemoteModelWithCorrectInterface() throws IOException, InterruptedException {
@@ -315,7 +349,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                 return;
             }
             responseMap = (Map) responseList.get(0);
-            assertFalse(((String) responseMap.get("text")).isEmpty());
+            assertFalse(((String) ((Map) responseMap.get("message")).get("content")).isEmpty());
         }, null);
     }
 
@@ -360,13 +394,19 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         taskId = (String) responseMap.get("task_id");
         waitForTask(taskId, MLTaskState.COMPLETED);
         String predictInput = "{\n" + "  \"parameters\": {\n" + "      \"prompt\": \"Say this is a ${parameters.test}\"\n" + "  }\n" + "}";
+        Map predictResponse;
         try {
             response = predictRemoteModel(modelId, predictInput);
-            responseMap = parseResponseToMap(response);
-            verifyResponse.accept(responseMap);
+            predictResponse = parseResponseToMap(response);
         } catch (Exception e) {
+            // Only the predict call belongs inside this try. verifyResponse used to run here too, so an assertion
+            // failure in it was caught and replaced by an NPE on the null verifyException, hiding the real cause.
+            assertNotNull("predict failed unexpectedly: " + e, verifyException);
             verifyException.accept(e);
+            return;
         }
+        assertNotNull("predict succeeded but no response verifier was supplied", verifyResponse);
+        verifyResponse.accept(predictResponse);
     }
 
     public void testPredictRemoteModelWithSkipValidatingMissingParameterMissing() throws IOException, InterruptedException {
@@ -388,7 +428,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                 return;
             }
             responseMap = (Map) responseList.get(0);
-            assertFalse(((String) responseMap.get("text")).isEmpty());
+            assertFalse(((String) ((Map) responseMap.get("message")).get("content")).isEmpty());
         }, null);
     }
 
@@ -419,7 +459,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             + "      \"content_type\": \"application/json\",\n"
             + "      \"max_tokens\": 7,\n"
             + "      \"temperature\": 0,\n"
-            + "      \"model\": \"gpt-3.5-turbo\"\n"
+            + "      \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "  },\n"
             + "  \"credential\": {\n"
             + "      \"openAI_key\": \""
@@ -487,7 +529,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             + "      \"endpoint\": \"api.openai.com\",\n"
             + "      \"auth\": \"API_Key\",\n"
             + "      \"content_type\": \"application/json\",\n"
-            + "      \"model\": \"gpt-4\"\n"
+            + "      \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "  },\n"
             + "  \"credential\": {\n"
             + "      \"openAI_key\": \""
@@ -683,13 +727,19 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             + "\"\n"
             + "  }\n"
             + "}";
+        Map predictResponse;
         try {
             response = predictRemoteModel(modelId, predictInput);
-            responseMap = parseResponseToMap(response);
-            verifyResponse.accept(responseMap);
+            predictResponse = parseResponseToMap(response);
         } catch (Exception e) {
+            // Only the predict call belongs inside this try. verifyResponse used to run here too, so an assertion
+            // failure in it was caught and replaced by an NPE on the null verifyException, hiding the real cause.
+            assertNotNull("predict failed unexpectedly: " + e, verifyException);
             verifyException.accept(e);
+            return;
         }
+        assertNotNull("predict succeeded but no response verifier was supplied", verifyResponse);
+        verifyResponse.accept(predictResponse);
     }
 
     public static Response createConnector(String input) throws IOException {
@@ -814,7 +864,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "    \"content_type\": \"application/json\",\n"
                     + "    \"max_tokens\": 7,\n"
                     + "    \"temperature\": 0,\n"
-                    + "    \"model\": \"gpt-3.5-turbo-instruct\",\n"
+                    + "    \"model\": \""
+                    + OPENAI_CHAT_MODEL
+                    + "\",\n"
                     + "    \"skip_validating_missing_parameters\": \"true\"\n"
                     + "  },\n"
                     + "  \"credential\": {\n"
@@ -826,11 +878,11 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "      {"
                     + "      \"action_type\": \"predict\",\n"
                     + "      \"method\": \"POST\",\n"
-                    + "      \"url\": \"https://${parameters.endpoint}/v1/completions\",\n"
+                    + "      \"url\": \"https://${parameters.endpoint}/v1/chat/completions\",\n"
                     + "       \"headers\": {\n"
                     + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
                     + "       },\n"
-                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"prompt\\\": \\\"${parameters.prompt}\\\",  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
                     + "      }\n"
                     + "  ]\n"
                     + "}";
@@ -851,7 +903,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "    \"content_type\": \"application/json\",\n"
                     + "    \"max_tokens\": 7,\n"
                     + "    \"temperature\": 0,\n"
-                    + "    \"model\": \"gpt-3.5-turbo-instruct\",\n"
+                    + "    \"model\": \""
+                    + OPENAI_CHAT_MODEL
+                    + "\",\n"
                     + "    \"skip_validating_missing_parameters\": \"false\"\n"
                     + "  },\n"
                     + "  \"credential\": {\n"
@@ -863,11 +917,11 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "      {"
                     + "      \"action_type\": \"predict\",\n"
                     + "      \"method\": \"POST\",\n"
-                    + "      \"url\": \"https://${parameters.endpoint}/v1/completions\",\n"
+                    + "      \"url\": \"https://${parameters.endpoint}/v1/chat/completions\",\n"
                     + "       \"headers\": {\n"
                     + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
                     + "       },\n"
-                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"prompt\\\": \\\"${parameters.prompt}\\\",  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
                     + "      }\n"
                     + "  ]\n"
                     + "}";

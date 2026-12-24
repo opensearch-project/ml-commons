@@ -60,15 +60,29 @@ import org.opensearch.ml.common.utils.ToolUtils;
 // todo: refactor the processing so providers have to only provide the constants
 public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
 
+    // The system message carries a default because not every caller of this connector sets system_prompt.
+    // Every agent runner does (AbstractV2AgentRunner for V2, MLChatAgentRunner#constructLLMParams for V1
+    // conversational and AG_UI, MLPlanExecuteAndReflectAgentRunner for PER), but a direct _predict against
+    // the auto-created model runs without a runner, and an unfilled placeholder is rejected by
+    // Connector#validatePayload.
+    // Unlike the other *_TEMPLATE constants here this one is a fragment, not a standalone JSON value: it
+    // carries the trailing comma that separates it from whatever message follows it in the array.
+    private static final String SYSTEM_MESSAGE_TEMPLATE =
+        "{\"role\":\"system\",\"content\":\"${parameters.system_prompt:-You are a helpful assistant}\"},";
+
     private static final String REQUEST_BODY_TEMPLATE = "{\"model\":\"${parameters.model}\","
-        + "\"messages\":[${parameters._chat_history:-}${parameters.body}${parameters._interactions:-}]"
+        + "\"messages\":["
+        + SYSTEM_MESSAGE_TEMPLATE
+        + "${parameters._chat_history:-}${parameters.body}${parameters._interactions:-}]"
         + "${parameters.tool_configs:-}"
         + ",\"max_completion_tokens\":${parameters.max_tokens:-4096}"
         + ",\"temperature\":${parameters.temperature:-1.0}"
         + "${parameters.top_p_field:-}}";
 
     private static final String REQUEST_BODY_REASONING_TEMPLATE = "{\"model\":\"${parameters.model}\","
-        + "\"messages\":[${parameters._chat_history:-}${parameters.body}${parameters._interactions:-}]"
+        + "\"messages\":["
+        + SYSTEM_MESSAGE_TEMPLATE
+        + "${parameters._chat_history:-}${parameters.body}${parameters._interactions:-}]"
         + "${parameters.tool_configs:-}"
         + ",\"max_completion_tokens\":${parameters.max_tokens:-4096}"
         + ",\"reasoning_effort\":\"${parameters.reasoning_effort}\"}";
@@ -391,6 +405,53 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
             }
         }
 
+        return null;
+    }
+
+    /**
+     * Extracts the finish reason from an OpenAI Chat Completions API response, read from choices[0].finish_reason
+     * (for example "stop" or "length"). A refusal is reported as "refusal": OpenAI puts it in message.refusal
+     * and still sets finish_reason to "stop".
+     *
+     * @param responseData Map containing the OpenAI Chat Completions API response data
+     * @return the finish reason, or null if not present
+     */
+    @Override
+    public String extractFinishReason(Map<String, ?> responseData) {
+        Map<?, ?> choice = firstChoice(responseData);
+        if (choice == null) {
+            return null;
+        }
+        if (choice.get("message") instanceof Map<?, ?> message && message.get("refusal") instanceof String refusal && !refusal.isBlank()) {
+            return "refusal";
+        }
+        Object reason = choice.get("finish_reason");
+        return reason == null ? null : reason.toString();
+    }
+
+    /**
+     * A reply is empty when choices[0].message has no content (null, "" or an empty list) and no tool calls.
+     * A refusal has no content either, and is reported through its finish reason.
+     */
+    @Override
+    public boolean isEmptyReply(Map<String, ?> responseData) {
+        Map<?, ?> choice = firstChoice(responseData);
+        if (choice == null || !(choice.get("message") instanceof Map<?, ?> message)) {
+            return false;
+        }
+        Object content = message.get("content");
+        boolean noContent = content == null
+            || (content instanceof String text && text.isEmpty())
+            || (content instanceof List<?> parts && parts.isEmpty());
+        Object toolCalls = message.get("tool_calls");
+        return noContent && (toolCalls == null || (toolCalls instanceof List<?> calls && calls.isEmpty()));
+    }
+
+    private static Map<?, ?> firstChoice(Map<String, ?> responseData) {
+        Object choicesObj = responseData == null ? null : responseData.get("choices");
+        if (choicesObj instanceof List<?> choices && !choices.isEmpty() && choices.get(0) instanceof Map<?, ?> choice) {
+            return choice;
+        }
         return null;
     }
 

@@ -6,8 +6,12 @@
 package org.opensearch.ml.common.settings;
 
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_AGENTIC_MEMORY_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_AGENT_FRAMEWORK_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_AG_UI_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_LEGACY_ACTION_URL_ORIGIN_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_PRIVATE_IP_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONTROLLER_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_EXECUTE_TOOL_ENABLED;
@@ -16,8 +20,11 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_LOC
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_HEADER_PASSTHROUGH_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_SERVER_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MEMORY_RETENTION_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_METRIC_COLLECTION_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MULTI_TENANCY_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MUTUAL_TLS_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_OFFLINE_BATCH_INFERENCE_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_OFFLINE_BATCH_INGESTION_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_RAG_PIPELINE_FEATURE_ENABLED;
@@ -26,7 +33,10 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REM
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_STATIC_METRIC_COLLECTION_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_STREAM_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_UNIFIED_AGENT_API_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,6 +44,8 @@ import java.util.List;
 
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.ml.common.connector.auth.ExtensionGrantAllowlist;
+import org.opensearch.ml.common.connector.auth.TokenEndpointAllowlist;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -42,10 +54,12 @@ public class MLFeatureEnabledSetting {
     private volatile Boolean isRemoteInferenceEnabled;
     private volatile Boolean isAgentFrameworkEnabled;
     private volatile Boolean isUnifiedAgentApiEnabled;
+    private volatile Boolean isAgenticSearchTemplateEnabled;
 
     private volatile Boolean isLocalModelEnabled;
     private volatile Boolean isConnectorPrivateIpEnabled;
     private volatile List<String> trustedConnectorEndpointsRegex;
+    private volatile Boolean isLegacyActionUrlOriginEnabled;
 
     private volatile Boolean isControllerEnabled;
     private volatile Boolean isBatchIngestionEnabled;
@@ -69,6 +83,19 @@ public class MLFeatureEnabledSetting {
 
     private volatile Boolean isRemoteAgenticMemoryEnabled;
 
+    private volatile Boolean isMemoryRetentionEnabled;
+
+    private volatile Boolean isVertexAIConnectorEnabled;
+
+    private volatile Boolean isVertexAIAdcEnabled;
+
+    private volatile Boolean isConnectorAuthEnabled;
+    private volatile TokenEndpointAllowlist trustedOAuth2TokenEndpoints;
+    private volatile ExtensionGrantAllowlist oauth2ExtensionGrants;
+    private volatile Integer oauth2TokenCacheMaxSeconds;
+
+    private volatile Boolean isMutualTlsEnabled;
+
     private volatile Boolean isIndexInsightEnabled;
 
     private volatile Boolean isStreamEnabled;
@@ -85,9 +112,11 @@ public class MLFeatureEnabledSetting {
         isRemoteInferenceEnabled = ML_COMMONS_REMOTE_INFERENCE_ENABLED.get(settings);
         isAgentFrameworkEnabled = ML_COMMONS_AGENT_FRAMEWORK_ENABLED.get(settings);
         isUnifiedAgentApiEnabled = ML_COMMONS_UNIFIED_AGENT_API_ENABLED.get(settings);
+        isAgenticSearchTemplateEnabled = ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_ENABLED.get(settings);
         isLocalModelEnabled = ML_COMMONS_LOCAL_MODEL_ENABLED.get(settings);
         isConnectorPrivateIpEnabled = ML_COMMONS_CONNECTOR_PRIVATE_IP_ENABLED.get(settings);
         trustedConnectorEndpointsRegex = ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.get(settings);
+        isLegacyActionUrlOriginEnabled = ML_COMMONS_CONNECTOR_LEGACY_ACTION_URL_ORIGIN_ENABLED.get(settings);
         isControllerEnabled = ML_COMMONS_CONTROLLER_ENABLED.get(settings);
         isBatchIngestionEnabled = ML_COMMONS_OFFLINE_BATCH_INGESTION_ENABLED.get(settings);
         isBatchInferenceEnabled = ML_COMMONS_OFFLINE_BATCH_INFERENCE_ENABLED.get(settings);
@@ -100,6 +129,14 @@ public class MLFeatureEnabledSetting {
         isMcpConnectorEnabled = ML_COMMONS_MCP_CONNECTOR_ENABLED.get(settings);
         isAgenticMemoryEnabled = ML_COMMONS_AGENTIC_MEMORY_ENABLED.get(settings);
         isRemoteAgenticMemoryEnabled = ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED.get(settings);
+        isMemoryRetentionEnabled = ML_COMMONS_MEMORY_RETENTION_ENABLED.get(settings);
+        isVertexAIConnectorEnabled = ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.get(settings);
+        isVertexAIAdcEnabled = ML_COMMONS_VERTEXAI_ADC_ENABLED.get(settings);
+        isConnectorAuthEnabled = ML_COMMONS_CONNECTOR_AUTH_ENABLED.get(settings);
+        trustedOAuth2TokenEndpoints = new TokenEndpointAllowlist(ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX.get(settings));
+        oauth2ExtensionGrants = new ExtensionGrantAllowlist(ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS.get(settings));
+        oauth2TokenCacheMaxSeconds = ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS.get(settings);
+        isMutualTlsEnabled = ML_COMMONS_MUTUAL_TLS_ENABLED.get(settings);
         isIndexInsightEnabled = ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.get(settings);
         isStreamEnabled = ML_COMMONS_STREAM_ENABLED.get(settings);
         maxJsonSize = MLCommonsSettings.ML_COMMONS_MAX_JSON_SIZE.get(settings);
@@ -115,6 +152,9 @@ public class MLFeatureEnabledSetting {
         clusterService
             .getClusterSettings()
             .addSettingsUpdateConsumer(ML_COMMONS_UNIFIED_AGENT_API_ENABLED, it -> isUnifiedAgentApiEnabled = it);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_ENABLED, it -> isAgenticSearchTemplateEnabled = it);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_LOCAL_MODEL_ENABLED, it -> isLocalModelEnabled = it);
         clusterService
             .getClusterSettings()
@@ -122,6 +162,9 @@ public class MLFeatureEnabledSetting {
         clusterService
             .getClusterSettings()
             .addSettingsUpdateConsumer(ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX, it -> trustedConnectorEndpointsRegex = it);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_CONNECTOR_LEGACY_ACTION_URL_ORIGIN_ENABLED, it -> isLegacyActionUrlOriginEnabled = it);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_CONTROLLER_ENABLED, it -> isControllerEnabled = it);
         clusterService
             .getClusterSettings()
@@ -139,6 +182,30 @@ public class MLFeatureEnabledSetting {
         clusterService
             .getClusterSettings()
             .addSettingsUpdateConsumer(ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED, it -> isRemoteAgenticMemoryEnabled = it);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_MEMORY_RETENTION_ENABLED, it -> isMemoryRetentionEnabled = it);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED, it -> isVertexAIConnectorEnabled = it);
+        clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_VERTEXAI_ADC_ENABLED, it -> isVertexAIAdcEnabled = it);
+        clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_CONNECTOR_AUTH_ENABLED, it -> isConnectorAuthEnabled = it);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(
+                ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX,
+                it -> trustedOAuth2TokenEndpoints = new TokenEndpointAllowlist(it)
+            );
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(
+                ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS,
+                it -> oauth2ExtensionGrants = new ExtensionGrantAllowlist(it)
+            );
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS, it -> oauth2TokenCacheMaxSeconds = it);
+        clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_MUTUAL_TLS_ENABLED, it -> isMutualTlsEnabled = it);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_STREAM_ENABLED, it -> isStreamEnabled = it);
         clusterService
             .getClusterSettings()
@@ -181,6 +248,16 @@ public class MLFeatureEnabledSetting {
     }
 
     /**
+     * Whether the agentic search template APIs and the template-fill tool are enabled. Disabled by default
+     * pending security review, and always disabled with multi-tenancy, since templates are not yet
+     * tenant-scoped.
+     * @return whether the agentic search template APIs are enabled.
+     */
+    public boolean isAgenticSearchTemplateEnabled() {
+        return isAgenticSearchTemplateEnabled && !isMultiTenancyEnabled;
+    }
+
+    /**
      * Whether the local model feature is enabled. If disabled, APIs in ml-commons will block local model inference.
      * @return whether the local inference is enabled.
      */
@@ -195,6 +272,11 @@ public class MLFeatureEnabledSetting {
     public List<String> getTrustedConnectorEndpointsRegex() {
         List<String> current = trustedConnectorEndpointsRegex;
         return current == null ? Collections.emptyList() : Collections.unmodifiableList(current);
+    }
+
+    /** Whether a connector whose parameters give no origin for an action URL keeps the allowlist-only check (deprecated). */
+    public boolean isLegacyActionUrlOriginEnabled() {
+        return isLegacyActionUrlOriginEnabled;
     }
 
     /**
@@ -279,6 +361,73 @@ public class MLFeatureEnabledSetting {
      */
     public boolean isRemoteAgenticMemoryEnabled() {
         return isRemoteAgenticMemoryEnabled;
+    }
+
+    /**
+     * Whether the memory retention feature is enabled. If disabled, the memory container APIs reject
+     * retention_policy and the memory retention job does not run.
+     * @return whether the memory retention feature is enabled.
+     */
+    public boolean isMemoryRetentionEnabled() {
+        return isMemoryRetentionEnabled;
+    }
+
+    /**
+     * Whether the Vertex AI (google_cloud) connector is enabled. Disabled by default (opt-in); when disabled,
+     * connector creation with the google_cloud protocol is rejected.
+     * @return whether the Vertex AI connector feature is enabled.
+     */
+    public boolean isVertexAIConnectorEnabled() {
+        return isVertexAIConnectorEnabled;
+    }
+
+    /**
+     * Whether google_cloud connectors may use application default credentials ({@code auth_mode: adc}). Disabled by
+     * default (opt-in), and needed on top of {@link #isVertexAIConnectorEnabled()}; when disabled, a write that turns
+     * ADC on is rejected and an existing ADC connector is refused before every token request.
+     * @return whether application default credentials are enabled for google_cloud connectors.
+     */
+    public boolean isVertexAIAdcEnabled() {
+        return isVertexAIAdcEnabled;
+    }
+
+    /**
+     * Whether connector auth_config can be written, the type none included. Disabled by default (opt-in).
+     * @return whether connector auth_config is enabled.
+     */
+    public boolean isConnectorAuthEnabled() {
+        return isConnectorAuthEnabled;
+    }
+
+    /**
+     * The patterns a connector auth_config token_url must match, in canonical form.
+     * @return the current patterns, compiled once per settings change.
+     */
+    public TokenEndpointAllowlist getTrustedOAuth2TokenEndpoints() {
+        return trustedOAuth2TokenEndpoints;
+    }
+
+    /** The extension grants a connector auth_config may request a token with, read live. */
+    public ExtensionGrantAllowlist getOAuth2ExtensionGrants() {
+        return oauth2ExtensionGrants;
+    }
+
+    /**
+     * The longest time, in seconds, a cached OAuth2 access token may be used.
+     * @return the current value of plugins.ml_commons.connector.oauth2_token_cache_max_seconds.
+     */
+    public int getOAuth2TokenCacheMaxSeconds() {
+        return oauth2TokenCacheMaxSeconds;
+    }
+
+    /**
+     * Whether connector mutual TLS is enabled. Disabled by default (opt-in); when disabled, a connector request
+     * that sets {@code mutual_tls_enabled} is rejected rather than silently storing a transport protection that
+     * is not consistently applied.
+     * @return whether connector mutual TLS is enabled.
+     */
+    public boolean isMutualTlsEnabled() {
+        return isMutualTlsEnabled;
     }
 
     @VisibleForTesting

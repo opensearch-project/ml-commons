@@ -19,6 +19,7 @@ package org.opensearch.ml.rest;
 
 import static org.opensearch.ml.rest.RestMLRemoteInferenceIT.createConnector;
 import static org.opensearch.ml.rest.RestMLRemoteInferenceIT.deployRemoteModel;
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
 import static org.opensearch.ml.utils.TestHelper.makeRequest;
 import static org.opensearch.ml.utils.TestHelper.toHttpEntity;
 
@@ -53,7 +54,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    \"protocol\": \"http\",\n"
         + "    \"parameters\": {\n"
         + "        \"endpoint\": \"api.openai.com\",\n"
-        + "        \"model\": \"gpt-3.5-turbo\",\n"
+        + "        \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\",\n"
         + "        \"temperature\": 0\n"
         + "    },\n"
         + "    \"credential\": {\n"
@@ -69,7 +72,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"headers\": {\n"
         + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "            },\n"
-        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} }\"\n"
+        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature}, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
@@ -81,7 +84,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    \"protocol\": \"http\",\n"
         + "    \"parameters\": {\n"
         + "        \"endpoint\": \"api.openai.com\",\n"
-        + "        \"model\": \"gpt-4o-mini\",\n"
+        + "        \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\",\n"
         + "        \"temperature\": 0\n"
         + "    },\n"
         + "    \"credential\": {\n"
@@ -97,7 +102,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"headers\": {\n"
         + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "            },\n"
-        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} , \\\"max_tokens\\\": 300 }\"\n"
+        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} , \\\"max_completion_tokens\\\": 300, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
@@ -207,6 +212,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "  \"description\": \"The connector to bedrock claude haiku 4.5 model\",\n"
         + "  \"version\": 1,\n"
         + "  \"protocol\": \"aws_sigv4\",\n"
+        + "  \"client_config\": {\n"
+        + "    \"max_connection\": 200\n"
+        + "  },\n"
         + "  \"parameters\": {\n"
         + "    \"region\": \""
         + GITHUB_CI_AWS_REGION
@@ -461,8 +469,6 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "  }\n"
         + "}";
 
-    private static final String OPENAI_MODEL = "gpt-3.5-turbo";
-    private static final String OPENAI_40_MODEL = "gpt-4o-mini";
     private static final String BEDROCK_ANTHROPIC_CLAUDE = "bedrock/anthropic-claude";
     private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_SONNET_4_5 = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_SONNET_4_5;
     private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_HAIKU_4_5 = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_HAIKU_4_5;
@@ -560,7 +566,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "who is lincoln";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -589,7 +595,8 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         Response response = createConnector(OPENAI_4o_CONNECTOR_BLUEPRINT);
         Map responseMap = parseResponseToMap(response);
         String connectorId = (String) responseMap.get("connector_id");
-        response = RestMLRemoteInferenceIT.registerRemoteModel(ML_RAG_REMOTE_MODEL_GROUP, "openAI-GPT-4o-mini completions", connectorId);
+        response = RestMLRemoteInferenceIT
+            .registerRemoteModel(ML_RAG_REMOTE_MODEL_GROUP, "openAI-" + OPENAI_CHAT_MODEL + " completions", connectorId);
         responseMap = parseResponseToMap(response);
         String taskId = (String) responseMap.get("task_id");
         waitForTask(taskId, MLTaskState.COMPLETED);
@@ -618,7 +625,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "what is this image";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -644,7 +651,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "what is this image";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -938,7 +945,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "who is lincoln";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -999,7 +1006,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "describe the image and answer the question: can you picture lincoln enjoying himself there";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;

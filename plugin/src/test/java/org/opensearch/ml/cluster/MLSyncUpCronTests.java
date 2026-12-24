@@ -9,6 +9,7 @@ import static java.util.Collections.emptyMap;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -19,11 +20,16 @@ import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.CommonValue.CREATE_TIME_FIELD;
 import static org.opensearch.ml.common.CommonValue.MASTER_KEY;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
+import static org.opensearch.ml.common.CommonValue.ML_TASK_INDEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_ML_TASK_TIMEOUT_IN_SECONDS;
 import static org.opensearch.ml.utils.TestHelper.ML_ROLE;
+import static org.opensearch.ml.utils.TestHelper.clusterSetting;
 import static org.opensearch.ml.utils.TestHelper.setupTestClusterState;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +50,7 @@ import org.opensearch.Version;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchResponseSections;
 import org.opensearch.action.search.ShardSearchFailure;
@@ -428,6 +435,165 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         verify(client, never()).bulk(any(), any());
     }
 
+    public void testRefreshModelState_FutureLastUpdateTime_MarkedDeployFailed() throws IOException {
+        // A last_updated_time in the future must not be honoured as a deploy grace window, otherwise the
+        // model can never be reconciled out of DEPLOYING.
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        long futureTime = Instant.parse("2100-01-01T00:00:00Z").toEpochMilli();
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(createSearchModelResponse("modelId", "tenantId", MLModelState.DEPLOYING, 2, null, futureTime));
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        ArgumentCaptor<BulkRequest> bulkRequestCaptor = ArgumentCaptor.forClass(BulkRequest.class);
+        verify(client, times(1)).bulk(bulkRequestCaptor.capture(), any());
+        assertTrue(bulkRequestCaptor.getValue().requests().toString().contains("DEPLOY_FAILED"));
+    }
+
+    public void testRefreshModelState_IsoStringLastUpdateTime_ParsedAndTreatedAsInGrace() throws Exception {
+        // Uses a timestamp INSIDE the grace window so the assertion distinguishes a parsed value from one
+        // that silently fell through to null: if parsing failed, the model would be marked DEPLOY_FAILED.
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        String isoNow = OffsetDateTime.ofInstant(Instant.now(), ZoneOffset.UTC).toString();
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener
+                .onResponse(createSearchModelResponseWithRawLastUpdateTime("modelId", "tenantId", MLModelState.DEPLOYING, 2, null, isoNow));
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        verify(client, times(1)).search(any(), any());
+        verify(client, never()).bulk(any(), any());
+    }
+
+    public void testRefreshModelState_OffsetDateTimeLastUpdateTime_ParsedAndTreatedAsInGrace() throws Exception {
+        // strict_date_time permits a numeric offset, not just the Z suffix. Uses an in-grace timestamp so a
+        // parse failure would surface as an unwanted DEPLOY_FAILED update rather than passing silently.
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        String offsetNow = OffsetDateTime.ofInstant(Instant.now(), ZoneOffset.ofHoursMinutes(5, 30)).toString();
+        assertTrue("expected a +05:30 offset in [" + offsetNow + "]", offsetNow.contains("+05:30"));
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener
+                .onResponse(
+                    createSearchModelResponseWithRawLastUpdateTime("modelId", "tenantId", MLModelState.DEPLOYING, 2, null, offsetNow)
+                );
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        verify(client, times(1)).search(any(), any());
+        verify(client, never()).bulk(any(), any());
+    }
+
+    public void testRefreshModelState_ForwardClockSkew_StillWithinGracePeriod() throws Exception {
+        // last_updated_time is written by the deploying node but compared against the cluster manager's
+        // clock, so a small forward skew must not cause a mid-deploy model to be marked DEPLOY_FAILED.
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        long skewedFuture = Instant.now().toEpochMilli() + 5_000;
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(createSearchModelResponse("modelId", "tenantId", MLModelState.DEPLOYING, 2, null, skewedFuture));
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        verify(client, times(1)).search(any(), any());
+        verify(client, never()).bulk(any(), any());
+    }
+
+    public void testRefreshModelState_UnparseableLastUpdateTime_TreatedAsUnknown() throws IOException {
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener
+                .onResponse(
+                    createSearchModelResponseWithRawLastUpdateTime(
+                        "modelId",
+                        "tenantId",
+                        MLModelState.DEPLOYING,
+                        2,
+                        null,
+                        "not-a-timestamp"
+                    )
+                );
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        ArgumentCaptor<BulkRequest> bulkRequestCaptor = ArgumentCaptor.forClass(BulkRequest.class);
+        verify(client, times(1)).bulk(bulkRequestCaptor.capture(), any());
+        assertTrue(bulkRequestCaptor.getValue().requests().toString().contains("DEPLOY_FAILED"));
+    }
+
+    public void testRefreshModelState_OneUnparseableModelDoesNotBlockOthers() throws IOException {
+        // A single malformed document must not abort the whole refresh pass. Here the first document has an
+        // invalid model_state; the second is an ordinary stuck model that must still be reconciled.
+        Map<String, Set<String>> modelWorkerNodes = new HashMap<>();
+        Map<String, Set<String>> deployingModels = new HashMap<>();
+        long staleTime = Instant.now().toEpochMilli() - (10L * MLSyncUpCron.DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS);
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(createSearchModelResponseWithInvalidFirstModel("healthyModelId", staleTime));
+            return null;
+        }).when(client).search(any(), any());
+
+        syncUpCron.refreshModelState(modelWorkerNodes, deployingModels);
+
+        ArgumentCaptor<BulkRequest> bulkRequestCaptor = ArgumentCaptor.forClass(BulkRequest.class);
+        verify(client, times(1)).bulk(bulkRequestCaptor.capture(), any());
+        String updateContent = bulkRequestCaptor.getValue().requests().toString();
+        assertTrue(updateContent.contains("DEPLOY_FAILED"));
+        assertTrue(updateContent.contains("healthyModelId"));
+    }
+
+    public void testRun_failsOrphanedDeployTasksOnEverySixthRun() {
+        when(nodeHelper.getAllNodes()).thenReturn(new DiscoveryNode[] {});
+        String liveTaskId = "liveDeployTask";
+        doAnswer(invocation -> {
+            ActionListener<MLSyncUpNodesResponse> listener = invocation.getArgument(2);
+            MLSyncUpNodeResponse nodeResponse = new MLSyncUpNodeResponse(
+                mlNode1,
+                "ok",
+                new String[0],
+                new String[] { "modelId" },
+                new String[] { liveTaskId },
+                new String[0]
+            );
+            listener.onResponse(new MLSyncUpNodesResponse(ClusterName.DEFAULT, List.of(nodeResponse), List.of()));
+            return null;
+        }).when(client).execute(eq(MLSyncUpAction.INSTANCE), any(), any());
+        MLSyncUpCron cron = spy(syncUpCron);
+        doNothing().when(cron).failOrphanedDeployModelTasks(any());
+
+        for (int run = 1; run < MLSyncUpCron.ORPHANED_DEPLOY_TASK_CHECK_EVERY_N_RUNS; run++) {
+            cron.run();
+        }
+        verify(cron, never()).failOrphanedDeployModelTasks(any());
+
+        cron.run();
+        // the task a node reports as running is passed in, so it is never failed
+        verify(cron, times(1)).failOrphanedDeployModelTasks(Set.of(liveTaskId));
+
+        for (int run = 0; run < MLSyncUpCron.ORPHANED_DEPLOY_TASK_CHECK_EVERY_N_RUNS; run++) {
+            cron.run();
+        }
+        verify(cron, times(2)).failOrphanedDeployModelTasks(any());
+    }
+
     private void mockSyncUp_GatherRunningTasks() {
         doAnswer(invocation -> {
             ActionListener<MLSyncUpNodesResponse> listener = invocation.getArgument(2);
@@ -469,6 +635,25 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         Integer currentWorkerNodeCount,
         Long lastUpdateTime
     ) throws IOException {
+        return createSearchModelResponseWithRawLastUpdateTime(
+            modelId,
+            tenantId,
+            state,
+            planningWorkerNodeCount,
+            currentWorkerNodeCount,
+            lastUpdateTime
+        );
+    }
+
+    /** Same as {@link #createSearchModelResponse} but last_updated_time is written verbatim, whatever its type. */
+    private SearchResponse createSearchModelResponseWithRawLastUpdateTime(
+        String modelId,
+        String tenantId,
+        MLModelState state,
+        Integer planningWorkerNodeCount,
+        Integer currentWorkerNodeCount,
+        Object lastUpdateTime
+    ) throws IOException {
         XContentBuilder content = TestHelper.builder();
         content.startObject();
         content.field(CommonValue.TENANT_ID_FIELD, tenantId);
@@ -502,5 +687,192 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
             ShardSearchFailure.EMPTY_ARRAY,
             SearchResponse.Clusters.EMPTY
         );
+    }
+
+    /**
+     * Builds a two-hit response where the first document carries an invalid model_state and the second is a
+     * well-formed model stuck in DEPLOYING outside its grace window.
+     */
+    private SearchResponse createSearchModelResponseWithInvalidFirstModel(String healthyModelId, long healthyLastUpdateTime)
+        throws IOException {
+        XContentBuilder broken = TestHelper.builder();
+        broken.startObject();
+        broken.field(CommonValue.TENANT_ID_FIELD, "tenantId");
+        broken.field(MLModel.MODEL_STATE_FIELD, "NOT_A_REAL_STATE");
+        broken.field(MLModel.ALGORITHM_FIELD, FunctionName.KMEANS);
+        broken.field(MLModel.PLANNING_WORKER_NODE_COUNT_FIELD, 2);
+        broken.field(MLModel.LAST_UPDATED_TIME_FIELD, healthyLastUpdateTime);
+        broken.endObject();
+
+        XContentBuilder healthy = TestHelper.builder();
+        healthy.startObject();
+        healthy.field(CommonValue.TENANT_ID_FIELD, "tenantId");
+        healthy.field(MLModel.MODEL_STATE_FIELD, MLModelState.DEPLOYING);
+        healthy.field(MLModel.ALGORITHM_FIELD, FunctionName.KMEANS);
+        healthy.field(MLModel.PLANNING_WORKER_NODE_COUNT_FIELD, 2);
+        healthy.field(MLModel.LAST_UPDATED_TIME_FIELD, healthyLastUpdateTime);
+        healthy.endObject();
+
+        SearchHit[] hits = new SearchHit[2];
+        hits[0] = new SearchHit(0, "brokenModelId", null, null).sourceRef(BytesReference.bytes(broken));
+        hits[1] = new SearchHit(1, healthyModelId, null, null).sourceRef(BytesReference.bytes(healthy));
+
+        return new SearchResponse(
+            new InternalSearchResponse(
+                new SearchHits(hits, new TotalHits(2, TotalHits.Relation.EQUAL_TO), 1.0f),
+                InternalAggregations.EMPTY,
+                new Suggest(Collections.emptyList()),
+                new SearchProfileShardResults(Collections.emptyMap()),
+                false,
+                false,
+                1
+            ),
+            "",
+            5,
+            5,
+            0,
+            100,
+            ShardSearchFailure.EMPTY_ARRAY,
+            SearchResponse.Clusters.EMPTY
+        );
+    }
+
+    // ---- orphaned deploy tasks (coordinating node left the cluster) ----
+
+    private void taskIndexExists(boolean exists) {
+        ClusterState state = mock(ClusterState.class);
+        org.opensearch.cluster.metadata.Metadata metadata = mock(org.opensearch.cluster.metadata.Metadata.class);
+        when(state.metadata()).thenReturn(metadata);
+        when(metadata.hasIndex(ML_TASK_INDEX)).thenReturn(exists);
+        when(clusterService.state()).thenReturn(state);
+        Settings settings = Settings.builder().put(ML_COMMONS_ML_TASK_TIMEOUT_IN_SECONDS.getKey(), 600).build();
+        when(clusterService.getClusterSettings()).thenReturn(clusterSetting(settings, ML_COMMONS_ML_TASK_TIMEOUT_IN_SECONDS));
+    }
+
+    private void taskSearchReturns(String... taskIds) {
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> listener = invocation.getArgument(1);
+            SearchHit[] hits = Arrays.stream(taskIds).map(id -> new SearchHit(0, id, Map.of(), Map.of())).toArray(SearchHit[]::new);
+            SearchResponse response = mock(SearchResponse.class);
+            when(response.getHits()).thenReturn(new SearchHits(hits, new TotalHits(hits.length, TotalHits.Relation.EQUAL_TO), 1.0f));
+            listener.onResponse(response);
+            return null;
+        }).when(client).search(any(SearchRequest.class), any());
+    }
+
+    public void testFailOrphanedDeployModelTasks_marksOnlyUntrackedTasksFailed() {
+        taskIndexExists(true);
+        taskSearchReturns("orphan", "live");
+
+        syncUpCron.failOrphanedDeployModelTasks(Set.of("live"));
+
+        ArgumentCaptor<SearchRequest> search = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(client).search(search.capture(), any());
+        String query = search.getValue().source().query().toString();
+        assertTrue(query, query.contains("DEPLOY_MODEL"));
+        assertTrue(query, query.contains("RUNNING") && query.contains("CREATED"));
+        assertTrue(query, query.contains("last_update_time"));
+
+        ArgumentCaptor<UpdateRequest> update = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client, times(1)).update(update.capture(), any());
+        assertEquals("orphan", update.getValue().id());
+        assertEquals(ML_TASK_INDEX, update.getValue().index());
+        Map<String, Object> doc = update.getValue().doc().sourceAsMap();
+        assertEquals("FAILED", doc.get("state"));
+        assertEquals(MLSyncUpCron.ORPHANED_DEPLOY_TASK_ERROR, doc.get("error"));
+    }
+
+    public void testFailOrphanedDeployModelTasks_onlyTasksWellPastTimeout() {
+        taskIndexExists(true);
+        taskSearchReturns();
+        long before = Instant.now().toEpochMilli();
+
+        syncUpCron.failOrphanedDeployModelTasks(Set.of());
+
+        ArgumentCaptor<SearchRequest> search = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(client).search(search.capture(), any());
+        org.opensearch.index.query.BoolQueryBuilder bool = (org.opensearch.index.query.BoolQueryBuilder) search.getValue().source().query();
+        org.opensearch.index.query.RangeQueryBuilder range = (org.opensearch.index.query.RangeQueryBuilder) bool
+            .filter()
+            .stream()
+            .filter(q -> q instanceof org.opensearch.index.query.RangeQueryBuilder)
+            .findFirst()
+            .orElseThrow();
+        long cutoff = ((Number) range.to()).longValue();
+        assertTrue(
+            "cutoff is two task timeouts ago: " + cutoff,
+            cutoff >= before - 2 * 600_000L && cutoff < before - 2 * 600_000L + 60_000L
+        );
+        verify(client, never()).update(any(UpdateRequest.class), any());
+    }
+
+    public void testFailOrphanedDeployModelTasks_skippedWithoutTaskIndexOrUnderMultiTenancy() {
+        taskIndexExists(false);
+        syncUpCron.failOrphanedDeployModelTasks(Set.of());
+        verify(client, never()).search(any(SearchRequest.class), any());
+
+        taskIndexExists(true);
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        syncUpCron.failOrphanedDeployModelTasks(Set.of());
+        verify(client, never()).search(any(SearchRequest.class), any());
+    }
+
+    public void testFailOrphanedDeployModelTasks_neverThrows() {
+        when(clusterService.state()).thenThrow(new IllegalStateException("no state"));
+        syncUpCron.failOrphanedDeployModelTasks(Set.of());
+        verify(client, never()).search(any(SearchRequest.class), any());
+    }
+
+    public void testRefreshModelState_modelQueuedForRedeploy_notMarkedDeployFailed() {
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> actionListener = invocation.getArgument(1);
+            actionListener
+                .onResponse(createSearchModelResponse("modelId", "tenantId", MLModelState.DEPLOYED, 2, null, Instant.now().toEpochMilli()));
+            return null;
+        }).when(client).search(any(), any());
+        // after a full restart the model has no worker node until the auto redeployer reaches it in its queue
+        syncUpCron.setModelsPendingRedeploy(() -> Set.of("modelId"));
+
+        syncUpCron.refreshModelState(new HashMap<>(), new HashMap<>());
+
+        verify(client, never()).bulk(any(), any());
+    }
+
+    public void testFailOrphanedDeployModelTasks_updateIsConditionalOnTheSearchedVersion() {
+        taskIndexExists(true);
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> listener = invocation.getArgument(1);
+            SearchHit hit = new SearchHit(0, "orphan", Map.of(), Map.of());
+            hit.setSeqNo(7);
+            hit.setPrimaryTerm(2);
+            SearchResponse response = mock(SearchResponse.class);
+            when(response.getHits())
+                .thenReturn(new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1.0f));
+            listener.onResponse(response);
+            return null;
+        }).when(client).search(any(SearchRequest.class), any());
+        doAnswer(invocation -> {
+            ActionListener<?> listener = invocation.getArgument(1);
+            // the task completed between the search and the update
+            listener
+                .onFailure(
+                    new org.opensearch.index.engine.VersionConflictEngineException(
+                        new org.opensearch.core.index.shard.ShardId("i", "u", 0),
+                        "orphan",
+                        "conflict"
+                    )
+                );
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+
+        syncUpCron.failOrphanedDeployModelTasks(Set.of());
+
+        ArgumentCaptor<SearchRequest> search = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(client).search(search.capture(), any());
+        assertTrue(search.getValue().source().seqNoAndPrimaryTerm());
+        ArgumentCaptor<UpdateRequest> update = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(update.capture(), any());
+        assertEquals(7, update.getValue().ifSeqNo());
+        assertEquals(2, update.getValue().ifPrimaryTerm());
     }
 }

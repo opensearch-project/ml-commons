@@ -9,6 +9,7 @@ import static org.opensearch.ml.engine.tools.QueryPlanningTool.GENERATION_TYPE_F
 import static org.opensearch.ml.engine.tools.QueryPlanningTool.MODEL_ID_FIELD;
 import static org.opensearch.ml.engine.tools.QueryPlanningTool.SEARCH_TEMPLATES_FIELD;
 import static org.opensearch.ml.engine.tools.QueryPlanningTool.USER_SEARCH_TEMPLATES_TYPE_FIELD;
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
 
 import java.io.IOException;
 import java.util.List;
@@ -31,12 +32,16 @@ public class RestQueryPlanningToolIT extends MLCommonsRestTestCase {
     private String queryPlanningModelId;
     private static final String OPENAI_KEY = System.getenv("OPENAI_KEY");
     private final String openaiConnectorEntity = "{\n"
-        + "    \"name\": \"My openai connector: gpt-4o\",\n"
+        + "    \"name\": \"My openai connector: "
+        + OPENAI_CHAT_MODEL
+        + "\",\n"
         + "    \"description\": \"The connector to openai chat model\",\n"
         + "    \"version\": 1,\n"
         + "    \"protocol\": \"http\",\n"
         + "    \"parameters\": {\n"
-        + "      \"model\": \"gpt-4o\"\n"
+        + "      \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\"\n"
         + "    },\n"
         + "    \"credential\": {\n"
         + "      \"openAI_key\": \""
@@ -207,7 +212,7 @@ public class RestQueryPlanningToolIT extends MLCommonsRestTestCase {
     }
 
     private String registerQueryPlanningModel() throws IOException, InterruptedException {
-        String openaiModelName = "openai gpt-4o model " + randomAlphaOfLength(5);
+        String openaiModelName = "openai " + OPENAI_CHAT_MODEL + " model " + randomAlphaOfLength(5);
         return registerRemoteModel(openaiConnectorEntity, openaiModelName, false);
     }
 

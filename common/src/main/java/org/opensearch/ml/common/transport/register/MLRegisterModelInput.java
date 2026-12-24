@@ -10,8 +10,9 @@ import static org.opensearch.ml.common.CommonValue.PROVISIONED_BY_FIELD;
 import static org.opensearch.ml.common.CommonValue.TENANT_ID_FIELD;
 import static org.opensearch.ml.common.CommonValue.VERSION_2_19_0;
 import static org.opensearch.ml.common.CommonValue.VERSION_3_7_0;
+import static org.opensearch.ml.common.CommonValue.VERSION_3_9_0;
 import static org.opensearch.ml.common.MLModel.allowedInterfaceFieldKeys;
-import static org.opensearch.ml.common.connector.Connector.createConnector;
+import static org.opensearch.ml.common.connector.Connector.createConnectorFromRequest;
 import static org.opensearch.ml.common.utils.StringUtils.filteredParameterMap;
 
 import java.io.IOException;
@@ -35,6 +36,7 @@ import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.model.BaseModelConfig;
+import org.opensearch.ml.common.model.BatchInferenceConfig;
 import org.opensearch.ml.common.model.Guardrails;
 import org.opensearch.ml.common.model.MLDeploySetting;
 import org.opensearch.ml.common.model.MLModelConfig;
@@ -74,11 +76,13 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
     public static final String ADD_ALL_BACKEND_ROLES_FIELD = "add_all_backend_roles";
     public static final String DOES_VERSION_CREATE_MODEL_GROUP = "does_version_create_model_group";
     public static final String GUARDRAILS_FIELD = "guardrails";
+    public static final String BATCH_INFERENCE_CONFIG_FIELD = "batch_inference_config";
 
     public static final Version MINIMAL_SUPPORTED_VERSION_FOR_DOES_VERSION_CREATE_MODEL_GROUP = CommonValue.VERSION_2_11_0;
     public static final Version MINIMAL_SUPPORTED_VERSION_FOR_AGENT_FRAMEWORK = CommonValue.VERSION_2_12_0;
     public static final Version MINIMAL_SUPPORTED_VERSION_FOR_GUARDRAILS_AND_AUTO_DEPLOY = CommonValue.VERSION_2_13_0;
     public static final Version MINIMAL_SUPPORTED_VERSION_FOR_INTERFACE = CommonValue.VERSION_2_14_0;
+    public static final Version MINIMAL_SUPPORTED_VERSION_FOR_CUSTOM_MODEL_ID = VERSION_3_9_0;
 
     private FunctionName functionName;
     private String modelName;
@@ -110,6 +114,8 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
     private Map<String, String> modelInterface;
     private String tenantId;
     private String provisionedBy;
+    private String modelId;
+    private BatchInferenceConfig batchInferenceConfig;
 
     @Builder(toBuilder = true)
     public MLRegisterModelInput(
@@ -137,7 +143,9 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         Guardrails guardrails,
         Map<String, String> modelInterface,
         String tenantId,
-        String provisionedBy
+        String provisionedBy,
+        String modelId,
+        BatchInferenceConfig batchInferenceConfig
     ) {
         this.functionName = Objects.requireNonNullElse(functionName, FunctionName.TEXT_EMBEDDING);
         if (modelName == null) {
@@ -181,6 +189,8 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         this.modelInterface = modelInterface;
         this.tenantId = tenantId;
         this.provisionedBy = provisionedBy;
+        this.modelId = modelId;
+        this.batchInferenceConfig = batchInferenceConfig;
     }
 
     public MLRegisterModelInput(StreamInput in) throws IOException {
@@ -246,6 +256,10 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         }
         this.tenantId = streamInputVersion.onOrAfter(VERSION_2_19_0) ? in.readOptionalString() : null;
         this.provisionedBy = streamInputVersion.onOrAfter(VERSION_3_7_0) ? in.readOptionalString() : null;
+        this.modelId = streamInputVersion.onOrAfter(MINIMAL_SUPPORTED_VERSION_FOR_CUSTOM_MODEL_ID) ? in.readOptionalString() : null;
+        if (streamInputVersion.onOrAfter(VERSION_3_9_0) && in.readBoolean()) {
+            this.batchInferenceConfig = new BatchInferenceConfig(in);
+        }
     }
 
     @Override
@@ -333,6 +347,17 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         if (streamOutputVersion.onOrAfter(VERSION_3_7_0)) {
             out.writeOptionalString(provisionedBy);
         }
+        if (streamOutputVersion.onOrAfter(MINIMAL_SUPPORTED_VERSION_FOR_CUSTOM_MODEL_ID)) {
+            out.writeOptionalString(modelId);
+        }
+        if (streamOutputVersion.onOrAfter(VERSION_3_9_0)) {
+            if (batchInferenceConfig != null) {
+                out.writeBoolean(true);
+                batchInferenceConfig.writeTo(out);
+            } else {
+                out.writeBoolean(false);
+            }
+        }
     }
 
     @Override
@@ -407,6 +432,12 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         if (provisionedBy != null) {
             builder.field(PROVISIONED_BY_FIELD, provisionedBy);
         }
+        if (modelId != null) {
+            builder.field(MLModel.MODEL_ID_FIELD, modelId);
+        }
+        if (batchInferenceConfig != null) {
+            builder.field(BATCH_INFERENCE_CONFIG_FIELD, batchInferenceConfig);
+        }
         builder.endObject();
         return builder;
     }
@@ -435,6 +466,8 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         Map<String, String> modelInterface = null;
         String tenantId = null;
         String provisionedBy = null;
+        String modelId = null;
+        BatchInferenceConfig batchInferenceConfig = null;
 
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
@@ -443,6 +476,9 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
             switch (fieldName) {
                 case FUNCTION_NAME_FIELD:
                     functionName = FunctionName.from(parser.text().toUpperCase(Locale.ROOT));
+                    break;
+                case MLModel.MODEL_ID_FIELD:
+                    modelId = parser.text();
                     break;
                 case MODEL_GROUP_ID_FIELD:
                     modelGroupId = parser.text();
@@ -480,7 +516,7 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                     deploySetting = MLDeploySetting.parse(parser);
                     break;
                 case CONNECTOR_FIELD:
-                    connector = createConnector(parser);
+                    connector = createConnectorFromRequest(parser);
                     break;
                 case CONNECTOR_ID_FIELD:
                     connectorId = parser.text();
@@ -520,6 +556,10 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                     break;
                 case PROVISIONED_BY_FIELD:
                     provisionedBy = parser.textOrNull();
+                    break;
+                case BATCH_INFERENCE_CONFIG_FIELD:
+                    // Strict: this is caller-supplied API input, so a typo is reported rather than ignored.
+                    batchInferenceConfig = BatchInferenceConfig.parse(parser, true);
                     break;
                 default:
                     parser.skipChildren();
@@ -551,7 +591,9 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
             guardrails,
             modelInterface,
             tenantId,
-            provisionedBy
+            provisionedBy,
+            modelId,
+            batchInferenceConfig
         );
     }
 
@@ -580,6 +622,8 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
         Map<String, String> modelInterface = null;
         String tenantId = null;
         String provisionedBy = null;
+        String modelId = null;
+        BatchInferenceConfig batchInferenceConfig = null;
 
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
@@ -589,6 +633,9 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
             switch (fieldName) {
                 case FUNCTION_NAME_FIELD:
                     functionName = FunctionName.from(parser.text().toUpperCase(Locale.ROOT));
+                    break;
+                case MLModel.MODEL_ID_FIELD:
+                    modelId = parser.text();
                     break;
                 case NAME_FIELD:
                     name = parser.text();
@@ -612,7 +659,7 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                     url = parser.text();
                     break;
                 case CONNECTOR_FIELD:
-                    connector = createConnector(parser);
+                    connector = createConnectorFromRequest(parser);
                     break;
                 case MODEL_CONTENT_HASH_VALUE_FIELD:
                     hashValue = parser.text();
@@ -673,6 +720,10 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                 case PROVISIONED_BY_FIELD:
                     provisionedBy = parser.textOrNull();
                     break;
+                case BATCH_INFERENCE_CONFIG_FIELD:
+                    // Strict: this is caller-supplied API input, so a typo is reported rather than ignored.
+                    batchInferenceConfig = BatchInferenceConfig.parse(parser, true);
+                    break;
                 default:
                     parser.skipChildren();
                     break;
@@ -703,7 +754,9 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
             guardrails,
             modelInterface,
             tenantId,
-            provisionedBy
+            provisionedBy,
+            modelId,
+            batchInferenceConfig
         );
     }
 }

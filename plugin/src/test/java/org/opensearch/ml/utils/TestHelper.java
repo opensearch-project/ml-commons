@@ -117,6 +117,12 @@ import com.google.common.collect.Sets;
 
 public class TestHelper {
 
+    /**
+     * OpenAI chat model used by tests that build OpenAI connectors. It is a reasoning model: send reasoning_effort none
+     * wherever temperature is set or function tools are called, and cap output with max_completion_tokens (max_tokens is rejected).
+     */
+    public static final String OPENAI_CHAT_MODEL = "gpt-6-luna";
+
     public static final Setting<Boolean> IS_ML_NODE_SETTING = Setting.boolSetting("node.ml", false, Setting.Property.NodeScope);
 
     public static final DiscoveryNodeRole ML_ROLE = new DiscoveryNodeRole("ml", "ml") {
@@ -359,7 +365,9 @@ public class TestHelper {
             + "        \"content_type\": \"application/json\",\n"
             + "        \"max_tokens\": 7,\n"
             + "        \"temperature\": 0,\n"
-            + "        \"model\": \"gpt-3.5-turbo-instruct\"\n"
+            + "        \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "    },\n"
             + "    \"credential\": {\n"
             + "        \"openAI_key\": \"xxxxxxxx\"\n"
@@ -368,11 +376,11 @@ public class TestHelper {
             + "        {\n"
             + "            \"action_type\": \"predict\",\n"
             + "            \"method\": \"POST\",\n"
-            + "            \"url\": \"https://${parameters.endpoint}/v1/completions\",\n"
+            + "            \"url\": \"https://${parameters.endpoint}/v1/chat/completions\",\n"
             + "            \"headers\": {\n"
             + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
             + "            },\n"
-            + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"prompt\\\": \\\"${parameters.prompt}\\\", \\\"max_tokens\\\": ${parameters.max_tokens}, \\\"temperature\\\": ${parameters.temperature} }\"\n"
+            + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}], \\\"max_completion_tokens\\\": ${parameters.max_tokens}, \\\"temperature\\\": ${parameters.temperature}, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
             + "        }\n"
             + "    ],\n"
             + "    \"access_mode\": \"public\"\n"
@@ -708,60 +716,6 @@ public class TestHelper {
         ThreadContext threadContext = new ThreadContext(settings);
         when(threadPool.getThreadContext()).thenReturn(threadContext);
         when(client.threadPool()).thenReturn(threadPool);
-    }
-
-    /**
-     * Resets McpStatelessServerHolder singleton state between tests.
-     * Uses reflection to clear static fields, ensuring clean test isolation.
-     * This method should be called in both @Before and @After methods of test classes
-     * that test McpStatelessServerHolder functionality.
-     * 
-     * This method is designed to be safe to call multiple times and will not throw exceptions,
-     * ensuring test cleanup is always possible even if the class structure changes.
-     */
-    public static void resetMcpStatelessServerHolder() {
-        try {
-            Class<?> holderClass = Class.forName("org.opensearch.ml.action.mcpserver.McpStatelessServerHolder");
-
-            // Reset initialized flag
-            try {
-                java.lang.reflect.Field initializedField = holderClass.getDeclaredField("initialized");
-                initializedField.setAccessible(true);
-                initializedField.set(null, false);
-            } catch (Exception e) {
-                // Field might not exist or be accessible - continue with other fields
-            }
-
-            // Reset server instance
-            try {
-                java.lang.reflect.Field serverField = holderClass.getDeclaredField("mcpStatelessAsyncServer");
-                serverField.setAccessible(true);
-                serverField.set(null, null);
-            } catch (Exception e) {
-                // Field might not exist or be accessible - continue with other fields
-            }
-
-            // Reset transport provider
-            try {
-                java.lang.reflect.Field providerField = holderClass.getDeclaredField("mcpStatelessServerTransportProvider");
-                providerField.setAccessible(true);
-                providerField.set(null, null);
-            } catch (Exception e) {
-                // Field might not exist or be accessible - continue with other fields
-            }
-
-            // Reset in-memory tools map
-            try {
-                java.lang.reflect.Field toolsField = holderClass.getDeclaredField("IN_MEMORY_MCP_TOOLS");
-                toolsField.setAccessible(true);
-                toolsField.set(null, new java.util.concurrent.ConcurrentHashMap<>());
-            } catch (Exception e) {
-                // Field might not exist or be accessible - continue
-            }
-        } catch (Exception e) {
-            // Class might not exist or be accessible - this is expected in some test environments
-            // Continue silently to ensure tests don't fail due to reflection issues
-        }
     }
 
     public static SearchResponse createSearchResponse(ToXContent toXContent, int size) throws IOException {
