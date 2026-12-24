@@ -21,6 +21,7 @@ import static org.opensearch.ml.engine.tools.QueryPlanningPromptTemplate.DEFAULT
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,6 +48,10 @@ import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.transport.client.Client;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonSyntaxException;
 import com.google.gson.reflect.TypeToken;
 
 import lombok.Getter;
@@ -93,6 +98,15 @@ public class QueryPlanningTool implements WithModelTool {
     private static final Set<String> AGENT_CONTEXT_EXCLUDED_PARAMS = Set
         .of(CHAT_HISTORY_FIELD, TOOLS_FIELD, INTERACTIONS_FIELD, TOOL_CONFIGS_FIELD);
     public static final String FALLBACK_QUERY_FIELD = "fallback_query";
+    public static final String FALLBACK_POLICY_FIELD = "fallback_policy";
+    /** The planned query is returned as is, including a bare match_all. This is the default. */
+    public static final String FALLBACK_POLICY_MATCH_ALL = "match_all";
+    /** A bare match_all is replaced with a multi_match on the question. */
+    public static final String FALLBACK_POLICY_LEXICAL = "lexical";
+    /** The {@code _name} of the replacement query, so a fallback can be told apart from a planned query. */
+    public static final String LEXICAL_FALLBACK_QUERY_NAME = "query_planning_lexical_fallback";
+    private static final String QUERY_KEY = "query";
+    private static final String MATCH_ALL_KEY = "match_all";
 
     @Getter
     private final String generationType;
@@ -100,6 +114,9 @@ public class QueryPlanningTool implements WithModelTool {
     private final String searchTemplates;
     @Getter
     private final String fallbackQuery;
+    @Setter
+    @Getter
+    private String fallbackPolicy = FALLBACK_POLICY_MATCH_ALL;
     @Setter
     @Getter
     private String name = TYPE;
@@ -273,13 +290,15 @@ public class QueryPlanningTool implements WithModelTool {
                     ActionListener<T> modelListener = ActionListener.wrap(r -> {
                         try {
                             String queryString = (String) r;
+                            StringSubstitutor substitutor = new StringSubstitutor(parameters, "${parameters.", "}");
+                            String defaultQueryString = substitutor.replace(effectiveFallbackQuery);
+                            String question = parameters.get(QUESTION_FIELD);
                             if (queryString == null || queryString.isBlank() || queryString.equals("null")) {
                                 log.debug("Model failed to generate the DSL query, returning the fallback query");
-                                StringSubstitutor substitutor = new StringSubstitutor(parameters, "${parameters.", "}");
-                                String defaultQueryString = substitutor.replace(effectiveFallbackQuery);
-                                listener.onResponse((T) defaultQueryString);
+                                listener.onResponse((T) applyFallbackPolicy(defaultQueryString, question, defaultQueryString));
                             } else {
-                                listener.onResponse((T) (outputParser != null ? outputParser.parse(queryString) : queryString));
+                                Object plannedQuery = outputParser != null ? outputParser.parse(queryString) : queryString;
+                                listener.onResponse((T) applyFallbackPolicy(plannedQuery, question, defaultQueryString));
                             }
                         } catch (Exception e) {
                             IllegalArgumentException parsingException = new IllegalArgumentException(
@@ -296,6 +315,83 @@ public class QueryPlanningTool implements WithModelTool {
         } catch (Exception e) {
             log.error("Failed to run QueryPlannerTool", e);
             listener.onFailure(e);
+        }
+    }
+
+    /**
+     * With the {@code lexical} policy, replaces a query that is only {@code match_all} with a {@code multi_match}
+     * on the question. A bare match_all is what the planner returns when it finds no field for the question,
+     * when the model returns nothing, and when no JSON can be extracted, and it ranks no document above another.
+     * The rest of the search body (size, _source) is kept. The multi_match names no fields, so it searches
+     * the index's {@code index.query.default_field}.
+     *
+     * A match_all with a {@code sort} or an aggregation is a planned query, not a failed plan: it is how
+     * "the 3 most expensive orders" or "orders per status" is answered. It is kept, unless the body is the
+     * fallback query itself, which is only ever returned when planning failed.
+     *
+     * @param fallbackQueryString the fallback query the model was told to return, with its parameters filled in
+     */
+    @SuppressWarnings("unchecked")
+    Object applyFallbackPolicy(Object plannedQuery, String question, String fallbackQueryString) {
+        // A blank question would match nothing, so match_all is kept for it
+        if (!FALLBACK_POLICY_LEXICAL.equals(fallbackPolicy) || question == null || question.isBlank()) {
+            return plannedQuery;
+        }
+        if (plannedQuery instanceof Map) {
+            Map<String, Object> body = (Map<String, Object>) plannedQuery;
+            if (!isFailedPlan(gson.toJsonTree(body), fallbackQueryString)) {
+                return plannedQuery;
+            }
+            Map<String, Object> replaced = new LinkedHashMap<>(body);
+            // Mutable like the parsed maps around it, in case a caller edits the query
+            Map<String, Object> multiMatch = new LinkedHashMap<>();
+            multiMatch.put(QUERY_KEY, question);
+            multiMatch.put("_name", LEXICAL_FALLBACK_QUERY_NAME);
+            Map<String, Object> lexical = new LinkedHashMap<>();
+            lexical.put("multi_match", multiMatch);
+            replaced.put(QUERY_KEY, lexical);
+            log.info("Query planning returned match_all, replacing it with a lexical query on the question");
+            return replaced;
+        }
+        if (plannedQuery instanceof String) {
+            try {
+                JsonElement parsed = JsonParser.parseString((String) plannedQuery);
+                if (!isFailedPlan(parsed, fallbackQueryString)) {
+                    return plannedQuery;
+                }
+                JsonObject body = parsed.getAsJsonObject();
+                JsonObject multiMatch = new JsonObject();
+                multiMatch.addProperty(QUERY_KEY, question);
+                multiMatch.addProperty("_name", LEXICAL_FALLBACK_QUERY_NAME);
+                JsonObject lexical = new JsonObject();
+                lexical.add("multi_match", multiMatch);
+                body.add(QUERY_KEY, lexical);
+                log.info("Query planning returned match_all, replacing it with a lexical query on the question");
+                return gson.toJson(body);
+            } catch (JsonSyntaxException e) {
+                return plannedQuery;
+            }
+        }
+        return plannedQuery;
+    }
+
+    /** Whether a search body is what the planner returns when it has no query for the question. */
+    private static boolean isFailedPlan(JsonElement parsed, String fallbackQueryString) {
+        if (!parsed.isJsonObject()) {
+            return false;
+        }
+        JsonObject body = parsed.getAsJsonObject();
+        JsonElement query = body.get(QUERY_KEY);
+        if (query == null || !query.isJsonObject() || query.getAsJsonObject().size() != 1 || !query.getAsJsonObject().has(MATCH_ALL_KEY)) {
+            return false;
+        }
+        if (!(body.has("sort") || body.has("aggs") || body.has("aggregations"))) {
+            return true;
+        }
+        try {
+            return fallbackQueryString != null && parsed.equals(JsonParser.parseString(fallbackQueryString));
+        } catch (JsonSyntaxException e) {
+            return false;
         }
     }
 
@@ -496,6 +592,16 @@ public class QueryPlanningTool implements WithModelTool {
             String fallbackQuery = params.containsKey(FALLBACK_QUERY_FIELD) ? (String) params.get(FALLBACK_QUERY_FIELD) : null;
 
             QueryPlanningTool queryPlanningTool = new QueryPlanningTool(type, queryGenerationTool, client, searchTemplates, fallbackQuery);
+
+            String fallbackPolicy = (String) params.get(FALLBACK_POLICY_FIELD);
+            if (fallbackPolicy != null && !fallbackPolicy.isEmpty()) {
+                if (!(FALLBACK_POLICY_MATCH_ALL.equals(fallbackPolicy) || FALLBACK_POLICY_LEXICAL.equals(fallbackPolicy))) {
+                    throw new IllegalArgumentException(
+                        "Invalid fallback policy: " + fallbackPolicy + ". The current supported policies are match_all and lexical."
+                    );
+                }
+                queryPlanningTool.setFallbackPolicy(fallbackPolicy);
+            }
 
             // Create parser with default extract_json processor + any custom processors
             queryPlanningTool.setOutputParser(createParserWithDefaultExtractJson(params));
