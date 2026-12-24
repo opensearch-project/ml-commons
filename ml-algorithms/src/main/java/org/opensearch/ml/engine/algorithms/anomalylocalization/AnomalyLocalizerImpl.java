@@ -107,6 +107,11 @@ public class AnomalyLocalizerImpl implements AnomalyLocalizer, Executable {
     @Override
     @SneakyThrows
     public void getLocalizationResults(AnomalyLocalizationInput input, ActionListener<AnomalyLocalizationOutput> listener) {
+        if (input.getAggregations() == null || input.getAggregations().isEmpty()) {
+            // With nothing to localize no search runs, so the listener would never be called.
+            listener.onFailure(new IllegalArgumentException("aggregations can't be empty"));
+            return;
+        }
         AnomalyLocalizationOutput output = new AnomalyLocalizationOutput();
         input.getAggregations().stream().forEach(agg -> localizeByBuckets(input, agg, output, notifyOnce(listener)));
     }

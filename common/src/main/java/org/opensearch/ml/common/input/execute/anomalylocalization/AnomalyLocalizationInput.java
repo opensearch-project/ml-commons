@@ -124,6 +124,18 @@ public class AnomalyLocalizationInput implements Input {
                     break;
             }
         }
+        if (indexName == null || indexName.isBlank()) {
+            throw new IllegalArgumentException(FIELD_INDEX_NAME + " can't be null or blank");
+        }
+        if (aggregations.isEmpty()) {
+            throw new IllegalArgumentException(FIELD_AGGREGATIONS + " can't be empty");
+        }
+        if (minTimeInterval <= 0) {
+            throw new IllegalArgumentException(FIELD_MIN_TIME_INTERVAL + " must be positive");
+        }
+        if (numOutputs <= 0) {
+            throw new IllegalArgumentException(FIELD_NUM_OUTPUTS + " must be positive");
+        }
         return new AnomalyLocalizationInput(
             indexName,
             attributeFieldNames,

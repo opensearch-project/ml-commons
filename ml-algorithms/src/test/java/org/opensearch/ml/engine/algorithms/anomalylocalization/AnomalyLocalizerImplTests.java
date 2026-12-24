@@ -17,6 +17,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
@@ -325,6 +326,28 @@ public class AnomalyLocalizerImplTests {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(outputListener).onFailure(argumentCaptor.capture());
         assertEquals(IndexNotFoundException.class, argumentCaptor.getValue().getClass());
+    }
+
+    @Test
+    public void testGetLocalizedResultsGivenNoAggregations() {
+        input = new AnomalyLocalizationInput(
+            indexName,
+            Arrays.asList(attributeFieldNameOne),
+            Collections.emptyList(),
+            timeFieldName,
+            startTime,
+            endTime,
+            minTimeInterval,
+            numOutput,
+            Optional.empty(),
+            Optional.empty()
+        );
+        anomalyLocalizer.getLocalizationResults(input, outputListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(outputListener).onFailure(argumentCaptor.capture());
+        assertEquals(IllegalArgumentException.class, argumentCaptor.getValue().getClass());
+        assertEquals("aggregations can't be empty", argumentCaptor.getValue().getMessage());
+        verifyNoInteractions(client);
     }
 
     @Test
