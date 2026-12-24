@@ -107,6 +107,7 @@ POST /_plugins/_ml/connectors/_create
     "session_token": "<PLEASE ADD YOUR AWS SESSION TOKEN HERE>"
   },
   "parameters": {
+    "region": "us-west-2",
     "service_name": "bedrock",
     "bedrock_model_id":"<PLEASE ADD YOUR BEDROCK MODEL ID HERE>"
   },
@@ -164,6 +165,10 @@ POST /_plugins/_ml/models/<model_id>/_predict
 {
   "parameters": {
     "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
       {
         "role": "user",
         "content": "Explain how bees can fly"
