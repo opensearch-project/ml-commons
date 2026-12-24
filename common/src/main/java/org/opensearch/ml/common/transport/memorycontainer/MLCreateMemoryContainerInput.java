@@ -62,6 +62,9 @@ public class MLCreateMemoryContainerInput implements ToXContentObject, Writeable
         if (name == null) {
             throw new IllegalArgumentException("name is null");
         }
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("name can't be blank");
+        }
         this.name = name;
         this.description = description;
         if (configuration == null) {
