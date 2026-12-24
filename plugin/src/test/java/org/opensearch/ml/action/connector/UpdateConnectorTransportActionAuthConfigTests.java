@@ -63,6 +63,10 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.Version;
 import org.opensearch.action.DocWriteResponse;
+import org.opensearch.action.get.GetRequest;
+import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchResponseSections;
@@ -74,9 +78,11 @@ import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorProtocols;
 import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
@@ -92,6 +98,7 @@ import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.utils.ConnectorProtocolValidator;
+import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
@@ -277,6 +284,39 @@ public class UpdateConnectorTransportActionAuthConfigTests extends OpenSearchTes
         }).when(mlIndicesHandler).initMLConnectorIndex(isA(ActionListener.class));
     }
 
+    /**
+     * An update that sets a credential writes the whole connector, so the stored credential is replaced rather than merged:
+     * the connector is read again and the put is gated on its seq_no and primary_term.
+     */
+    private void stubWholeDocumentWrite() {
+        GetResult stored = new GetResult(ML_CONNECTOR_INDEX, CONNECTOR_ID, 5, 1, 1, true, new BytesArray("{}"), null, null);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(new GetResponse(stored));
+            return null;
+        }).when(client).get(any(GetRequest.class), isA(ActionListener.class));
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onResponse(new IndexResponse(new ShardId(new Index("indexName", "uuid"), 1), CONNECTOR_ID, 6, 1, 2, false));
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+    }
+
+    private JsonNode wholeWrittenDocument() throws IOException {
+        ArgumentCaptor<PutDataObjectRequest> captor = ArgumentCaptor.forClass(PutDataObjectRequest.class);
+        verify(sdkClient).putDataObjectAsync(captor.capture());
+        verify(sdkClient, never()).updateDataObjectAsync(any(UpdateDataObjectRequest.class));
+        assertEquals(ML_CONNECTOR_INDEX, captor.getValue().index());
+        return documentOf(captor.getValue().dataObject());
+    }
+
+    private void assertWholeDocumentWritten() {
+        verify(actionListener, never()).onFailure(any());
+        ArgumentCaptor<UpdateResponse> captor = ArgumentCaptor.forClass(UpdateResponse.class);
+        verify(actionListener).onResponse(captor.capture());
+        assertEquals(DocWriteResponse.Result.UPDATED, captor.getValue().getResult());
+    }
+
     private JsonNode writtenDocument() throws IOException {
         ArgumentCaptor<UpdateDataObjectRequest> captor = ArgumentCaptor.forClass(UpdateDataObjectRequest.class);
         verify(sdkClient).updateDataObjectAsync(captor.capture());
@@ -381,10 +421,11 @@ public class UpdateConnectorTransportActionAuthConfigTests extends OpenSearchTes
     public void testCredentialUpdate_encryptsEachSuppliedValueOnce() throws IOException {
         stubStored(storedWithCredential(fullOauth2()));
         stubRequest(authUpdate(OAuth2AuthConfig.NONE, Map.of(SECRET_KEY, "p1", "other", "p2")));
+        stubWholeDocumentWrite();
 
         execute();
 
-        assertSucceeded();
+        assertWholeDocumentWritten();
         ArgumentCaptor<List<String>> encrypted = ArgumentCaptor.forClass(List.class);
         verify(mlEngine, times(1)).encrypt(encrypted.capture(), any(), any());
         List<String> values = encrypted.getValue();
@@ -392,7 +433,7 @@ public class UpdateConnectorTransportActionAuthConfigTests extends OpenSearchTes
         assertEquals(1, Collections.frequency(values, "p1"));
         assertEquals(1, Collections.frequency(values, "p2"));
         assertFalse(values.contains(STORED_CIPHERTEXT));
-        JsonNode credential = writtenDocument().get("credential");
+        JsonNode credential = wholeWrittenDocument().get("credential");
         assertNotNull(credential);
         assertNotEquals("p1", credential.get(SECRET_KEY).stringValue());
     }
@@ -471,11 +512,12 @@ public class UpdateConnectorTransportActionAuthConfigTests extends OpenSearchTes
         when(mlFeatureEnabledSetting.isConnectorAuthEnabled()).thenReturn(true);
         stubStored(http(OAuth2AuthConfig.NONE));
         stubRequest(authUpdate(oauth2(), Map.of(SECRET_KEY, "p")));
+        stubWholeDocumentWrite();
 
         execute();
 
-        assertSucceeded();
-        assertEquals(documentOf(oauth2()), writtenDocument().get("auth_config"));
+        assertWholeDocumentWritten();
+        assertEquals(documentOf(oauth2()), wholeWrittenDocument().get("auth_config"));
     }
 
     @Test
