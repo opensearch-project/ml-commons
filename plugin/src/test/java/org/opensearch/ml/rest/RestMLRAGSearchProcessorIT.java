@@ -23,19 +23,28 @@ import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
 import static org.opensearch.ml.utils.TestHelper.makeRequest;
 import static org.opensearch.ml.utils.TestHelper.toHttpEntity;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.message.BasicHeader;
+import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.utils.TestHelper;
@@ -43,6 +52,7 @@ import org.opensearch.searchpipelines.questionanswering.generative.llm.LlmIOUtil
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.sun.net.httpserver.HttpServer;
 
 public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
 
@@ -290,6 +300,23 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    ]\n"
         + "}";
 
+    private static final String MOCK_LLM_CONNECTOR_BLUEPRINT = "{\n"
+        + "    \"name\": \"Mock LLM Connector\",\n"
+        + "    \"version\": 1,\n"
+        + "    \"protocol\": \"http\",\n"
+        + "    \"credential\": {\n"
+        + "        \"key\": \"unused\"\n"
+        + "    },\n"
+        + "    \"actions\": [\n"
+        + "        {\n"
+        + "            \"action_type\": \"predict\",\n"
+        + "            \"method\": \"POST\",\n"
+        + "            \"url\": \"http://127.0.0.1:%d/v1/chat/completions\",\n"
+        + "            \"request_body\": \"{ \\\"messages\\\": ${parameters.messages} }\"\n"
+        + "        }\n"
+        + "    ]\n"
+        + "}";
+
     private static final String PIPELINE_TEMPLATE = "{\n"
         + "  \"response_processors\": [\n"
         + "    {\n"
@@ -481,6 +508,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
     private static final String ML_RAG_REMOTE_MODEL_GROUP = "rag_remote_model_group";
 
     private static boolean initialSleepDone = false;
+
+    private HttpServer mockLlm;
+    private final List<List<Map<String, Object>>> llmRequests = new CopyOnWriteArrayList<>();
 
     // "client" gets initialized by the test framework at the instance level
     // so we perform this per test case, not via @BeforeClass.
@@ -1193,6 +1223,112 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         // TODO handle errors such as throttling
         String answer = (String) rag.get("answer");
         assertNotNull(answer);
+    }
+
+    public void testFollowUpTurnUsesHistory() throws Exception {
+        setUpMockLlm();
+        String conversationId = createConversation("test_follow_up");
+
+        searchWithConversation("who is lincoln", conversationId);
+        searchWithConversation("where was he born", conversationId);
+
+        assertEquals(2, llmRequests.size());
+        assertEquals(List.of("system", "user"), roles(llmRequests.get(0)));
+        List<Map<String, Object>> messages = llmRequests.get(1);
+        assertEquals(List.of("system", "user", "assistant", "user"), roles(messages));
+        assertTrue(messages.get(1).toString().contains("who is lincoln"));
+        assertTrue(messages.get(2).toString().contains("answer 1"));
+        assertTrue(messages.get(3).toString().contains("where was he born"));
+    }
+
+    public void testRagStoresMessageInMemory() throws Exception {
+        setUpMockLlm();
+        String conversationId = createConversation("test_stored_message");
+
+        Map ext = (Map) searchWithConversation("who is lincoln", conversationId).get("ext");
+        Map rag = (Map) ext.get("retrieval_augmented_generation");
+
+        Response response = makeRequest(client(), "GET", "/_plugins/_ml/memory/" + conversationId + "/messages", null, "", null);
+        List<Map> messages = (List<Map>) parseResponseToMap(response).get("messages");
+        assertEquals(1, messages.size());
+        Map message = messages.get(0);
+        assertEquals(rag.get("message_id"), message.get("message_id"));
+        assertEquals("who is lincoln", message.get("input"));
+        assertEquals("answer 1", message.get("response"));
+        assertEquals("retrieval_augmented_generation", message.get("origin"));
+        String metadata = (String) ((Map) message.get("additional_info")).get("metadata");
+        assertEquals(testDocs.size(), gson.fromJson(metadata, List.class).size());
+    }
+
+    public void testInvalidMemoryIdFails() throws Exception {
+        setUpMockLlm();
+        searchWithConversation("who is lincoln", createConversation("test_valid_memory"));
+
+        ResponseException e = expectThrows(ResponseException.class, () -> searchWithConversation("who is lincoln", "no_such_memory"));
+
+        assertEquals(404, e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains("Memory [no_such_memory] not found"));
+        // Only the valid search reached the LLM.
+        assertEquals(1, llmRequests.size());
+    }
+
+    // Starts a mock LLM that records each request and answers "answer 1", "answer 2", ..., and a RAG pipeline that uses it.
+    private void setUpMockLlm() throws Exception {
+        Assume
+            .assumeFalse(
+                "Containerized node cannot reach the test-JVM loopback mock LLM",
+                "docker-cluster".equals(System.getProperty("tests.clustername"))
+            );
+        mockLlm = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        mockLlm.createContext("/", exchange -> {
+            String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            llmRequests.add((List<Map<String, Object>>) gson.fromJson(request, Map.class).get("messages"));
+            String answer = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"answer " + llmRequests.size() + "\"}}]}";
+            byte[] body = answer.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        mockLlm.start();
+        updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", List.of("^http://127\\.0\\.0\\.1:.*$"));
+        updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", true);
+
+        String connector = String.format(Locale.ROOT, MOCK_LLM_CONNECTOR_BLUEPRINT, mockLlm.getAddress().getPort());
+        PipelineParameters pipelineParameters = new PipelineParameters();
+        pipelineParameters.tag = "testRagWithMemory";
+        pipelineParameters.description = "desc";
+        pipelineParameters.modelId = registerRemoteModel(connector, "mock LLM", true);
+        pipelineParameters.systemPrompt = "You are a helpful assistant";
+        pipelineParameters.userInstructions = "none";
+        pipelineParameters.context_field = "text";
+        createSearchPipeline("pipeline_test", pipelineParameters);
+        makeRequest(client(), "POST", INDEX_NAME + "/_refresh", null, "", null);
+    }
+
+    @After
+    public void stopMockLlm() throws IOException {
+        if (mockLlm != null) {
+            mockLlm.stop(0);
+            updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", null);
+            updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", null);
+        }
+    }
+
+    private Map searchWithConversation(String question, String conversationId) throws Exception {
+        SearchRequestParameters requestParameters = new SearchRequestParameters();
+        requestParameters.source = "text";
+        requestParameters.match = "lincoln";
+        requestParameters.llmModel = "mock-llm";
+        requestParameters.llmQuestion = question;
+        requestParameters.contextSize = 5;
+        requestParameters.interactionSize = 5;
+        requestParameters.timeout = 60;
+        requestParameters.conversationId = conversationId;
+        return parseResponseToMap(performSearch(INDEX_NAME, "pipeline_test", 5, requestParameters));
+    }
+
+    private static List<Object> roles(List<Map<String, Object>> messages) {
+        return messages.stream().map(message -> message.get("role")).toList();
     }
 
     private Response createSearchPipeline(String pipeline, PipelineParameters parameters) throws Exception {
