@@ -6,6 +6,7 @@
 package org.opensearch.ml.common.input.execute.anomalylocalization;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -88,6 +89,51 @@ public class AnomalyLocalizationInputTests {
         AnomalyLocalizationInput newInput = AnomalyLocalizationInput.parse(parser);
 
         assertEquals(input, newInput);
+    }
+
+    private static final String VALID_FIELDS =
+        "\"attribute_field_names\":[\"host\"],\"time_field_name\":\"t\",\"start_time\":0,\"end_time\":10";
+    private static final String AGGREGATIONS = "\"aggregations\":[{\"sum\":{\"sum\":{\"field\":\"v\"}}}]";
+
+    private static AnomalyLocalizationInput parseJson(String json) throws Exception {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                json
+            );
+        parser.nextToken();
+        return AnomalyLocalizationInput.parse(parser);
+    }
+
+    private static void assertRejected(String json, String message) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parseJson(json));
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    public void testParseRejectsMissingOrEmptyAggregations() {
+        String rest = "\"index_name\":\"idx\"," + VALID_FIELDS + ",\"min_time_interval\":1,\"num_outputs\":2";
+        assertRejected("{" + rest + "}", "aggregations can't be empty");
+        assertRejected("{" + rest + ",\"aggregations\":[]}", "aggregations can't be empty");
+        assertRejected("{}", "index_name can't be null or blank");
+    }
+
+    @Test
+    public void testParseRejectsMissingOrBlankIndexName() {
+        String rest = VALID_FIELDS + "," + AGGREGATIONS + ",\"min_time_interval\":1,\"num_outputs\":2";
+        assertRejected("{" + rest + "}", "index_name can't be null or blank");
+        assertRejected("{\"index_name\":\" \"," + rest + "}", "index_name can't be null or blank");
+    }
+
+    @Test
+    public void testParseRejectsNonPositiveMinTimeIntervalAndNumOutputs() {
+        String rest = "\"index_name\":\"idx\"," + VALID_FIELDS + "," + AGGREGATIONS;
+        assertRejected("{" + rest + ",\"num_outputs\":2}", "min_time_interval must be positive");
+        assertRejected("{" + rest + ",\"min_time_interval\":0,\"num_outputs\":2}", "min_time_interval must be positive");
+        assertRejected("{" + rest + ",\"min_time_interval\":1}", "num_outputs must be positive");
+        assertRejected("{" + rest + ",\"min_time_interval\":1,\"num_outputs\":-1}", "num_outputs must be positive");
     }
 
     @Test
