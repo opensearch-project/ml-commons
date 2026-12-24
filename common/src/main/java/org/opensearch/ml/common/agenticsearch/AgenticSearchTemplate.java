@@ -128,6 +128,34 @@ public class AgenticSearchTemplate implements ToXContentObject, Writeable {
         return builder;
     }
 
+    /**
+     * Reads a string field at the parser's current token. An explicit null is read as absent; an object or array is rejected.
+     */
+    public static String parseStringField(XContentParser parser, String fieldName) throws IOException {
+        XContentParser.Token token = parser.currentToken();
+        if (token == XContentParser.Token.VALUE_NULL) {
+            return null;
+        }
+        if (!token.isValue()) {
+            throw new IllegalArgumentException("'" + fieldName + "' must be a string");
+        }
+        return parser.text();
+    }
+
+    /**
+     * Reads {@code param_schema} at the parser's current token. An explicit null is read as absent; anything but an object is rejected.
+     */
+    public static Map<String, Object> parseParamSchema(XContentParser parser) throws IOException {
+        XContentParser.Token token = parser.currentToken();
+        if (token == XContentParser.Token.VALUE_NULL) {
+            return null;
+        }
+        if (token != XContentParser.Token.START_OBJECT) {
+            throw new IllegalArgumentException("'" + PARAM_SCHEMA_FIELD + "' must be an object");
+        }
+        return parser.map();
+    }
+
     public static AgenticSearchTemplate parse(XContentParser parser) throws IOException {
         String templateId = null;
         String indexBinding = null;
@@ -147,16 +175,16 @@ public class AgenticSearchTemplate implements ToXContentObject, Writeable {
 
             switch (fieldName) {
                 case TEMPLATE_ID_FIELD:
-                    templateId = parser.text();
+                    templateId = parseStringField(parser, TEMPLATE_ID_FIELD);
                     break;
                 case INDEX_BINDING_FIELD:
-                    indexBinding = parser.text();
+                    indexBinding = parseStringField(parser, INDEX_BINDING_FIELD);
                     break;
                 case DESCRIPTION_FIELD:
-                    description = parser.text();
+                    description = parseStringField(parser, DESCRIPTION_FIELD);
                     break;
                 case PARAM_SCHEMA_FIELD:
-                    paramSchema = parser.map();
+                    paramSchema = parseParamSchema(parser);
                     break;
                 case CREATED_TIME_FIELD:
                     createdTime = Instant.ofEpochMilli(parser.longValue());
@@ -165,7 +193,7 @@ public class AgenticSearchTemplate implements ToXContentObject, Writeable {
                     lastUpdatedTime = Instant.ofEpochMilli(parser.longValue());
                     break;
                 case CREATED_BY_FIELD:
-                    createdBy = parser.text();
+                    createdBy = parseStringField(parser, CREATED_BY_FIELD);
                     break;
                 default:
                     parser.skipChildren();
