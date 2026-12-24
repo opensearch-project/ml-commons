@@ -6,6 +6,18 @@ The v2 API uses the OpenAI-compatible messages format (`messages` array with `ro
 
 > **Note:** `supports_structured_output: true` enables JSON schema enforcement for agentic memory fact extraction. See [connector action parameters](../tutorials/remote_inference.md#connector) for details.
 
+## Available models
+
+| Model               | Model ID                      | Notes                                       |
+|---------------------|-------------------------------|---------------------------------------------|
+| Command A+          | `command-a-plus-05-2026`      | Newest Command model, used in the examples  |
+| Command A Reasoning | `command-a-reasoning-08-2025` | Reasoning model, see the note below         |
+| Command R7B         | `command-r7b-12-2024`         | Small and fast                              |
+
+To use another model, set the `model` parameter to its model ID. See [Cohere models](https://docs.cohere.com/docs/models) for the full list.
+
+Command A Reasoning thinks before it answers by default, so `message.content` starts with a `thinking` block. To turn thinking off, add `\"thinking\": {\"type\": \"disabled\"}` to `request_body`. See [Reasoning](https://docs.cohere.com/docs/reasoning).
+
 ## 1. Add connector endpoint to trusted URLs
 
 ```json
@@ -32,7 +44,7 @@ POST /_plugins/_ml/connectors/_create
     "cohere_key": "<ENTER_COHERE_API_KEY_HERE>"
   },
   "parameters": {
-    "model": "command-r-plus"
+    "model": "command-a-plus-05-2026"
   },
   "actions": [
     {
@@ -75,6 +87,10 @@ POST /_plugins/_ml/models/<MODEL_ID>/_predict
 {
   "parameters": {
     "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
       {
         "role": "user",
         "content": "What is OpenSearch?"
