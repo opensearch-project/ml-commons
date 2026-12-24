@@ -26,7 +26,6 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createMemoryP
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createTools;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.extractStatusCode;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getCurrentDateTime;
-import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMcpToolSpecs;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMlToolSpecs;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.logModelInvocationFailure;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.sanitizeForLogging;
@@ -471,12 +470,24 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         FunctionCalling functionCalling
     ) {
         List<MLToolSpec> toolSpecs = getMlToolSpecs(mlAgent, allParams);
+        // Completes the run at most once, whichever path reports first.
+        ActionListener<Object> runListener = ActionListener.notifyOnce(finalListener);
+        String agentId = allParams.get(AGENT_ID_LOG_FIELD);
 
-        // Create a common method to handle both success and failure cases
-        Consumer<List<MLToolSpec>> processTools = (allToolSpecs) -> {
+        // Create a common method to handle both success and failure cases. The result is null if MCP loading itself failed.
+        Consumer<AgentUtils.McpToolLoadResult> processTools = mcpResult -> {
+            if (mcpResult != null) {
+                toolSpecs.addAll(mcpResult.getToolSpecs());
+            }
             Map<String, Tool> tools = new HashMap<>();
             Map<String, MLToolSpec> toolSpecMap = new HashMap<>();
-            createTools(toolFactories, allParams, allToolSpecs, tools, toolSpecMap, mlAgent);
+            createTools(toolFactories, allParams, toolSpecs, tools, toolSpecMap, mlAgent);
+            // Checked on the created tools, which include the MCP tools that did load.
+            Exception failure = mcpResult == null ? null : AgentUtils.mcpLoadFailure(mcpResult, tools.isEmpty(), agentId);
+            if (failure != null) {
+                runListener.onFailure(failure);
+                return;
+            }
             addToolsToPrompt(tools, allParams);
 
             AtomicInteger traceNumber = new AtomicInteger(0);
@@ -489,20 +500,43 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                 conversationId,
                 0,
                 traceNumber,
-                finalListener,
+                runListener,
                 functionCalling,
                 tokenTracker
             );
         };
 
-        // Fetch MCP tools and handle both success and failure cases
-        getMcpToolSpecs(mlAgent, client, sdkClient, encryptor, ActionListener.wrap(mcpTools -> {
-            toolSpecs.addAll(mcpTools);
-            processTools.accept(toolSpecs);
-        }, e -> {
-            log.warn("Failed to get MCP tools, continuing with base tools only", e);
-            processTools.accept(toolSpecs);
-        }));
+        // Fetch MCP tools and handle both success and failure cases. Not ActionListener.wrap: an exception from
+        // the run would reach onFailure and start it again.
+        loadMcpTools(mlAgent, new ActionListener<>() {
+            @Override
+            public void onResponse(AgentUtils.McpToolLoadResult result) {
+                runSafely(result);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                // Not expected: per-connector failures arrive in the result. Continue with base tools, as before.
+                log.warn("Failed to get MCP tools, continuing with base tools only. agentId={}", agentId, e);
+                runSafely(null);
+            }
+
+            // This runs inside the MCP loader's callback: a throw that escaped would go back to the loader,
+            // which can't complete the run, so the request would hang.
+            private void runSafely(AgentUtils.McpToolLoadResult result) {
+                try {
+                    processTools.accept(result);
+                } catch (Throwable t) {
+                    log.error("Failed to run the agent. agentId={}", agentId, t);
+                    runListener.onFailure(t instanceof Exception e ? e : new RuntimeException("Failed to run the agent", t));
+                }
+            }
+        });
+    }
+
+    /** Loads the agent's MCP tools, reporting per-connector failures. Protected so tests can stub it. */
+    protected void loadMcpTools(MLAgent mlAgent, ActionListener<AgentUtils.McpToolLoadResult> listener) {
+        AgentUtils.getMcpToolSpecsWithFailures(mlAgent, client, sdkClient, encryptor, listener);
     }
 
     private void executePlanningLoop(
