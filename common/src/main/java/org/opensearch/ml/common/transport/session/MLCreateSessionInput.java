@@ -24,6 +24,7 @@ import org.opensearch.core.common.io.stream.Writeable;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.Getter;
@@ -180,16 +181,16 @@ public class MLCreateSessionInput implements ToXContentObject, Writeable {
                     summary = parser.text();
                     break;
                 case METADATA_FIELD:
-                    metadata = parser.map();
+                    metadata = ParserUtils.parseObject(parser);
                     break;
                 case AGENTS_FIELD:
-                    agents = parser.map();
+                    agents = ParserUtils.parseObject(parser);
                     break;
                 case ADDITIONAL_INFO_FIELD:
-                    additionalInfo = parser.map();
+                    additionalInfo = ParserUtils.parseObject(parser);
                     break;
                 case NAMESPACE_FIELD:
-                    namespace = parser.mapStrings();
+                    namespace = ParserUtils.parseStringObject(parser);
                     break;
                 case TENANT_ID_FIELD:
                     tenantId = parser.text();
