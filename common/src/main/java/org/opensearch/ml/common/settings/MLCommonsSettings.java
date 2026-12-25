@@ -390,6 +390,9 @@ public final class MLCommonsSettings {
             Setting.Property.NodeScope,
             Setting.Property.Dynamic
         );
+    public static final String ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE =
+        "Index insight feature is not enabled yet. To enable, please update the setting "
+            + ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.getKey();
 
     /** Feature Flag setting for conversational memory */
     public static final Setting<Boolean> ML_COMMONS_MEMORY_FEATURE_ENABLED = Setting
