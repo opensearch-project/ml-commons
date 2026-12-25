@@ -29,10 +29,10 @@ dependencies {
     implementation ("org.jetbrains.kotlin:kotlin-stdlib:${kotlin_version}")
     implementation group: 'org.apache.commons', name: 'commons-text', version: '1.14.0'
     implementation group: 'org.reflections', name: 'reflections', version: '0.9.12'
-    implementation group: 'org.tribuo', name: 'tribuo-clustering-kmeans', version: '4.2.1'
-    implementation group: 'org.tribuo', name: 'tribuo-regression-sgd', version: '4.2.1'
-    implementation group: 'org.tribuo', name: 'tribuo-anomaly-libsvm', version: '4.2.1'
-    implementation group: 'org.tribuo', name: 'tribuo-classification-sgd', version: '4.2.1'
+    implementation group: 'org.tribuo', name: 'tribuo-clustering-kmeans', version: '4.3.2'
+    implementation group: 'org.tribuo', name: 'tribuo-regression-sgd', version: '4.3.2'
+    implementation group: 'org.tribuo', name: 'tribuo-anomaly-libsvm', version: '4.3.2'
+    implementation group: 'org.tribuo', name: 'tribuo-classification-sgd', version: '4.3.2'
     implementation group: 'commons-io', name: 'commons-io', version: '2.15.1'
     implementation 'software.amazon.randomcutforest:randomcutforest-parkservices:3.0-rc3'
     implementation 'software.amazon.randomcutforest:randomcutforest-core:3.0-rc3'
@@ -42,6 +42,7 @@ dependencies {
     implementation group: 'io.protostuff', name: 'protostuff-collectionschema', version: '1.8.0'
     testImplementation group: 'junit', name: 'junit', version: '4.13.2'
     testImplementation group: 'org.mockito', name: 'mockito-core', version: '5.15.2'
+    testImplementation group: 'org.apache.commons', name: 'commons-math3', version: '3.6.1'
     // io.grpc.Context for the Google auth library's token request path in tests; at runtime it comes from the
     // transport-grpc module (see the google-auth-library-oauth2-http exclusion below).
     testImplementation "io.grpc:grpc-api:${versions.grpc}"
@@ -130,6 +131,8 @@ configurations.all {
     resolutionStrategy.force 'com.google.protobuf:protobuf-java:3.25.5'
     resolutionStrategy.force 'org.apache.commons:commons-compress:1.26.0'
     resolutionStrategy.force group: 'software.amazon.awssdk', name:'bom', version:"${versions.aws}"
+    resolutionStrategy.force 'org.jline:jline-reader:3.30.17'
+    resolutionStrategy.force 'org.jline:jline-builtins:3.30.17'
 }
 
 jacocoTestReport {
