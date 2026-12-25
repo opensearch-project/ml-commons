@@ -110,6 +110,42 @@ public class MLRateLimiterTest {
     }
 
     @Test
+    public void parseInputRejectsLimitThatIsNotPositiveAndFinite() throws Exception {
+        for (String limit : new String[] { "0", "0.0", "NaN", "Infinity" }) {
+            String input = "{\"limit\":\"" + limit + "\",\"unit\":\"SECONDS\"}";
+            OpenSearchParseException e = org.junit.Assert
+                .assertThrows(limit, OpenSearchParseException.class, () -> MLRateLimiter.parseInput(createParser(input)));
+            assertEquals("Limit field must be a positive number.", e.getMessage());
+        }
+    }
+
+    @Test
+    public void parseInputAcceptsPositiveLimit() throws Exception {
+        MLRateLimiter rateLimiter = MLRateLimiter.parseInput(createParser("{\"limit\":\"0.5\",\"unit\":\"SECONDS\"}"));
+        assertEquals("0.5", rateLimiter.getLimit());
+        assertEquals(TimeUnit.SECONDS, rateLimiter.getUnit());
+    }
+
+    @Test
+    public void validateLimitAcceptsMissingLimit() {
+        MLRateLimiter.builder().unit(TimeUnit.SECONDS).build().validateLimit();
+    }
+
+    @Test
+    public void validateLimitRejectsNonNumericLimit() {
+        MLRateLimiter rateLimiter = MLRateLimiter.builder().limit("abc").unit(TimeUnit.SECONDS).build();
+        OpenSearchParseException e = org.junit.Assert.assertThrows(OpenSearchParseException.class, rateLimiter::validateLimit);
+        assertEquals("Limit field must be a positive number.", e.getMessage());
+    }
+
+    @Test
+    public void parseStillReadsStoredZeroLimit() throws Exception {
+        // Stored models and controllers are read with parse, so one saved before the check stays readable.
+        MLRateLimiter rateLimiter = MLRateLimiter.parse(createParser("{\"limit\":\"0\",\"unit\":\"SECONDS\"}"));
+        assertEquals("0", rateLimiter.getLimit());
+    }
+
+    @Test
     public void parseWithNullField() throws Exception {
         exceptionRule.expect(IllegalStateException.class);
         final String expectedInputStrWithNullField = "{\"limit\":\"1\",\"unit\":null}";
@@ -208,6 +244,18 @@ public class MLRateLimiterTest {
         assertTrue(MLRateLimiter.isDeployRequiredAfterUpdate(rateLimiterWithNumber, rateLimiterWithUnit));
         assertFalse(MLRateLimiter.isDeployRequiredAfterUpdate(rateLimiterWithUnit, rateLimiterWithUnit2));
         assertFalse(MLRateLimiter.isDeployRequiredAfterUpdate(rateLimiterWithNumber, rateLimiterWithNumber2));
+    }
+
+    private XContentParser createParser(String input) throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                LoggingDeprecationHandler.INSTANCE,
+                input
+            );
+        parser.nextToken();
+        return parser;
     }
 
     private void testParseFromJsonString(String expectedInputStr, Consumer<MLRateLimiter> verify) throws Exception {

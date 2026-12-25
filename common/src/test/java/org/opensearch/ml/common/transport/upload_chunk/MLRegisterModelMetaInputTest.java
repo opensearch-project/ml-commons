@@ -18,6 +18,7 @@ import java.util.function.Function;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.opensearch.OpenSearchParseException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentType;
@@ -224,6 +225,17 @@ public class MLRegisterModelMetaInputTest {
         parser.nextToken();
         MLRegisterModelMetaInput parsedInput = MLRegisterModelMetaInput.parse(parser);
         assertEquals("text_embedding_v1", parsedInput.getModelId());
+    }
+
+    @Test
+    public void parse_ZeroRateLimiterLimit_IsRejected() throws Exception {
+        String json = "{\"name\":\"Model Name\",\"function_name\":\"BATCH_RCF\",\"rate_limiter\":{\"limit\":\"0\",\"unit\":\"SECONDS\"}}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json);
+        parser.nextToken();
+        OpenSearchParseException e = assertThrows(OpenSearchParseException.class, () -> MLRegisterModelMetaInput.parse(parser));
+        assertEquals("Limit field must be a positive number.", e.getMessage());
     }
 
     @Test

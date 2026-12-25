@@ -22,6 +22,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 
+import org.opensearch.OpenSearchParseException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
@@ -359,6 +360,14 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             || (updateModelInput.getBatchInferenceConfig() != null);
         if (MLRateLimiter.updateValidityPreCheck(mlModel.getRateLimiter(), updateModelInput.getRateLimiter())) {
             MLRateLimiter updatedRateLimiterConfig = MLRateLimiter.update(mlModel.getRateLimiter(), updateModelInput.getRateLimiter());
+            // The request's own limit was checked when it was parsed, but a partial update keeps the stored one: a
+            // model saved with a zero limit before that check would get it back, and then fail to deploy.
+            try {
+                updatedRateLimiterConfig.validateLimit();
+            } catch (OpenSearchParseException e) {
+                wrappedListener.onFailure(e);
+                return;
+            }
             updateModelInput.setRateLimiter(updatedRateLimiterConfig);
             // An un-constructable updatedRateLimiterConfig does not require predictor to be re-deployed.
             isPredictorUpdate = isPredictorUpdate || (updatedRateLimiterConfig.isValid());
