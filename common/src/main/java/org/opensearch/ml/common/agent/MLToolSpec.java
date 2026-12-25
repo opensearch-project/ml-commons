@@ -217,6 +217,7 @@ public class MLToolSpec implements ToXContentObject {
                     break;
                 case RUN_TIME_RESOURCES_FIELD:
                     runtimeResources = ParserUtils.parseObject(parser);
+                    break;
                 default:
                     parser.skipChildren();
                     break;
