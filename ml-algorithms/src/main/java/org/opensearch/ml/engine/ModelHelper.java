@@ -76,7 +76,6 @@ public class ModelHelper {
         ActionListener<MLRegisterModelInput> listener
     ) {
         String modelName = registerModelInput.getModelName();
-        FunctionName algorithm = registerModelInput.getFunctionName();
         String version = registerModelInput.getVersion();
         MLModelFormat modelFormat = registerModelInput.getModelFormat();
         Boolean isHidden = registerModelInput.getIsHidden();
@@ -84,6 +83,7 @@ public class ModelHelper {
         String[] modelNodeIds = registerModelInput.getModelNodeIds();
         String modelGroupId = registerModelInput.getModelGroupId();
         MLDeploySetting mlDeploySetting = registerModelInput.getDeploySetting();
+        String modelId = registerModelInput.getModelId();
         try {
             AccessController.doPrivileged((PrivilegedExceptionAction<Void>) () -> {
 
@@ -109,17 +109,24 @@ public class ModelHelper {
                 String functionName = config.containsKey("function_name")
                     ? (String) config.get("function_name")
                     : (String) config.get("model_task_type");
+                // The model's own function name decides how its model_config is parsed, not the request's, which
+                // defaults to TEXT_EMBEDDING when the request leaves it out.
+                FunctionName configFunctionName = FunctionName.from(functionName);
 
                 builder
                     .modelName(modelName)
                     .version(version)
+                    .description(registerModelInput.getDescription())
+                    .isEnabled(registerModelInput.getIsEnabled())
+                    .rateLimiter(registerModelInput.getRateLimiter())
                     .url(modelZipFileUrl)
                     .deployModel(deployModel)
                     .modelNodeIds(modelNodeIds)
                     .isHidden(isHidden)
                     .modelGroupId(modelGroupId)
-                    .functionName(FunctionName.from((functionName)))
-                    .deploySetting(mlDeploySetting);
+                    .functionName(configFunctionName)
+                    .deploySetting(mlDeploySetting)
+                    .modelId(modelId);
 
                 config.entrySet().forEach(entry -> {
                     switch (entry.getKey().toString()) {
@@ -127,7 +134,7 @@ public class ModelHelper {
                             builder.modelFormat(MLModelFormat.from(entry.getValue().toString()));
                             break;
                         case MLRegisterModelInput.MODEL_CONFIG_FIELD:
-                            if (FunctionName.QUESTION_ANSWERING.equals(algorithm)) {
+                            if (FunctionName.QUESTION_ANSWERING.equals(configFunctionName)) {
                                 QuestionAnsweringModelConfig.QuestionAnsweringModelConfigBuilder configBuilder =
                                     QuestionAnsweringModelConfig.builder();
                                 Map<?, ?> configMap = (Map<?, ?>) entry.getValue();
