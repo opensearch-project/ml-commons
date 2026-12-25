@@ -23,6 +23,7 @@ import org.opensearch.action.bulk.BulkResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
+import org.opensearch.action.support.GroupedActionListener;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.cluster.service.ClusterService;
@@ -132,7 +133,8 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
             return;
         }
 
-        if (modelIds == null) {
+        // The nodes read an empty list as "undeploy every model", so it is rejected like a missing one.
+        if (modelIds == null || modelIds.length == 0) {
             log.error("No modelIds provided in undeploy.");
             listener.onFailure(new IllegalArgumentException("Must set specific model ids to undeploy"));
             return;
@@ -151,6 +153,22 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
             // With multiple models, it is difficult to check to which models user has access to.
             if (modelAccessControlHelper.isModelAccessControlEnabled()) {
                 throw new IllegalArgumentException("only support undeploy one model");
+            } else if (mlFeatureEnabledSetting.isMultiTenancyEnabled()) {
+                // The nodes undeploy every model id they get, whatever its tenant, so check each model as a single
+                // model undeploy does before sending any of them.
+                validateAccessToAll(modelIds, tenantId, ActionListener.wrap(hasPermissionToUndeploy -> {
+                    if (hasPermissionToUndeploy) {
+                        undeployModels(targetNodeIds, modelIds, tenantId, listener);
+                    } else {
+                        listener
+                            .onFailure(
+                                new OpenSearchStatusException(
+                                    "No permission to undeploy models " + Arrays.toString(modelIds),
+                                    RestStatus.FORBIDDEN
+                                )
+                            );
+                    }
+                }, listener::onFailure));
             } else {
                 searchHiddenModels(modelIds, ActionListener.wrap(hiddenModels -> {
                     if (hiddenModels != null
@@ -309,6 +327,17 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
             listener.onFailure(e);
         }
 
+    }
+
+    private void validateAccessToAll(String[] modelIds, String tenantId, ActionListener<Boolean> listener) {
+        String[] uniqueModelIds = Arrays.stream(modelIds).distinct().toArray(String[]::new);
+        GroupedActionListener<Boolean> groupedListener = new GroupedActionListener<>(
+            ActionListener.wrap(results -> listener.onResponse(results.stream().allMatch(Boolean.TRUE::equals)), listener::onFailure),
+            uniqueModelIds.length
+        );
+        for (String modelId : uniqueModelIds) {
+            validateAccess(modelId, tenantId, groupedListener);
+        }
     }
 
     private void validateAccess(String modelId, String tenantId, ActionListener<Boolean> listener) {
