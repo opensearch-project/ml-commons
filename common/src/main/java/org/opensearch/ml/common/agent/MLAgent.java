@@ -36,6 +36,7 @@ import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.contextmanager.ContextManagementTemplate;
+import org.opensearch.ml.common.utils.ParserUtils;
 import org.opensearch.telemetry.metrics.tags.Tags;
 
 import lombok.Builder;
@@ -514,7 +515,7 @@ public class MLAgent implements ToXContentObject, Writeable {
                     }
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = getParameterMap(parser.map());
+                    parameters = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case MEMORY_FIELD:
                     memory = MLMemorySpec.parse(parser);
