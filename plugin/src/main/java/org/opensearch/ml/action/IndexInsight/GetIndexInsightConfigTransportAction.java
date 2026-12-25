@@ -8,11 +8,13 @@ package org.opensearch.ml.action.IndexInsight;
 import static org.opensearch.common.xcontent.json.JsonXContent.jsonXContent;
 import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
 import static org.opensearch.ml.common.CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX;
-import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE;
 import static org.opensearch.ml.engine.encryptor.EncryptorImpl.DEFAULT_TENANT_ID;
 
 import java.util.Optional;
 
+import org.opensearch.ExceptionsHelper;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -21,8 +23,10 @@ import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.indexInsight.IndexInsightConfig;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigGetAction;
@@ -68,13 +72,7 @@ public class GetIndexInsightConfigTransportAction extends HandledTransportAction
             return;
         }
         if (!this.mlFeatureEnabledSetting.isIndexInsightEnabled()) {
-            listener
-                .onFailure(
-                    new RuntimeException(
-                        "Index insight feature is not enabled yet. To enable, please update the setting "
-                            + ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.getKey()
-                    )
-                );
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
 
@@ -93,6 +91,11 @@ public class GetIndexInsightConfigTransportAction extends HandledTransportAction
                     context.restore();
                     if (throwable != null) {
                         Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                        if (ExceptionsHelper.unwrap(cause, IndexNotFoundException.class) != null) {
+                            // The config index is created by the first PUT index_insight_config
+                            listener.onFailure(configNotFound());
+                            return;
+                        }
                         log.error("Failed to get index insight config", cause);
                         listener.onFailure(cause);
                     } else {
@@ -114,7 +117,7 @@ public class GetIndexInsightConfigTransportAction extends HandledTransportAction
                                     listener.onFailure(e);
                                 }
                             } else {
-                                listener.onFailure(new RuntimeException("Failed to get index insight config"));
+                                listener.onFailure(configNotFound());
                             }
                         } catch (Exception e) {
                             listener.onFailure(e);
@@ -126,5 +129,9 @@ public class GetIndexInsightConfigTransportAction extends HandledTransportAction
             listener.onFailure(e);
         }
 
+    }
+
+    private static OpenSearchStatusException configNotFound() {
+        return new OpenSearchStatusException("Failed to get index insight config", RestStatus.NOT_FOUND);
     }
 }

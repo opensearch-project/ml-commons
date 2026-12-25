@@ -8,12 +8,14 @@ package org.opensearch.ml.action.IndexInsight;
 import static org.opensearch.common.xcontent.json.JsonXContent.jsonXContent;
 import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
 import static org.opensearch.ml.common.CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX;
-import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE;
 import static org.opensearch.ml.engine.encryptor.EncryptorImpl.DEFAULT_TENANT_ID;
 
 import java.time.Instant;
 import java.util.Optional;
 
+import org.opensearch.ExceptionsHelper;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -22,8 +24,10 @@ import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.indexInsight.FieldDescriptionTask;
 import org.opensearch.ml.common.indexInsight.IndexInsight;
 import org.opensearch.ml.common.indexInsight.IndexInsightAccessControllerHelper;
@@ -82,13 +86,7 @@ public class GetIndexInsightTransportAction extends HandledTransportAction<Actio
             return;
         }
         if (!this.mlFeatureEnabledSetting.isIndexInsightEnabled()) {
-            actionListener
-                .onFailure(
-                    new RuntimeException(
-                        "Index insight feature is not enabled yet. To enable, please update the setting "
-                            + ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.getKey()
-                    )
-                );
+            actionListener.onFailure(new OpenSearchStatusException(ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         String indexName = mlIndexInsightGetRequest.getIndexName();
@@ -108,6 +106,11 @@ public class GetIndexInsightTransportAction extends HandledTransportAction<Actio
                         getContext.restore();
                         if (throwable != null) {
                             Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                            if (ExceptionsHelper.unwrap(cause, IndexNotFoundException.class) != null) {
+                                // The config index is created by the first PUT index_insight_config
+                                actionListener.onFailure(notEnabledByConfig());
+                                return;
+                            }
                             log.error("Failed to get index insight config", cause);
                             actionListener.onFailure(cause);
                         } else {
@@ -121,12 +124,7 @@ public class GetIndexInsightTransportAction extends HandledTransportAction<Actio
                                     IndexInsightConfig indexInsightConfig = IndexInsightConfig.parse(parser);
                                     Boolean isEnable = indexInsightConfig.getIsEnable();
                                     if (Boolean.FALSE.equals(isEnable)) {
-                                        actionListener
-                                            .onFailure(
-                                                new RuntimeException(
-                                                    "You are not enabled to use index insight yet, please firstly enable it."
-                                                )
-                                            );
+                                        actionListener.onFailure(notEnabledByConfig());
                                         return;
                                     }
                                     executeTaskAndReturn(mlIndexInsightGetRequest, mlIndexInsightGetRequest.getTenantId(), actionListener);
@@ -134,10 +132,7 @@ public class GetIndexInsightTransportAction extends HandledTransportAction<Actio
                                     actionListener.onFailure(e);
                                 }
                             } else {
-                                actionListener
-                                    .onFailure(
-                                        new RuntimeException("You are not enabled to use index insight yet, please firstly enable it.")
-                                    );
+                                actionListener.onFailure(notEnabledByConfig());
                             }
                         }
                     });
@@ -146,6 +141,13 @@ public class GetIndexInsightTransportAction extends HandledTransportAction<Actio
             }
         }, actionListener::onFailure);
         IndexInsightAccessControllerHelper.verifyAccessController(client, actionAfterDryRun, indexName);
+    }
+
+    private static OpenSearchStatusException notEnabledByConfig() {
+        return new OpenSearchStatusException(
+            "You are not enabled to use index insight yet, please firstly enable it.",
+            RestStatus.FORBIDDEN
+        );
     }
 
     private void executeTaskAndReturn(
