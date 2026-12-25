@@ -22,6 +22,7 @@ import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.CommonValue;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -200,22 +201,22 @@ public class MLToolSpec implements ToXContentObject {
                     description = parser.text();
                     break;
                 case ATTRIBUTES_FIELD:
-                    attributes = getParameterMap(parser.map());
+                    attributes = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = getParameterMap(parser.map());
+                    parameters = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case INCLUDE_OUTPUT_IN_AGENT_RESPONSE:
                     includeOutputInAgentResponse = parser.booleanValue();
                     break;
                 case CONFIG_FIELD:
-                    configMap = getParameterMap(parser.map());
+                    configMap = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case TENANT_ID_FIELD:
                     tenantId = parser.textOrNull();
                     break;
                 case RUN_TIME_RESOURCES_FIELD:
-                    runtimeResources = parser.map();
+                    runtimeResources = ParserUtils.parseObject(parser);
                 default:
                     parser.skipChildren();
                     break;
