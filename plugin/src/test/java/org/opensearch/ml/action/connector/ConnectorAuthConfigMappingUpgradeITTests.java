@@ -191,7 +191,7 @@ public class ConnectorAuthConfigMappingUpgradeITTests extends MLCommonsIntegTest
         client().execute(MLUpdateModelAction.INSTANCE, MLUpdateModelRequest.builder().updateModelInput(input).build()).actionGet();
 
         Map<String, Object> mapping = mappingOf(ML_MODEL_INDEX);
-        assertEquals(15, schemaVersion(mapping));
+        assertEquals(MLIndex.MODEL.getVersion(), schemaVersion(mapping));
         Map<String, Object> connector = (Map<String, Object>) properties(mapping).get("connector");
         assertEquals("flat_object", ((Map<String, Object>) properties(connector).get("auth_config")).get("type"));
         GetResponse stored = client().prepareGet(ML_MODEL_INDEX, "m1").get();
