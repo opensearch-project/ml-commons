@@ -66,6 +66,7 @@ import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.common.transport.MLTaskResponse;
 import org.opensearch.ml.common.transport.deploy.MLDeployModelAction;
 import org.opensearch.ml.common.transport.deploy.MLDeployModelRequest;
+import org.opensearch.ml.common.transport.deploy.MLDeployModelResponse;
 import org.opensearch.ml.common.transport.prediction.MLPredictionStreamTaskAction;
 import org.opensearch.ml.common.transport.prediction.MLPredictionTaskAction;
 import org.opensearch.ml.common.transport.prediction.MLPredictionTaskRequest;
@@ -301,12 +302,21 @@ public class MLPredictTaskRunner extends MLTaskRunner<MLPredictionTaskRequest, M
                                     true,
                                     false
                                 );
-                                client.execute(MLDeployModelAction.INSTANCE, deployModelRequest, ActionListener.wrap(r -> {
+                                ActionListener<MLDeployModelResponse> deployListener = ActionListener.wrap(r -> {
                                     log.info(getErrorMessage("Auto deployment action triggered for the model", modelId, isHidden));
                                 },
                                     e -> log
                                         .info(getErrorMessage("Auto deployment action failed for the given model {}", modelId, isHidden), e)
-                                ));
+                                );
+                                if (Boolean.TRUE.equals(isHidden)) {
+                                    // A hidden model is not shared with the users who predict with it, so under resource sharing a
+                                    // deploy checked as the caller is denied. The caller already passed the hidden-model predict check.
+                                    try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
+                                        client.execute(MLDeployModelAction.INSTANCE, deployModelRequest, deployListener);
+                                    }
+                                } else {
+                                    client.execute(MLDeployModelAction.INSTANCE, deployModelRequest, deployListener);
+                                }
                             }
                             if (planningWorkerNodes == null || planningWorkerNodes.length == 0) {
                                 planningWorkerNodes = nodeHelper.getEligibleNodeIds(functionName);

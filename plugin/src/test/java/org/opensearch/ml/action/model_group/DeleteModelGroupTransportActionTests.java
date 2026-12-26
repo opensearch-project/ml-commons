@@ -7,6 +7,7 @@ package org.opensearch.ml.action.model_group;
 
 import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -16,6 +17,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -515,5 +518,31 @@ public class DeleteModelGroupTransportActionTests extends OpenSearchTestCase {
             SearchResponse.Clusters.EMPTY
         );
         return searchResponse;
+    }
+
+    @Test
+    public void test_ModelsProtected_OnlyTheOwnerDeletesAGroupThatIsNotAResource() {
+        protectOnlyModels();
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(3);
+            listener.onFailure(ModelAccessControlHelper.notGroupOwner(null, "test_id"));
+            return null;
+        }).when(modelAccessControlHelper).validateGroupOwner(any(), eq("test_id"), any(), any());
+
+        deleteModelGroupTransportAction.doExecute(null, mlModelGroupDeleteRequest, actionListener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) captor.getValue()).status());
+        verify(modelAccessControlHelper, never()).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(client, never()).delete(any(), any());
+    }
+
+    /** Protects ml-model and leaves ml-model-group unprotected, so a group is not a resource. */
+    private void protectOnlyModels() {
+        ResourceSharingClient rsc = mock(ResourceSharingClient.class);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_GROUP_RESOURCE_TYPE)).thenReturn(false);
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
     }
 }
