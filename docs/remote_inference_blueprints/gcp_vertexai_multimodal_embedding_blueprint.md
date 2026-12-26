@@ -301,5 +301,9 @@ POST /images/_search
   [Vertex AI multimodal embeddings limits](https://docs.cloud.google.com/gemini/platform/models/embeddings/get-multimodal-embeddings#use-multimodal).
 - Each document gets one vector. To search an image's description as well, add a second vector
   field and embed the text separately.
+- Send one text per request. Because the step size pairs consecutive `text_docs` entries as
+  (text, image), a `_predict/text_embedding` call with several `text_docs`, or a `text_embedding`
+  processor that maps more than one field, sends the second entry as the image, and Vertex AI
+  rejects it with `400 Invalid input image string`. Use a separate processor for each text field.
 
 For troubleshooting, see the [Gemini blueprint](./gcp_vertexai_gemini_blueprint.md#troubleshooting).
