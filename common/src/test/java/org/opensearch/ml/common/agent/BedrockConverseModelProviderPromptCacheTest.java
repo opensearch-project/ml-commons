@@ -171,9 +171,8 @@ public class BedrockConverseModelProviderPromptCacheTest {
     public void testMessagesCache_CachePointAtEndOfLastMessage() {
         Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
         Connector connector = provider.createConnector("model", CREDENTIAL, modelParameters);
-        Map<String, String> params = requestParams(connector, conversation());
+        Map<String, String> params = requestParams(connector, conversation(), modelParameters);
 
-        provider.applyPromptCache(params, conversation(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
         Map<String, Object> request = renderRequest(connector, params);
 
         List<Object> messages = list(request.get("messages"));
@@ -189,28 +188,41 @@ public class BedrockConverseModelProviderPromptCacheTest {
     @Test
     public void testMessagesCache_ExplicitTtl() {
         Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true", "messages_cache_ttl", "5m");
-        Map<String, String> params = new HashMap<>();
 
-        provider.applyPromptCache(params, List.of(textMessage("user", "hi")), MLAgentType.CONVERSATIONAL_V2, modelParameters);
+        String body = provider.mapMessages(List.of(textMessage("user", "hi")), MLAgentType.CONVERSATIONAL_V2, modelParameters).get("body");
 
-        assertTrue(params.get("body").endsWith("{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"5m\"}}]}"));
+        assertTrue(body.endsWith("{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"5m\"}}]}"));
     }
 
     @Test
     public void testMessagesCache_EmptyLastMessageGetsNoCachePoint() {
         Message empty = new Message();
         empty.setRole("assistant");
-        Map<String, String> params = new HashMap<>();
 
-        provider
-            .applyPromptCache(
-                params,
-                List.of(textMessage("user", "hi"), empty),
-                MLAgentType.CONVERSATIONAL_V2,
-                Map.of("messages_cache_enabled", "true")
-            );
+        String body = provider
+            .mapMessages(List.of(textMessage("user", "hi"), empty), MLAgentType.CONVERSATIONAL_V2, Map.of("messages_cache_enabled", "true"))
+            .get("body");
 
-        assertFalse(params.get("body").contains("cachePoint"));
+        assertFalse(body.contains("cachePoint"));
+    }
+
+    @Test
+    public void testMessagesCache_ApplyPromptCacheLeavesMappedMessagesUnchanged() {
+        Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
+        Map<String, String> params = new HashMap<>(provider.mapMessages(conversation(), MLAgentType.CONVERSATIONAL_V2, modelParameters));
+        Map<String, String> before = new HashMap<>(params);
+
+        provider.applyPromptCache(params, conversation(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
+
+        assertEquals(before, params);
+    }
+
+    @Test
+    public void testMessagesCache_WithoutModelParametersNoCachePoint() {
+        Map<String, String> withoutModelParameters = provider.mapMessages(conversation(), MLAgentType.CONVERSATIONAL_V2);
+
+        assertEquals(withoutModelParameters, provider.mapMessages(conversation(), MLAgentType.CONVERSATIONAL_V2, null));
+        assertFalse(withoutModelParameters.get("body").contains("cachePoint"));
     }
 
     @Test
@@ -218,7 +230,7 @@ public class BedrockConverseModelProviderPromptCacheTest {
         Map<String, String> modelParameters = Map
             .of("system_prompt_cache_enabled", "true", "tools_cache_enabled", "true", "messages_cache_enabled", "true");
         Connector connector = provider.createConnector("model", CREDENTIAL, modelParameters);
-        Map<String, String> params = requestParams(connector, conversation());
+        Map<String, String> params = requestParams(connector, conversation(), modelParameters);
 
         provider.applyPromptCache(params, conversation(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
         String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
@@ -242,7 +254,7 @@ public class BedrockConverseModelProviderPromptCacheTest {
                 "true"
             );
         Connector connector = provider.createConnector("model", CREDENTIAL, modelParameters);
-        Map<String, String> params = requestParams(connector, conversation());
+        Map<String, String> params = requestParams(connector, conversation(), modelParameters);
 
         provider.applyPromptCache(params, conversation(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
         String payload = StringUtils.gson.toJson(renderRequest(connector, params));
@@ -264,6 +276,12 @@ public class BedrockConverseModelProviderPromptCacheTest {
             () -> provider.applyPromptCache(params, conversation(), MLAgentType.CONVERSATIONAL_V2, changedParameters)
         );
         assertTrue(e.getMessage().contains("messages_cache_ttl"));
+        // Mapping the messages with the changed flags fails the same way, before anything is rendered
+        IllegalArgumentException mapping = assertThrows(
+            IllegalArgumentException.class,
+            () -> provider.mapMessages(conversation(), MLAgentType.CONVERSATIONAL_V2, changedParameters)
+        );
+        assertTrue(mapping.getMessage().contains("messages_cache_ttl"));
     }
 
     @Test
@@ -284,8 +302,12 @@ public class BedrockConverseModelProviderPromptCacheTest {
     }
 
     private Map<String, String> requestParams(Connector connector, List<Message> messages) {
+        return requestParams(connector, messages, null);
+    }
+
+    private Map<String, String> requestParams(Connector connector, List<Message> messages, Map<String, String> modelParameters) {
         Map<String, String> params = new HashMap<>(connector.getParameters());
-        params.putAll(provider.mapMessages(messages, MLAgentType.CONVERSATIONAL_V2));
+        params.putAll(provider.mapMessages(messages, MLAgentType.CONVERSATIONAL_V2, modelParameters));
         params.put("system_prompt", "Be brief");
         params.put("tool_configs", TOOL_CONFIGS);
         params.put("_tools", TWO_TOOLS);

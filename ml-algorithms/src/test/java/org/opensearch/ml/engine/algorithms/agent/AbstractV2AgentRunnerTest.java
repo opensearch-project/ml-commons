@@ -758,7 +758,7 @@ public class AbstractV2AgentRunnerTest {
         formattedMessages.put("messages", "[{\"role\":\"user\"}]");
 
         when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
-        when(modelProvider.mapMessages(eq(messages), any())).thenReturn(formattedMessages);
+        when(modelProvider.mapMessages(eq(messages), any(), any())).thenReturn(formattedMessages);
 
         // Act
         Map<String, String> result = runner.buildLLMParams(mlAgent, params, messages, modelProvider);
@@ -782,7 +782,7 @@ public class AbstractV2AgentRunnerTest {
 
         Map<String, String> formattedMessages = new HashMap<>();
         formattedMessages.put("messages", "[]");
-        when(modelProvider.mapMessages(eq(messages), any())).thenReturn(formattedMessages);
+        when(modelProvider.mapMessages(eq(messages), any(), any())).thenReturn(formattedMessages);
 
         // Act
         Map<String, String> result = runner.buildLLMParams(mlAgent, params, messages, modelProvider);
@@ -805,7 +805,7 @@ public class AbstractV2AgentRunnerTest {
         formattedMessages.put("param2", "value2");
 
         when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
-        when(modelProvider.mapMessages(eq(messages), any())).thenReturn(formattedMessages);
+        when(modelProvider.mapMessages(eq(messages), any(), any())).thenReturn(formattedMessages);
         when(mlAgent.getParameters()).thenReturn(null);
 
         // Act
@@ -815,6 +815,19 @@ public class AbstractV2AgentRunnerTest {
         assertEquals("value1", result.get("param1"));
         assertEquals("value2", result.get("param2"));
         assertEquals("[]", result.get("messages"));
+    }
+
+    @Test
+    public void testBuildLLMParams_PassesModelParametersToMapMessages() {
+        Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
+        when(mlAgent.getLlm()).thenReturn(LLMSpec.builder().modelId("model-id").parameters(modelParameters).build());
+        when(mlAgent.getType()).thenReturn("CONVERSATIONAL_V2");
+        List<Message> messages = List.of(new Message());
+        when(modelProvider.mapMessages(messages, MLAgentType.CONVERSATIONAL_V2, modelParameters)).thenReturn(Map.of("body", "cached"));
+
+        Map<String, String> result = runner.buildLLMParams(mlAgent, new HashMap<>(), messages, modelProvider);
+
+        assertEquals("cached", result.get("body"));
     }
 
     // ==================== Tests for getFunctionCalling ====================
