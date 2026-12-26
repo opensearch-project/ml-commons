@@ -2568,8 +2568,7 @@ public class MLModelManager {
                     listener.onFailure(e);
                 }
             } else {
-                Exception e = SdkClientUtils.unwrapAndConvertToException(throwable);
-                listener.onFailure(e);
+                handleError(throwable, listener);
             }
         });
     }
@@ -2608,6 +2607,11 @@ public class MLModelManager {
 
     private void handleError(Throwable throwable, ActionListener<MLModel> listener) {
         Exception exception = SdkClientUtils.unwrapAndConvertToException(throwable);
+        if (ExceptionsHelper.unwrap(exception, IndexNotFoundException.class) != null) {
+            // No model has been registered yet, so the model can't exist
+            listener.onFailure(new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND));
+            return;
+        }
         listener.onFailure(exception);
     }
 
