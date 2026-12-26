@@ -28,6 +28,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.model.FinishReasonKind;
 
 public class GeminiV1BetaGenerateContentModelProviderTest {
 
@@ -1182,5 +1183,29 @@ public class GeminiV1BetaGenerateContentModelProviderTest {
         assertFalse(provider.isEmptyReply(null));
         assertFalse(provider.isEmptyReply(Map.of("candidates", List.of())));
         assertFalse(provider.isEmptyReply(Map.of("candidates", List.of(Map.of("index", 0)))));
+    }
+
+    @Test
+    public void testClassifyFinishReason() {
+        for (String reason : new String[] { "STOP", "FINISH_REASON_UNSPECIFIED", null }) {
+            assertEquals(String.valueOf(reason), FinishReasonKind.NORMAL, provider.classifyFinishReason(reason));
+        }
+        assertEquals(FinishReasonKind.TOKEN_LIMIT, provider.classifyFinishReason("MAX_TOKENS"));
+        for (String reason : new String[] {
+            "SAFETY",
+            "RECITATION",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+            "SPII",
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+            "BLOCK_REASON_UNSPECIFIED" }) {
+            assertEquals(reason, FinishReasonKind.BLOCKED, provider.classifyFinishReason(reason));
+        }
+        assertEquals(FinishReasonKind.MALFORMED, provider.classifyFinishReason("MALFORMED_FUNCTION_CALL"));
+        assertEquals(FinishReasonKind.MALFORMED, provider.classifyFinishReason("OTHER"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("LANGUAGE"));
+        assertEquals(FinishReasonKind.UNKNOWN, provider.classifyFinishReason("SOMETHING_NEW"));
     }
 }
