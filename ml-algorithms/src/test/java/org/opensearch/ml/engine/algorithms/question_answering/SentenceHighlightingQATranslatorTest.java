@@ -22,7 +22,9 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.model.MLModelConfig;
@@ -49,6 +51,9 @@ public class SentenceHighlightingQATranslatorTest {
     private SentenceHighlightingQATranslator translator;
     private TranslatorContext translatorContext;
     private List<Sentence> sentences;
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Before
     public void setUp() {
@@ -270,11 +275,18 @@ public class SentenceHighlightingQATranslatorTest {
     }
 
     @Test
+    public void testCreateSentenceIdsArray_BlankQuestion() throws Exception {
+        // A whitespace-only question passes input validation and has no tokens: [CLS] [SEP] context [SEP]
+        int[] ids = sentenceIds(512, " ", "One two. Three four. Five six.", 0);
+        int[] expected = { -100, -100, 0, 0, 0, 1, 1, 1, 2, 2, 2, -100 };
+        assertEquals(java.util.Arrays.toString(expected), java.util.Arrays.toString(ids));
+    }
+
+    @Test
     public void testCreateSentenceIdsArray_TokenizerWithoutSecondSegmentTypeIds() throws Exception {
         // ModernBERT-style pair templates give the context type ID 0, like the question.
         Path fixture = Paths.get(getClass().getResource("../tokenize/tokenizer.json").toURI());
-        Path dir = java.nio.file.Files.createTempDirectory("tokenizer-type-id-0");
-        Path path = dir.resolve("tokenizer.json");
+        Path path = tempFolder.newFolder().toPath().resolve("tokenizer.json");
         java.nio.file.Files.writeString(path, java.nio.file.Files.readString(fixture).replaceAll("\"type_id\":\\s*1", "\"type_id\": 0"));
         HuggingFaceTokenizer tokenizer = HuggingFaceTokenizer.builder().optTokenizerPath(path).build();
         String context = "One two. Three four. Five six.";
@@ -284,7 +296,7 @@ public class SentenceHighlightingQATranslatorTest {
         int[] ids = SentenceHighlightingQATranslator
             .builder()
             .build()
-            .createSentenceIdsArray(encoding, context, new DefaultSentenceSegmenter().segment(context));
+            .createSentenceIdsArray(encoding, "What?", context, new DefaultSentenceSegmenter().segment(context));
         int[] expected = { -100, -100, -100, -100, 0, 0, 0, 1, 1, 1, 2, 2, 2, -100 };
         assertEquals(java.util.Arrays.toString(expected), java.util.Arrays.toString(ids));
     }
@@ -321,7 +333,7 @@ public class SentenceHighlightingQATranslatorTest {
         List<Sentence> segmented = new DefaultSentenceSegmenter().segment(context);
         assertEquals(3, segmented.size());
         Encoding encoding = encoding(512, "What?", context, 0);
-        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, context, segmented);
+        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, "What?", context, segmented);
         String[] tokens = encoding.getTokens();
         List<String> mapped = new java.util.ArrayList<>();
         for (int i = 0; i < tokens.length; i++) {
@@ -394,13 +406,13 @@ public class SentenceHighlightingQATranslatorTest {
         return SentenceHighlightingQATranslator
             .builder()
             .build()
-            .createSentenceIdsArray(encoding(maxLength, question, context, chunk), context, segmented);
+            .createSentenceIdsArray(encoding(maxLength, question, context, chunk), question, context, segmented);
     }
 
     private void assertTokensInTheirSentences(int maxLength, String question, String context, List<Sentence> segmented, int chunk)
         throws Exception {
         Encoding encoding = encoding(maxLength, question, context, chunk);
-        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, context, segmented);
+        int[] ids = SentenceHighlightingQATranslator.builder().build().createSentenceIdsArray(encoding, question, context, segmented);
         String[] tokens = encoding.getTokens();
         long[] typeIds = encoding.getTypeIds();
         long[] special = encoding.getSpecialTokenMask();

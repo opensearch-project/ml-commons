@@ -208,7 +208,7 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
             Encoding targetEncoding = getChunkEncoding(question, context, chunkNumber);
 
             // Step 3: Map each context token to its sentence by character offset
-            int[] sentenceIdsArray = createSentenceIdsArray(targetEncoding, context, sentences);
+            int[] sentenceIdsArray = createSentenceIdsArray(targetEncoding, question, context, sentences);
 
             // Step 4: Create NDArrays for model input
             return createModelInputs(manager, targetEncoding, sentenceIdsArray);
@@ -263,7 +263,7 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
      * The context is located after the question's separator rather than by token type IDs, because
      * some tokenizers (for example ModernBERT-style templates) give both sequences type ID 0.
      */
-    int[] createSentenceIdsArray(Encoding encoding, String context, List<Sentence> sentences) {
+    int[] createSentenceIdsArray(Encoding encoding, String question, String context, List<Sentence> sentences) {
         long[] specialTokenMask = encoding.getSpecialTokenMask();
         CharSpan[] spans = encoding.getCharTokenSpans();
         int[] sentenceIdsArray = new int[specialTokenMask.length];
@@ -274,7 +274,7 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
         // (an emoji is two chars). Context tokens arrive in offset order, so both walks only move forward.
         int codePoint = 0;
         int start = 0;
-        for (int i = findContextStartIndex(specialTokenMask); i < specialTokenMask.length; i++) {
+        for (int i = findContextStartIndex(specialTokenMask, question.isBlank()); i < specialTokenMask.length; i++) {
             if (specialTokenMask[i] == 1 || spans[i] == null) {
                 continue;
             }
@@ -291,11 +291,15 @@ public class SentenceHighlightingQATranslator implements ServingTranslator {
 
     /**
      * Find the first context token: skip leading special tokens, the question, and the separator(s) after it.
+     * A blank question has no tokens ([CLS] [SEP] context [SEP]), so the context follows the leading special tokens.
      */
-    private static int findContextStartIndex(long[] specialTokenMask) {
+    private static int findContextStartIndex(long[] specialTokenMask, boolean blankQuestion) {
         int i = 0;
         while (i < specialTokenMask.length && specialTokenMask[i] == 1) {
             i++;
+        }
+        if (blankQuestion) {
+            return i;
         }
         while (i < specialTokenMask.length && specialTokenMask[i] == 0) {
             i++;
