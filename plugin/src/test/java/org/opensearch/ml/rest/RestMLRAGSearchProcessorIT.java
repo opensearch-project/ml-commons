@@ -35,10 +35,13 @@ import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.junit.Before;
+import org.junit.function.ThrowingRunnable;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.utils.TestHelper;
+import org.opensearch.searchpipelines.questionanswering.generative.GenerativeQAProcessorConstants;
 import org.opensearch.searchpipelines.questionanswering.generative.llm.LlmIOUtil;
 
 import com.google.common.collect.ImmutableList;
@@ -531,6 +534,54 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         assertEquals(RestStatus.OK, TestHelper.restStatus(statsResponse));
         String result = EntityUtils.toString(statsResponse.getEntity());
         assertTrue(result.contains(indexName));
+    }
+
+    public void testRagPipelineFeatureDisabled_CreateAndSearchFail() throws Exception {
+        String setting = "plugins.ml_commons.rag_pipeline_feature_enabled";
+
+        // The feature check runs before any model call, so no real model is needed.
+        PipelineParameters pipelineParameters = new PipelineParameters();
+        pipelineParameters.modelId = "dummy";
+        pipelineParameters.context_field = "text";
+        SearchRequestParameters requestParameters = new SearchRequestParameters();
+        requestParameters.source = "text";
+        requestParameters.match = "president";
+        requestParameters.llmModel = "dummy";
+        requestParameters.llmQuestion = "who is lincoln";
+
+        createSearchPipeline("rag_gate_response", pipelineParameters);
+        try {
+            createQuestionRewritePipeline("rag_gate_request");
+            performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters);
+
+            updateClusterSettings(setting, false);
+            assertRagFeatureDisabled(() -> createSearchPipeline("rag_gate_response_new", pipelineParameters));
+            assertRagFeatureDisabled(() -> createQuestionRewritePipeline("rag_gate_request_new"));
+            assertRagFeatureDisabled(() -> performSearch(INDEX_NAME, "rag_gate_response", 5, requestParameters));
+            assertRagFeatureDisabled(() -> performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters));
+
+            updateClusterSettings(setting, true);
+            performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters);
+        } finally {
+            updateClusterSettings(setting, null);
+            makeRequest(client(), "DELETE", "/_search/pipeline/rag_gate_*", null, "", null);
+        }
+    }
+
+    private void assertRagFeatureDisabled(ThrowingRunnable request) {
+        ResponseException e = expectThrows(ResponseException.class, request);
+        assertTrue(e.getMessage(), e.getMessage().contains(GenerativeQAProcessorConstants.FEATURE_NOT_ENABLED_ERROR_MSG));
+    }
+
+    private Response createQuestionRewritePipeline(String pipeline) throws Exception {
+        return makeRequest(
+            client(),
+            "PUT",
+            "/_search/pipeline/" + pipeline,
+            null,
+            "{\"request_processors\": [{\"question_rewrite\": {\"model_id\": \"dummy\"}}]}",
+            null
+        );
     }
 
     public void testBM25WithOpenAI() throws Exception {
