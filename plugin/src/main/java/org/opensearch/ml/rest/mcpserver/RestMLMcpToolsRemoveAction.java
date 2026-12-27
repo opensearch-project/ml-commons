@@ -12,11 +12,12 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequestValidationException;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.annotation.ExperimentalApi;
 import org.opensearch.core.common.util.CollectionUtils;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.mcpserver.action.MLMcpToolsRemoveAction;
 import org.opensearch.ml.common.transport.mcpserver.requests.remove.MLMcpToolsRemoveNodesRequest;
@@ -61,7 +62,7 @@ public class RestMLMcpToolsRemoveAction extends BaseRestHandler {
     @Override
     public RestChannelConsumer prepareRequest(RestRequest request, NodeClient client) throws IOException {
         if (!mlFeatureEnabledSetting.isMcpServerEnabled()) {
-            throw new OpenSearchException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE);
+            throw new OpenSearchStatusException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
         }
         MLMcpToolsRemoveNodesRequest removeNodesRequest = getRequest(request);
         ActionRequestValidationException exception = new ActionRequestValidationException();

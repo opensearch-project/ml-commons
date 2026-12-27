@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 
 import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
@@ -23,6 +24,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.MLIndex;
@@ -78,7 +80,7 @@ public class TransportMcpToolsRemoveAction extends HandledTransportAction<Action
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLMcpToolsRemoveNodesResponse> listener) {
         if (!mlFeatureEnabledSetting.isMcpServerEnabled()) {
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         MLMcpToolsRemoveNodesRequest removeToolsOnNodesRequest = (MLMcpToolsRemoveNodesRequest) request;

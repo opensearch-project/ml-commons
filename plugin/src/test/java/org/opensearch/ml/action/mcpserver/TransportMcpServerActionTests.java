@@ -6,6 +6,7 @@
 package org.opensearch.ml.action.mcpserver;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -24,6 +25,7 @@ import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchException;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.mcpserver.requests.register.McpToolRegisterInput;
 import org.opensearch.ml.common.transport.mcpserver.requests.server.MLMcpServerRequest;
@@ -80,7 +82,7 @@ public class TransportMcpServerActionTests extends OpenSearchTestCase {
 
         action.doExecute(task, request, listener);
 
-        verify(listener).onFailure(any(OpenSearchException.class));
+        verify(listener).onFailure(argThat(e -> e instanceof OpenSearchException && ((OpenSearchException) e).status() == RestStatus.FORBIDDEN));
         verify(mcpToolsHelper, never()).searchAllTools(any());
     }
 

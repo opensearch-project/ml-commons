@@ -9,13 +9,14 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP
 
 import java.util.List;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -60,7 +61,7 @@ public class TransportMcpToolsListAction extends HandledTransportAction<ActionRe
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLMcpToolsListResponse> listener) {
         if (!mlFeatureEnabledSetting.isMcpServerEnabled()) {
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         ActionListener<List<McpToolRegisterInput>> searchListener = ActionListener

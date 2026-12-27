@@ -44,7 +44,6 @@ import java.util.Map;
 import java.util.Objects;
 
 import org.opensearch.ExceptionsHelper;
-import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceNotFoundException;
 import org.opensearch.action.get.GetResponse;
@@ -990,7 +989,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                 0,
                 String.valueOf(RestStatus.FORBIDDEN.getStatus())
             );
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
 

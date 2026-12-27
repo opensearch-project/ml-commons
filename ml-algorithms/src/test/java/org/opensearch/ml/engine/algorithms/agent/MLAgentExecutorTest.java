@@ -2041,7 +2041,8 @@ public class MLAgentExecutorTest {
 
         // MCP check must fire before V2 routing — listener.onFailure called with MCP error
         verify(listener, timeout(5000)).onFailure(argThat(e -> e instanceof OpenSearchException
-            && e.getMessage().contains(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE)));
+            && e.getMessage().contains(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE)
+            && ((OpenSearchException) e).status() == RestStatus.FORBIDDEN));
         // executeV2Agent must NOT have been reached
         verify(memory, never()).getStructuredMessages(any());
     }
