@@ -61,7 +61,7 @@ public class MLNodeUtils {
         XContentParser.Token token;
         while ((token = parser.nextToken()) != XContentParser.Token.END_ARRAY) {
             // Numbers and booleans have always been accepted and read as text, so keep accepting any scalar
-            if (!token.isValue() || token == XContentParser.Token.VALUE_NULL) {
+            if (!token.isValue() || token == XContentParser.Token.VALUE_NULL || token == XContentParser.Token.VALUE_EMBEDDED_OBJECT) {
                 throw new IllegalArgumentException("[" + fieldName + "] must contain only string values, found " + token);
             }
             String value = parser.text();
