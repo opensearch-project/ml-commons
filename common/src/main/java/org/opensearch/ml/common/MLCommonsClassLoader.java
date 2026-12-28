@@ -278,6 +278,9 @@ public class MLCommonsClassLoader {
             if (cause == null) {
                 throw new IllegalStateException("Failed to init the input for type " + type, e);
             }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
             if (cause instanceof RuntimeException) {
                 throw (RuntimeException) cause;
             }

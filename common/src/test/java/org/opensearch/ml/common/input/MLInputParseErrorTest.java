@@ -8,6 +8,8 @@ package org.opensearch.ml.common.input;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -52,6 +54,15 @@ public class MLInputParseErrorTest {
             () -> MLInput.parse(parser("{\"parameters\": [1]}"), "agent")
         );
         assertEquals("parameters must be an object", e.getMessage());
+    }
+
+    @Test
+    public void jvmErrorFromInputConstructor_IsNotWrapped() throws IOException {
+        XContentParser parser = mock(XContentParser.class);
+        when(parser.currentToken()).thenThrow(new StackOverflowError("deep input"));
+        when(parser.nextToken()).thenThrow(new StackOverflowError("deep input"));
+        StackOverflowError e = assertThrows(StackOverflowError.class, () -> MLInput.parse(parser, "agent"));
+        assertEquals("deep input", e.getMessage());
     }
 
     @Test
