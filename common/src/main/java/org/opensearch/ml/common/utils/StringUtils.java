@@ -812,7 +812,10 @@ public class StringUtils {
      */
     public static String arrayElementText(XContentParser parser, String fieldName) throws IOException {
         XContentParser.Token token = parser.currentToken();
-        if (token == null || !token.isValue() || token == XContentParser.Token.VALUE_NULL) {
+        if (token == null
+            || !token.isValue()
+            || token == XContentParser.Token.VALUE_NULL
+            || token == XContentParser.Token.VALUE_EMBEDDED_OBJECT) {
             throw new IllegalArgumentException("[" + fieldName + "] must contain only string values, found " + token);
         }
         return parser.text();
