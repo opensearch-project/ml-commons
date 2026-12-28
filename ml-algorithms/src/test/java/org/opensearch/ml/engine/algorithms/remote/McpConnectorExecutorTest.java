@@ -17,6 +17,8 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -24,9 +26,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import javax.net.ssl.SSLContext;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -39,6 +43,7 @@ import org.opensearch.ml.common.connector.CertificateProcessor;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.McpConnector;
 import org.opensearch.ml.common.exception.MLValidationException;
+import org.opensearch.ml.common.httpclient.ConnectorAddressValidator;
 import org.opensearch.ml.common.httpclient.MLSslContextFactory;
 import org.opensearch.ml.engine.MLStaticMockBase;
 
@@ -59,12 +64,16 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
     @Mock
     private McpClient.SyncSpec builder;
 
+    private Supplier<ConnectorAddressValidator> originalValidatorSupplier;
+
     @Before
     public void setUp() {
         MockitoAnnotations.openMocks(this);
+        originalValidatorSupplier = McpServerAddressPolicy.validatorSupplier();
+        McpServerAddressPolicy.setValidatorSupplier(() -> ConnectorAddressValidator.DEFAULT);
         Map<String, String> decryptedHeaders = Map.of("Authorization", "Bearer secret-token");
 
-        when(mockConnector.getUrl()).thenReturn("http://random-url");
+        when(mockConnector.getUrl()).thenReturn(McpServerAddressPolicyTest.PUBLIC_IP_URL);
         when(mockConnector.getDecryptedHeaders()).thenReturn(decryptedHeaders);
 
         /* ---------- stub the fluent builder chain ------------------------ */
@@ -72,6 +81,11 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
         when(builder.capabilities(any())).thenReturn(builder);
         when(builder.jsonSchemaValidator(any())).thenReturn(builder);
         when(builder.build()).thenReturn(mcpClient);
+    }
+
+    @After
+    public void restoreValidatorSupplier() {
+        McpServerAddressPolicy.setValidatorSupplier(originalValidatorSupplier);
     }
 
     @Test
@@ -164,6 +178,7 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
         when(transportBuilder.connectTimeout(any())).thenReturn(transportBuilder);
         when(transportBuilder.customizeClient(any())).thenReturn(transportBuilder);
         when(transportBuilder.customizeRequest(any())).thenReturn(transportBuilder);
+        when(transportBuilder.httpRequestCustomizer(any())).thenReturn(transportBuilder);
         when(transportBuilder.build()).thenReturn(mock(HttpClientSseClientTransport.class));
 
         when(mcpClient.initialize()).thenReturn(null);
@@ -188,6 +203,8 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
 
         // The SDK overwrites connectTimeout in build(), so it must be set on the transport builder.
         verify(transportBuilder).connectTimeout(Duration.ofSeconds(30));
+        // Every request is checked against the connector address settings.
+        verify(transportBuilder).httpRequestCustomizer(any());
 
         ArgumentCaptor<Consumer<HttpClient.Builder>> captor = ArgumentCaptor.forClass(Consumer.class);
         verify(transportBuilder).customizeClient(captor.capture());
@@ -202,6 +219,7 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
     public void getMcpToolSpecs_defaultConfig_doesNotOverrideSslContext() {
         HttpClient.Builder clientBuilder = captureClientCustomization(null);
 
+        verify(clientBuilder).followRedirects(HttpClient.Redirect.NEVER);
         verify(clientBuilder, never()).sslContext(any());
         Assert.assertNotEquals(Boolean.TRUE, capturedConfig.getMutualTlsEnabled());
         Assert.assertNotEquals(Boolean.TRUE, capturedConfig.getSkipSslVerification());
@@ -218,6 +236,7 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
 
         // The exact instance the factory produced must be the one installed.
         verify(clientBuilder).sslContext(same(expected));
+        verify(clientBuilder).followRedirects(HttpClient.Redirect.NEVER);
         Assert.assertEquals(Boolean.TRUE, capturedConfig.getSkipSslVerification());
     }
 
@@ -238,7 +257,89 @@ public class McpConnectorExecutorTest extends MLStaticMockBase {
         HttpClient.Builder clientBuilder = captureClientCustomization(expected);
 
         verify(clientBuilder).sslContext(same(expected));
+        verify(clientBuilder).followRedirects(HttpClient.Redirect.NEVER);
         Assert.assertEquals(Boolean.TRUE, capturedConfig.getMutualTlsEnabled());
+    }
+
+    @Test
+    public void getMcpToolSpecs_privateIpDisabled_refusesPrivateTargetsBeforeConnecting() throws Exception {
+        for (String url : List
+            .of("http://10.0.0.5:8080", "http://127.0.0.1:9200", "http://[::ffff:10.0.0.5]", "http://[::ffff:127.0.0.1]")) {
+            assertRefusedBeforeConnecting(url, null);
+        }
+    }
+
+    @Test
+    public void getMcpToolSpecs_privateIpDisabled_refusesHostnameResolvingToPrivateAddress() throws Exception {
+        assertRefusedBeforeConnecting("https://mcp.example.com", InetAddress.getByAddress("mcp.example.com", new byte[] { 10, 0, 0, 5 }));
+        byte[] mapped = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xff, (byte) 0xff, (byte) 192, (byte) 168, 1, 10 };
+        assertRefusedBeforeConnecting("https://mcp.example.com", Inet6Address.getByAddress("mcp.example.com", mapped, -1));
+    }
+
+    /** The executor throws the validator's refusal itself, and never builds an MCP client. */
+    private void assertRefusedBeforeConnecting(String url, InetAddress resolved) {
+        when(mockConnector.getUrl()).thenReturn(url);
+        try (
+            MockedStatic<McpClient> mockedClient = mockStatic(McpClient.class);
+            MockedStatic<InetAddress> dns = resolved == null ? null : mockStatic(InetAddress.class)
+        ) {
+            if (dns != null) {
+                McpServerAddressPolicyTest.stubDns(dns, resolved);
+            }
+            mockedClient.when(() -> McpClient.sync(any(McpClientTransport.class))).thenReturn(builder);
+            McpConnectorExecutor exec = new McpConnectorExecutor(mockConnector);
+
+            IllegalArgumentException e = assertThrows(url, IllegalArgumentException.class, exec::getMcpToolSpecs);
+            Assert.assertTrue(url + ": " + e.getMessage(), e.getMessage().contains("private ip address"));
+            mockedClient.verify(() -> McpClient.sync(any(McpClientTransport.class)), never());
+        }
+    }
+
+    @Test
+    public void getMcpToolSpecs_endpointParameterOnAnotherHost_refusedBeforeConnecting() {
+        when(mockConnector.getParameters()).thenReturn(Map.of("sse_endpoint", "//203.0.113.11/mcp"));
+        try (MockedStatic<McpClient> mockedClient = mockStatic(McpClient.class)) {
+            McpConnectorExecutor exec = new McpConnectorExecutor(mockConnector);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, exec::getMcpToolSpecs);
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains("not on the connector's MCP server"));
+            mockedClient.verify(() -> McpClient.sync(any(McpClientTransport.class)), never());
+        }
+    }
+
+    @Test
+    public void getMcpToolSpecs_redirectFromMcpServer_failsWithoutFollowing() throws Exception {
+        // Loopback servers, so private addresses are allowed here; the redirect is refused on its own.
+        McpServerAddressPolicy.setValidatorSupplier(() -> new ConnectorAddressValidator(true, null, null));
+        try (McpLoopbackServers servers = McpLoopbackServers.start(McpLoopbackServers.redirectToTarget())) {
+            assertCallFailsWithoutReachingTarget(servers);
+        }
+    }
+
+    /**
+     * The SDK's SSE transport does not fail initialize() when the SSE GET is refused, so the call ends at the read
+     * timeout, kept short here.
+     */
+    private void assertCallFailsWithoutReachingTarget(McpLoopbackServers servers) {
+        when(mockConnector.getUrl()).thenReturn(servers.serverUrl());
+        when(mockConnector.getConnectorClientConfig())
+            .thenReturn(ConnectorClientConfig.builder().connectionTimeout(5).readTimeout(1).build());
+
+        McpConnectorExecutor exec = new McpConnectorExecutor(mockConnector);
+        assertThrows(RuntimeException.class, exec::getMcpToolSpecs);
+        Assert.assertTrue("request never reached the MCP server", servers.serverHits.get() >= 1);
+        Assert.assertEquals("request reached the target", 0, servers.targetHits.get());
+    }
+
+    @Test
+    public void getMcpToolSpecs_endpointEventNamingAnotherHost_isNotPosted() throws Exception {
+        // A network-path reference resolves against the connector URL to another authority.
+        McpServerAddressPolicy.setValidatorSupplier(() -> new ConnectorAddressValidator(true, null, null));
+        try (McpLoopbackServers servers = McpLoopbackServers.start((exchange, targetUrl) -> {
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            McpLoopbackServers.send(exchange, 200, "event: endpoint\ndata: " + targetUrl.substring("http:".length()) + "/message\n\n");
+        })) {
+            assertCallFailsWithoutReachingTarget(servers);
+        }
     }
 
     private String readFixture(String filename) throws IOException {

@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.CommonValue.MCP_TOOL_NAME_FIELD;
 import static org.opensearch.ml.common.CommonValue.TOOL_INPUT_SCHEMA_FIELD;
 import static org.opensearch.ml.common.connector.ConnectorProtocols.MCP_STREAMABLE_HTTP;
 
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
@@ -95,8 +96,9 @@ public class McpStreamableHttpConnectorExecutor extends AbstractConnectorExecuto
 
         SSLContext sslContext = MLSslContextFactory
             .create(super.getConnectorClientConfig(), connector.getDecryptedCredential(), certificateProcessor);
-        boolean mutualTls = super.getConnectorClientConfig() != null
-            && Boolean.TRUE.equals(super.getConnectorClientConfig().getMutualTlsEnabled());
+        // Outside the try below so a refused or unresolvable host reaches the caller as it is.
+        URI mcpServerUri = McpServerAddressPolicy.validateServerUrl(mcpServerUrl);
+        McpServerAddressPolicy.validateEndpoint(mcpServerUri, endpoint);
 
         try {
             Duration connectionTimeout = Duration.ofSeconds(super.getConnectorClientConfig().getConnectionTimeout());
@@ -119,14 +121,16 @@ public class McpStreamableHttpConnectorExecutor extends AbstractConnectorExecuto
                 // On the transport builder: build() overwrites connectTimeout set on the client builder.
                 .connectTimeout(connectionTimeout)
                 .customizeClient(clientBuilder -> {
-                    // A followed redirect reuses this SSLContext, so with mutual TLS another host could be handed the
-                    // client certificate.
-                    clientBuilder.followRedirects(mutualTls ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL);
+                    // Never follow redirects: the target is not checked against the trusted endpoint regex or the
+                    // connector address settings, and a followed redirect reuses this SSLContext, so with mutual TLS
+                    // another host could be handed the client certificate.
+                    clientBuilder.followRedirects(HttpClient.Redirect.NEVER);
                     if (sslContext != null) {
                         clientBuilder.sslContext(sslContext);
                     }
                 })
                 .customizeRequest(headerConfig)
+                .httpRequestCustomizer(McpServerAddressPolicy.requestGuard(mcpServerUri))
                 .build();
 
             McpSyncClient client = McpClient

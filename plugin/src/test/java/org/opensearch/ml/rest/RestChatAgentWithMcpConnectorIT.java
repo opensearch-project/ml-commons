@@ -69,6 +69,8 @@ public class RestChatAgentWithMcpConnectorIT extends MLCommonsRestTestCase {
         updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", List.of("^.*$"));
         updateClusterSettings("plugins.ml_commons.mcp_connector_enabled", true);
         updateClusterSettings("plugins.ml_commons.mcp_server_enabled", true);
+        // The MCP connector points back at this cluster, a loopback or private address.
+        updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", true);
 
         // Register ListIndexTool with the cluster's MCP server so the MCP client can discover it.
         String toolRegistrationBody = "{\"tools\":[{\"name\":\"ListIndexTool\",\"type\":\"ListIndexTool\"}]}";
@@ -133,7 +135,11 @@ public class RestChatAgentWithMcpConnectorIT extends MLCommonsRestTestCase {
         } catch (Exception ignored) {
             // best-effort cleanup
         }
-        deleteIndexWithAdminClient(irisIndex);
+        try {
+            deleteIndexWithAdminClient(irisIndex);
+        } finally {
+            updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", null);
+        }
     }
 
     @Ignore("Flaky on multi-node CI: MCP loopback tool call intermittently times out under load")
