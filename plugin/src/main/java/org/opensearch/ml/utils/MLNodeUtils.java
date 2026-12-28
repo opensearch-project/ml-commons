@@ -57,7 +57,7 @@ public class MLNodeUtils {
 
     public static <T> void parseField(XContentParser parser, Set<T> set, Function<String, T> function, Class<T> clazz) throws IOException {
         ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
-        String fieldName = parser.currentName();
+        String fieldName = parser.currentName() != null ? parser.currentName() : "array";
         XContentParser.Token token;
         while ((token = parser.nextToken()) != XContentParser.Token.END_ARRAY) {
             if (!token.isValue() || token == XContentParser.Token.VALUE_NULL) {

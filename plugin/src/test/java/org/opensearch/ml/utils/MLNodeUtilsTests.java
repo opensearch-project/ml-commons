@@ -230,6 +230,19 @@ public class MLNodeUtilsTests extends OpenSearchTestCase {
         assertEquals(Set.of("a", "1", "true"), values);
     }
 
+    @Test
+    public void testParseArrayField_TopLevelArrayUsesPlaceholderName() throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, "[{}]");
+        parser.nextToken();
+        IllegalArgumentException e = expectThrows(
+            IllegalArgumentException.class,
+            () -> MLNodeUtils.parseArrayField(parser, new HashSet<>())
+        );
+        assertTrue(e.getMessage(), e.getMessage().startsWith("[array] must contain only string values"));
+    }
+
     private XContentParser arrayParser(String json) throws IOException {
         XContentParser parser = XContentType.JSON
             .xContent()
