@@ -330,18 +330,9 @@ public class AnomalyLocalizerImplTests {
 
     @Test
     public void testGetLocalizedResultsGivenNoAggregations() {
-        input = new AnomalyLocalizationInput(
-            indexName,
-            Arrays.asList(attributeFieldNameOne),
-            Collections.emptyList(),
-            timeFieldName,
-            startTime,
-            endTime,
-            minTimeInterval,
-            numOutput,
-            Optional.empty(),
-            Optional.empty()
-        );
+        // The constructor rejects empty aggregations, so use a mock to reach the guard
+        input = mock(AnomalyLocalizationInput.class);
+        when(input.getAggregations()).thenReturn(Collections.emptyList());
         anomalyLocalizer.getLocalizationResults(input, outputListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(outputListener).onFailure(argumentCaptor.capture());

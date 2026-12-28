@@ -10,6 +10,7 @@ import static org.junit.Assert.assertThrows;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.Test;
@@ -25,6 +26,7 @@ import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.SearchModule;
+import org.opensearch.search.aggregations.AggregationBuilder;
 import org.opensearch.search.aggregations.AggregationBuilders;
 
 public class AnomalyLocalizationInputTests {
@@ -134,6 +136,35 @@ public class AnomalyLocalizationInputTests {
         assertRejected("{" + rest + ",\"min_time_interval\":0,\"num_outputs\":2}", "min_time_interval must be positive");
         assertRejected("{" + rest + ",\"min_time_interval\":1}", "num_outputs must be positive");
         assertRejected("{" + rest + ",\"min_time_interval\":1,\"num_outputs\":-1}", "num_outputs must be positive");
+    }
+
+    @Test
+    public void testConstructorRejectsInvalidValues() {
+        List<AggregationBuilder> aggs = Arrays.asList(AggregationBuilders.max("max").field("field"));
+        assertCtorRejected(" ", aggs, 1L, 2, "index_name can't be null or blank");
+        assertCtorRejected("idx", Collections.emptyList(), 1L, 2, "aggregations can't be empty");
+        assertCtorRejected("idx", null, 1L, 2, "aggregations can't be empty");
+        assertCtorRejected("idx", aggs, 0L, 2, "min_time_interval must be positive");
+        assertCtorRejected("idx", aggs, 1L, 0, "num_outputs must be positive");
+    }
+
+    private void assertCtorRejected(String index, List<AggregationBuilder> aggs, long interval, int outputs, String message) {
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> new AnomalyLocalizationInput(
+                index,
+                Arrays.asList("attribute"),
+                aggs,
+                "@timestamp",
+                0L,
+                10L,
+                interval,
+                outputs,
+                Optional.empty(),
+                Optional.empty()
+            )
+        );
+        assertEquals(message, e.getMessage());
     }
 
     @Test
