@@ -37,6 +37,7 @@ import org.opensearch.ml.common.model.QuestionAnsweringModelConfig;
 import org.opensearch.ml.common.model.RemoteModelConfig;
 import org.opensearch.ml.common.model.TextEmbeddingModelConfig;
 import org.opensearch.ml.common.transport.register.MLRegisterModelInput;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -457,7 +458,7 @@ public class MLRegisterModelMetaInput implements ToXContentObject, Writeable {
                     backendRoles = new ArrayList<>();
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case ACCESS_MODE:

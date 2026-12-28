@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.CommonValue.VERSION_3_7_0;
 import static org.opensearch.ml.common.CommonValue.VERSION_3_9_0;
 import static org.opensearch.ml.common.connector.ConnectorProtocols.HTTP;
 import static org.opensearch.ml.common.connector.ConnectorProtocols.validateProtocol;
+import static org.opensearch.ml.common.utils.StringUtils.arrayElementText;
 import static org.opensearch.ml.common.utils.StringUtils.getParameterMap;
 import static org.opensearch.ml.common.utils.StringUtils.isJson;
 import static org.opensearch.ml.common.utils.StringUtils.isJsonOrNdjson;
@@ -173,7 +174,7 @@ public class HttpConnector extends AbstractConnector {
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     backendRoles = new ArrayList<>();
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case OWNER_FIELD:

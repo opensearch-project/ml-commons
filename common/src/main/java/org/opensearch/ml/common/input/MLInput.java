@@ -33,6 +33,7 @@ import org.opensearch.ml.common.dataset.TextSimilarityInputDataSet;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
 import org.opensearch.ml.common.input.parameter.MLAlgoParams;
 import org.opensearch.ml.common.output.model.ModelResultFilter;
+import org.opensearch.ml.common.utils.StringUtils;
 import org.opensearch.search.builder.SearchSourceBuilder;
 
 import lombok.Builder;
@@ -285,7 +286,7 @@ public class MLInput implements Input {
                 case INPUT_INDEX_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        sourceIndices.add(parser.text());
+                        sourceIndices.add(StringUtils.arrayElementText(parser, INPUT_INDEX_FIELD));
                     }
                     break;
                 case INPUT_QUERY_FIELD:
@@ -304,7 +305,7 @@ public class MLInput implements Input {
                 case TARGET_RESPONSE_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        targetResponse.add(parser.text());
+                        targetResponse.add(StringUtils.arrayElementText(parser, TARGET_RESPONSE_FIELD));
                     }
                     break;
                 case TARGET_RESPONSE_POSITIONS_FIELD:
@@ -316,7 +317,7 @@ public class MLInput implements Input {
                 case TEXT_DOCS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        textDocs.add(parser.text());
+                        textDocs.add(StringUtils.arrayElementText(parser, TEXT_DOCS_FIELD));
                     }
                     break;
                 case QUERY_TEXT_FIELD:

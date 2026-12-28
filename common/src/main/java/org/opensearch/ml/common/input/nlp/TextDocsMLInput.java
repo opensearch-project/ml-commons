@@ -22,6 +22,7 @@ import org.opensearch.ml.common.dataset.TextDocsInputDataSet;
 import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.input.parameter.MLAlgoParams;
 import org.opensearch.ml.common.output.model.ModelResultFilter;
+import org.opensearch.ml.common.utils.StringUtils;
 
 /**
  * ML input class which supports a list fo text docs.
@@ -111,7 +112,7 @@ public class TextDocsMLInput extends MLInput {
                 case TARGET_RESPONSE_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        targetResponse.add(parser.text());
+                        targetResponse.add(StringUtils.arrayElementText(parser, TARGET_RESPONSE_FIELD));
                     }
                     break;
                 case TARGET_RESPONSE_POSITIONS_FIELD:
@@ -126,7 +127,7 @@ public class TextDocsMLInput extends MLInput {
                         if (parser.currentToken() == null || parser.currentToken() == XContentParser.Token.VALUE_NULL) {
                             docs.add(null);
                         } else {
-                            docs.add(parser.text());
+                            docs.add(StringUtils.arrayElementText(parser, TEXT_DOCS_FIELD));
                         }
                     }
                     break;

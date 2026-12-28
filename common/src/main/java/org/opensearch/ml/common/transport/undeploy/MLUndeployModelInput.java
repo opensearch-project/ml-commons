@@ -18,6 +18,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -58,13 +59,13 @@ public class MLUndeployModelInput implements ToXContentObject, Writeable {
                 case MODEL_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        modelIds.add(parser.text());
+                        modelIds.add(StringUtils.arrayElementText(parser, MODEL_IDS_FIELD));
                     }
                     break;
                 case NODE_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        nodeIds.add(parser.text());
+                        nodeIds.add(StringUtils.arrayElementText(parser, NODE_IDS_FIELD));
                     }
                     break;
                 default:
