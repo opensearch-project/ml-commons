@@ -108,7 +108,8 @@ public class AnomalyLocalizerImpl implements AnomalyLocalizer, Executable {
     @SneakyThrows
     public void getLocalizationResults(AnomalyLocalizationInput input, ActionListener<AnomalyLocalizationOutput> listener) {
         if (input.getAggregations() == null || input.getAggregations().isEmpty()) {
-            // With nothing to localize no search runs, so the listener would never be called.
+            // Defense in depth: the AnomalyLocalizationInput constructors already reject empty aggregations,
+            // but with nothing to localize no search runs, so the listener would never be called.
             listener.onFailure(new IllegalArgumentException("aggregations can't be empty"));
             return;
         }

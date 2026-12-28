@@ -6,6 +6,7 @@
 package org.opensearch.ml.rest;
 
 import java.io.IOException;
+import java.util.Locale;
 
 import org.junit.After;
 import org.junit.Before;
@@ -40,7 +41,9 @@ public class RestMLAnomalyLocalizationInputIT extends MLCommonsRestTestCase {
         for (int i = 0; i < 20; i++) {
             bulk
                 .append("{\"index\": {}}\n")
-                .append(String.format("{\"t\": %d, \"host\": \"h%d\", \"v\": %d}\n", 1000000 + i * 1000, i % 3, i < 10 ? 1 : i));
+                .append(
+                    String.format(Locale.ROOT, "{\"t\": %d, \"host\": \"h%d\", \"v\": %d}\n", 1000000 + i * 1000, i % 3, i < 10 ? 1 : i)
+                );
         }
         TestHelper.makeRequest(client(), "POST", "/" + INDEX + "/_bulk?refresh=true", null, bulk.toString(), null);
     }
