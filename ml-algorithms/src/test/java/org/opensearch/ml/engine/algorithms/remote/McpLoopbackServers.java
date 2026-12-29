@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -38,6 +40,8 @@ final class McpLoopbackServers implements AutoCloseable {
     final HttpServer server;
     /** Requests that reached the MCP server, so a test can tell a refused redirect from a request never sent. */
     final AtomicInteger serverHits = new AtomicInteger();
+    /** "METHOD path" of each request that reached the MCP server, in order. */
+    final List<String> serverRequests = new CopyOnWriteArrayList<>();
 
     private McpLoopbackServers(HttpServer target, HttpServer server) {
         this.target = target;
@@ -61,6 +65,7 @@ final class McpLoopbackServers implements AutoCloseable {
         String targetUrl = url(target);
         server.createContext("/", exchange -> {
             servers.serverHits.incrementAndGet();
+            servers.serverRequests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());
             exchange.getRequestBody().readAllBytes();
             responder.respond(exchange, targetUrl);
             exchange.close();

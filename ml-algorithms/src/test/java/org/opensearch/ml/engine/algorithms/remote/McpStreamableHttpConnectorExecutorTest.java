@@ -37,11 +37,13 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.ml.common.agent.MLToolSpec;
 import org.opensearch.ml.common.connector.CertificateProcessor;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.McpStreamableHttpConnector;
+import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.common.exception.MLValidationException;
 import org.opensearch.ml.common.httpclient.ConnectorAddressValidator;
 import org.opensearch.ml.common.httpclient.MLSslContextFactory;
@@ -50,6 +52,7 @@ import org.opensearch.ml.engine.MLStaticMockBase;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.client.transport.McpHttpClientTransportAuthorizationException;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -162,6 +165,8 @@ public class McpStreamableHttpConnectorExecutorTest extends MLStaticMockBase {
 
     /** Config the executor handed to MLSslContextFactory, captured for assertions. */
     private ConnectorClientConfig capturedConfig;
+    /** Endpoint the executor handed to the transport builder. */
+    private String capturedEndpoint;
 
     /**
      * Drives getMcpToolSpecs with MLSslContextFactory stubbed, applies the captured customizeClient
@@ -205,6 +210,9 @@ public class McpStreamableHttpConnectorExecutorTest extends MLStaticMockBase {
 
         // The SDK overwrites connectTimeout in build(), so it must be set on the transport builder.
         verify(transportBuilder).connectTimeout(Duration.ofSeconds(30));
+        ArgumentCaptor<String> endpointCaptor = ArgumentCaptor.forClass(String.class);
+        verify(transportBuilder).endpoint(endpointCaptor.capture());
+        capturedEndpoint = endpointCaptor.getValue();
         // Every request is checked against the connector address settings.
         verify(transportBuilder).httpRequestCustomizer(any());
 
@@ -225,6 +233,151 @@ public class McpStreamableHttpConnectorExecutorTest extends MLStaticMockBase {
         verify(clientBuilder, never()).sslContext(any());
         Assert.assertNotEquals(Boolean.TRUE, capturedConfig.getMutualTlsEnabled());
         Assert.assertNotEquals(Boolean.TRUE, capturedConfig.getSkipSslVerification());
+    }
+
+    @Test
+    public void getMcpToolSpecs_noEndpointParameter_usesSdkDefaultPath() {
+        // "/mcp", not "/mcp/": servers that serve /mcp answer /mcp/ with a redirect, which is not followed.
+        captureClientCustomization(null);
+        Assert.assertEquals("/mcp", capturedEndpoint);
+    }
+
+    @Test
+    public void getMcpToolSpecs_endpointParameter_usedAsGiven() {
+        when(mockConnector.getParameters()).thenReturn(Map.of("endpoint", "/_plugins/_ml/mcp/"));
+        captureClientCustomization(null);
+        Assert.assertEquals("/_plugins/_ml/mcp/", capturedEndpoint);
+    }
+
+    /** Failure from the last {@link #endpointsTried} call, or null. */
+    private Exception endpointsTriedFailure;
+
+    /**
+     * Runs getMcpToolSpecs with the transport builder mocked, handing out {@code clients} in order, and returns the
+     * endpoints the executor built a transport for.
+     */
+    private List<String> endpointsTried(McpSyncClient first, McpSyncClient... rest) {
+        HttpClientStreamableHttpTransport.Builder transportBuilder = mock(HttpClientStreamableHttpTransport.Builder.class);
+        when(transportBuilder.jsonMapper(any())).thenReturn(transportBuilder);
+        when(transportBuilder.endpoint(anyString())).thenReturn(transportBuilder);
+        when(transportBuilder.connectTimeout(any())).thenReturn(transportBuilder);
+        when(transportBuilder.customizeClient(any())).thenReturn(transportBuilder);
+        when(transportBuilder.customizeRequest(any())).thenReturn(transportBuilder);
+        when(transportBuilder.httpRequestCustomizer(any())).thenReturn(transportBuilder);
+        when(transportBuilder.build()).thenReturn(mock(HttpClientStreamableHttpTransport.class));
+        when(builder.build()).thenReturn(first, rest);
+        endpointsTriedFailure = null;
+        try (
+            MockedStatic<HttpClientStreamableHttpTransport> mockedTransport = mockStatic(HttpClientStreamableHttpTransport.class);
+            MockedStatic<McpClient> mockedClient = mockStatic(McpClient.class)
+        ) {
+            mockedTransport.when(() -> HttpClientStreamableHttpTransport.builder(anyString())).thenReturn(transportBuilder);
+            mockedClient.when(() -> McpClient.sync(any(McpClientTransport.class))).thenReturn(builder);
+            new McpStreamableHttpConnectorExecutor(mockConnector).getMcpToolSpecs();
+        } catch (Exception e) {
+            endpointsTriedFailure = e;
+        }
+        ArgumentCaptor<String> endpoints = ArgumentCaptor.forClass(String.class);
+        verify(transportBuilder, Mockito.atLeastOnce()).endpoint(endpoints.capture());
+        return endpoints.getAllValues();
+    }
+
+    private static McpSyncClient failingClient(RuntimeException failure) {
+        McpSyncClient client = mock(McpSyncClient.class);
+        when(client.initialize()).thenThrow(failure);
+        return client;
+    }
+
+    private static McpSyncClient workingClient() {
+        McpSyncClient client = mock(McpSyncClient.class);
+        when(client.initialize()).thenReturn(null);
+        when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(), null));
+        return client;
+    }
+
+    /** What the SDK throws when the server answers with a status it does not handle, such as a 307. */
+    private static RuntimeException statusFailure() {
+        return new RuntimeException("Client failed to initialize", new RuntimeException("Failed to send message: response 307"));
+    }
+
+    @Test
+    public void getMcpToolSpecs_noEndpointParameter_defaultRefused_triesLegacyPathOnce() {
+        McpSyncClient failing = failingClient(statusFailure());
+        McpSyncClient working = workingClient();
+
+        Assert.assertEquals(List.of("/mcp", "/mcp/"), endpointsTried(failing, working));
+        Assert.assertNull(endpointsTriedFailure);
+        verify(failing).close();
+        verify(working, never()).close();
+        verify(working).listTools();
+    }
+
+    @Test
+    public void getMcpToolSpecs_noEndpointParameter_bothPathsRefused_failsWithBothCauses() {
+        RuntimeException first = statusFailure();
+        McpSyncClient failing = failingClient(first);
+        McpSyncClient failingAgain = failingClient(new RuntimeException("Failed to send message: response 404"));
+
+        Assert.assertEquals(List.of("/mcp", "/mcp/"), endpointsTried(failing, failingAgain));
+        Assert.assertTrue(endpointsTriedFailure instanceof MLException);
+        Throwable both = endpointsTriedFailure.getCause();
+        Assert
+            .assertEquals(
+                "MCP server accepted neither /mcp (Failed to send message: response 307) nor /mcp/ (Failed to send message: response 404);"
+                    + " set the connector's endpoint parameter to the path the server serves",
+                both.getMessage()
+            );
+        Assert.assertSame(first, both.getCause());
+        Assert.assertEquals("Failed to send message: response 404", both.getSuppressed()[0].getMessage());
+        verify(failingAgain).close();
+    }
+
+    @Test
+    public void getMcpToolSpecs_noEndpointParameter_sameFailureTwice_reportedOnce() {
+        // A client that throws the same instance on each attempt must not trip self-suppression.
+        RuntimeException failure = statusFailure();
+        Assert.assertEquals(List.of("/mcp", "/mcp/"), endpointsTried(failingClient(failure), failingClient(failure)));
+        Assert.assertTrue(endpointsTriedFailure instanceof MLException);
+        Assert.assertSame(failure, endpointsTriedFailure.getCause().getCause());
+    }
+
+    @Test
+    public void getMcpToolSpecs_endpointParameterSet_noFallback() {
+        when(mockConnector.getParameters()).thenReturn(Map.of("endpoint", "/mcp"));
+        Assert.assertEquals(List.of("/mcp"), endpointsTried(failingClient(statusFailure()), workingClient()));
+        Assert.assertTrue(endpointsTriedFailure instanceof MLException);
+    }
+
+    @Test
+    public void getMcpToolSpecs_noEndpointParameter_serverUnreachable_noFallback() {
+        for (RuntimeException unreachable : List
+            .of(
+                new RuntimeException(new java.net.ConnectException("Connection refused")),
+                new RuntimeException(new java.net.http.HttpConnectTimeoutException("timed out")),
+                new RuntimeException(new java.util.concurrent.TimeoutException("Did not observe any item")),
+                new RuntimeException(new IllegalArgumentException("MCP request is not addressed to the connector's MCP server")),
+                new RuntimeException(new javax.net.ssl.SSLHandshakeException("PKIX path building failed")),
+                new RuntimeException(new McpHttpClientTransportAuthorizationException("Authorization error when sending message", null))
+            )) {
+            Assert
+                .assertEquals(
+                    String.valueOf(unreachable.getCause()),
+                    List.of("/mcp"),
+                    endpointsTried(failingClient(unreachable), workingClient())
+                );
+            Assert.assertTrue(endpointsTriedFailure instanceof MLException);
+        }
+    }
+
+    @Test
+    public void serverResponded_classifiesFailures() {
+        Assert.assertTrue(McpStreamableHttpConnectorExecutor.serverResponded(statusFailure()));
+        Assert
+            .assertFalse(
+                McpStreamableHttpConnectorExecutor
+                    .serverResponded(new RuntimeException(new RuntimeException(new java.net.ConnectException())))
+            );
+        Assert.assertFalse(McpStreamableHttpConnectorExecutor.serverResponded(new IllegalArgumentException("refused")));
     }
 
     @Test
@@ -314,7 +467,36 @@ public class McpStreamableHttpConnectorExecutorTest extends MLStaticMockBase {
         McpServerAddressPolicy.setValidatorSupplier(() -> new ConnectorAddressValidator(true, null, null));
         try (McpLoopbackServers servers = McpLoopbackServers.start(McpLoopbackServers.redirectToTarget())) {
             assertCallFailsWithoutReachingTarget(servers);
+            // The real 307 counts as a response, so the older default path is tried; it is redirected too.
+            Assert.assertTrue(servers.serverRequests.toString(), servers.serverRequests.contains("POST /mcp"));
+            Assert.assertTrue(servers.serverRequests.toString(), servers.serverRequests.contains("POST /mcp/"));
         }
+    }
+
+    @Test
+    public void getMcpToolSpecs_unauthorizedOnDefaultPath_noFallback() throws Exception {
+        McpServerAddressPolicy.setValidatorSupplier(() -> new ConnectorAddressValidator(true, null, null));
+        try (McpLoopbackServers servers = McpLoopbackServers.start((exchange, targetUrl) -> exchange.sendResponseHeaders(401, -1))) {
+            assertCallFailsWithoutReachingTarget(servers);
+            Assert.assertTrue(servers.serverRequests.toString(), servers.serverRequests.contains("POST /mcp"));
+            Assert.assertFalse(servers.serverRequests.toString(), servers.serverRequests.contains("POST /mcp/"));
+        }
+    }
+
+    @Test
+    public void getMcpToolSpecs_nothingListening_failureIsNotAResponse() throws Exception {
+        McpServerAddressPolicy.setValidatorSupplier(() -> new ConnectorAddressValidator(true, null, null));
+        int closedPort;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }))) {
+            closedPort = socket.getLocalPort();
+        }
+        when(mockConnector.getUrl()).thenReturn("http://127.0.0.1:" + closedPort);
+        when(mockConnector.getConnectorClientConfig())
+            .thenReturn(ConnectorClientConfig.builder().connectionTimeout(5).readTimeout(2).build());
+
+        McpStreamableHttpConnectorExecutor exec = new McpStreamableHttpConnectorExecutor(mockConnector);
+        MLException e = assertThrows(MLException.class, exec::getMcpToolSpecs);
+        Assert.assertFalse(String.valueOf(e.getCause()), McpStreamableHttpConnectorExecutor.serverResponded(e.getCause()));
     }
 
     private void assertCallFailsWithoutReachingTarget(McpLoopbackServers servers) {
