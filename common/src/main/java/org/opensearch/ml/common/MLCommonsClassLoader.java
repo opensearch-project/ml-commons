@@ -284,9 +284,9 @@ public class MLCommonsClassLoader {
             if (cause instanceof RuntimeException) {
                 throw (RuntimeException) cause;
             }
-            if (cause instanceof StreamConstraintsException) {
-                // A request body over a parser limit, such as a number longer than 1000 digits, is a client error,
-                // but OpenSearch maps this IOException to 500, so report it as an invalid argument.
+            if (cause instanceof StreamConstraintsException || cause instanceof JsonParseException) {
+                // A request body over a parser limit, such as a number longer than 1000 digits, or malformed JSON is a
+                // client error, but OpenSearch maps these IOExceptions to 500, so report them as an invalid argument.
                 throw new IllegalArgumentException(cause.getMessage(), cause);
             }
             if (cause instanceof IOException) {

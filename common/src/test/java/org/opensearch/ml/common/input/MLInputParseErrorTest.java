@@ -96,6 +96,15 @@ public class MLInputParseErrorTest {
         assertTrue(e.getMessage(), e.getMessage().contains("Number value length (1001) exceeds the maximum allowed (1000"));
     }
 
+    @Test
+    public void agentInput_MalformedJson_IsBadRequest() {
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> MLInput.parse(parser("{\"parameters\": {\"question\": }}"), "agent")
+        );
+        assertTrue(e.getMessage(), e.getMessage().contains("Unexpected character"));
+    }
+
     private XContentParser parser(String json) throws IOException {
         XContentParser parser = XContentType.JSON
             .xContent()
