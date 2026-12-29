@@ -45,6 +45,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.agent.LLMSpec;
 import org.opensearch.ml.common.agent.MLAgent;
@@ -58,8 +59,12 @@ import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.common.spi.tools.Tool;
 import org.opensearch.ml.common.transport.MLTaskResponse;
+import org.opensearch.ml.common.transport.execute.MLExecuteTaskRequest;
+import org.opensearch.ml.common.transport.execute.MLExecuteTaskResponse;
+import org.opensearch.ml.common.transport.prediction.MLPredictionTaskRequest;
 import org.opensearch.ml.engine.memory.ConversationIndexMemory;
 import org.opensearch.ml.engine.memory.MLMemoryManager;
+import org.opensearch.ml.engine.tools.AgentTool;
 import org.opensearch.ml.engine.tools.ReadFromScratchPadTool;
 import org.opensearch.ml.engine.tools.WriteToScratchPadTool;
 import org.opensearch.ml.memory.action.conversation.CreateInteractionResponse;
@@ -169,6 +174,12 @@ public class MLChatAgentRunnerTest {
             listener.onResponse("success");
             return null;
         }).when(conversationIndexMemory).update(any(), any(), any());
+
+        doAnswer(invocation -> {
+            ActionListener<Void> listener = invocation.getArgument(1);
+            listener.onResponse(null);
+            return null;
+        }).when(conversationIndexMemory).saveStructuredMessages(any(), any());
 
         mlChatAgentRunner = new MLChatAgentRunner(client, settings, clusterService, xContentRegistry, toolFactories, memoryMap, null, null);
         when(firstToolFactory.create(Mockito.anyMap())).thenReturn(firstTool);
@@ -889,10 +900,10 @@ public class MLChatAgentRunnerTest {
         Map<String, String> params = createAgentParamsWithAction(FIRST_TOOL, "someInput");
 
         doAnswer(invocation -> {
-            ActionListener<CreateInteractionResponse> listener = invocation.getArgument(4);
+            ActionListener<Void> listener = invocation.getArgument(1);
             listener.onFailure(new IllegalArgumentException());
             return null;
-        }).when(conversationIndexMemory).save(any(), any(), any(), any(), conversationIndexMemoryCapture.capture());
+        }).when(conversationIndexMemory).saveStructuredMessages(any(), any());
         // Run the MLChatAgentRunner
         mlChatAgentRunner.run(mlAgent, params, agentActionListener, null);
 
@@ -1496,7 +1507,7 @@ public class MLChatAgentRunnerTest {
         LLMSpec llmSpec = LLMSpec.builder().modelId("MODEL_ID").build();
         ActionListener<String> listener = Mockito.mock(ActionListener.class);
 
-        mlChatAgentRunner.generateLLMSummary(null, llmSpec, "tenant", "question", new HashMap<>(), listener);
+        mlChatAgentRunner.generateLLMSummary(null, llmSpec, "tenant", "question", new HashMap<>(), listener, null, null);
 
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
@@ -1639,13 +1650,85 @@ public class MLChatAgentRunnerTest {
         // Verify agent completes successfully
         verify(agentActionListener).onResponse(objectCaptor.capture());
 
-        // Verify trace data was NOT saved to memory (4-arg version used by saveTraceData)
-        verify(conversationIndexMemory, never()).save(any(), any(), any(Integer.class), anyString());
-        // Verify trace data was NOT saved to memory (5-arg version used by saveMessage)
-        verify(conversationIndexMemory, never()).save(any(), any(), any(Integer.class), anyString(), any());
-
+        // Tracing is now controlled solely by DISABLE_TRACE parameter.
+        // Without DISABLE_TRACE=true, trace data MAY be saved for unified interface agents.
         // Verify structured messages WERE saved (unified flow uses this for final answer)
         verify(conversationIndexMemory).saveStructuredMessages(any(), any());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testChatAgentWithAgentTool() {
+        AgentTool.Factory.getInstance().init(client);
+        Map<String, Tool.Factory> factories = new HashMap<>(toolFactories);
+        factories.put(AgentTool.TYPE, AgentTool.Factory.getInstance());
+        MLChatAgentRunner runner = new MLChatAgentRunner(
+            client,
+            settings,
+            clusterService,
+            xContentRegistry,
+            factories,
+            memoryMap,
+            null,
+            null
+        );
+
+        MLToolSpec agentToolSpec = MLToolSpec.builder().type(AgentTool.TYPE).parameters(Map.of("agent_id", "sub-agent-id")).build();
+        MLAgent chatAgent = MLAgent
+            .builder()
+            .name("ParentChatAgent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("MODEL_ID").build())
+            .memory(mlMemorySpec)
+            .tools(Arrays.asList(agentToolSpec))
+            .build();
+
+        // AgentTool returns a sub-agent response.
+        ModelTensor subAgentTensor = ModelTensor.builder().name("response").result("Paris").build();
+        ModelTensors subAgentTensors = ModelTensors.builder().mlModelTensors(Arrays.asList(subAgentTensor)).build();
+        ModelTensorOutput subAgentOutput = ModelTensorOutput.builder().mlModelOutputs(Arrays.asList(subAgentTensors)).build();
+
+        // LLM calls use MLPredictionTaskRequest; AgentTool calls use MLExecuteTaskRequest.
+        Mockito.reset(client);
+        doAnswer(getLLMAnswer(ImmutableMap.of("action", AgentTool.TYPE, "action_input", "What is the capital of France?")))
+            .doAnswer(getLLMAnswer(ImmutableMap.of("final_answer", "Paris")))
+            .when(client)
+            .execute(any(ActionType.class), isA(MLPredictionTaskRequest.class), isA(ActionListener.class));
+        doAnswer(invocation -> {
+            ActionListener<MLExecuteTaskResponse> listener = invocation.getArgument(2);
+            listener.onResponse(MLExecuteTaskResponse.builder().functionName(FunctionName.AGENT).output(subAgentOutput).build());
+            return null;
+        }).when(client).execute(any(ActionType.class), isA(MLExecuteTaskRequest.class), any());
+
+        runner.run(chatAgent, new HashMap<>(), agentActionListener, null);
+
+        verify(agentActionListener).onResponse(any());
+        verify(client, Mockito.times(1)).execute(any(ActionType.class), isA(MLExecuteTaskRequest.class), any());
+    }
+
+    @Test
+    public void testMainLLMCallFailure_coversRestructuredLogErrorBlock() {
+        // Exercises the restructured multi-line log.error block for "Failed to run chat agent"
+        LLMSpec llmSpec = LLMSpec.builder().modelId("MODEL_ID").build();
+        MLToolSpec firstToolSpec = MLToolSpec.builder().name(FIRST_TOOL).type(FIRST_TOOL).build();
+        final MLAgent mlAgent = MLAgent
+            .builder()
+            .name("TestAgent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(llmSpec)
+            .memory(mlMemorySpec)
+            .tools(Arrays.asList(firstToolSpec))
+            .build();
+
+        Mockito.reset(client);
+        Mockito.doAnswer(invocation -> {
+            ActionListener<Object> listener = invocation.getArgument(2);
+            listener.onFailure(new RuntimeException("LLM invocation failed"));
+            return null;
+        }).when(client).execute(any(), any(), isA(ActionListener.class));
+
+        mlChatAgentRunner.run(mlAgent, new HashMap<>(), agentActionListener, null);
+
+        Mockito.verify(agentActionListener).onFailure(any(RuntimeException.class));
+    }
 }

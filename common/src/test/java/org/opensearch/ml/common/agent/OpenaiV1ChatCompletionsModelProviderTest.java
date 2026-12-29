@@ -18,6 +18,7 @@ import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.HttpConnector;
 import org.opensearch.ml.common.input.execute.agent.AgentInput;
 import org.opensearch.ml.common.input.execute.agent.ContentBlock;
@@ -28,6 +29,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.utils.StringUtils;
 
 public class OpenaiV1ChatCompletionsModelProviderTest {
 
@@ -1181,5 +1183,377 @@ public class OpenaiV1ChatCompletionsModelProviderTest {
         Message result = provider.parseToUnifiedMessage(json);
         assertNotNull(result);
         assertEquals("assistant", result.getRole());
+    }
+
+    // ==================== Tests for extractMessageFromResponse ====================
+
+    @Test
+    public void testExtractMessageFromResponse_ValidOpenAIResponse() {
+        // Arrange
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        message.put("content", "Hello world");
+
+        Map<String, Object> choice = new HashMap<>();
+        choice.put("message", message);
+        choice.put("index", 0);
+
+        List<Map<String, Object>> choices = new ArrayList<>();
+        choices.add(choice);
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", choices);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.contains("\"role\":\"assistant\""));
+        assertTrue(result.contains("\"content\":\"Hello world\""));
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_NullResponseData() {
+        // Act
+        String result = provider.extractMessageFromResponse(null);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_MissingChoices() {
+        // Arrange
+        Map<String, Object> responseData = new HashMap<>();
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_EmptyChoices() {
+        // Arrange
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", new ArrayList<>());
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_ChoicesNotList() {
+        // Arrange
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", "not a list");
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_FirstChoiceNotMap() {
+        // Arrange
+        List<Object> choices = new ArrayList<>();
+        choices.add("not a map");
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", choices);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_MissingMessage() {
+        // Arrange
+        Map<String, Object> choice = new HashMap<>();
+        choice.put("index", 0);
+
+        List<Map<String, Object>> choices = new ArrayList<>();
+        choices.add(choice);
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", choices);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_WithToolCalls() {
+        // Arrange
+        List<Map<String, Object>> toolCalls = new ArrayList<>();
+        Map<String, Object> toolCall = new HashMap<>();
+        toolCall.put("id", "call_123");
+        toolCall.put("type", "function");
+        Map<String, String> function = new HashMap<>();
+        function.put("name", "get_weather");
+        function.put("arguments", "{\"location\":\"Seattle\"}");
+        toolCall.put("function", function);
+        toolCalls.add(toolCall);
+
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        message.put("content", "Let me check the weather");
+        message.put("tool_calls", toolCalls);
+
+        Map<String, Object> choice = new HashMap<>();
+        choice.put("message", message);
+
+        List<Map<String, Object>> choices = new ArrayList<>();
+        choices.add(choice);
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("choices", choices);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.contains("\"role\":\"assistant\""));
+        assertTrue(result.contains("tool_calls"));
+        assertTrue(result.contains("get_weather"));
+    }
+
+    // ==================== Tests for inference config parameters ====================
+
+    @Test
+    public void testCreateConnector_InferenceParams_SubstitutesToValidJson() {
+        // Arrange
+        String modelId = "gpt-4o";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("openai_api_key", "test_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("max_tokens", "100");
+        modelParameters.put("temperature", "0.5");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert — perform actual template substitution
+        HttpConnector httpConnector = (HttpConnector) connector;
+        String requestBody = httpConnector.getActions().get(0).getRequestBody();
+        Map<String, String> params = new HashMap<>(httpConnector.getParameters());
+        params.put("body", "{\"role\":\"user\",\"content\":\"hi\"}");
+        org.apache.commons.text.StringSubstitutor sub = new org.apache.commons.text.StringSubstitutor(params, "${parameters.", "}");
+        sub.setEnableUndefinedVariableException(false);
+        String resolved = sub.replace(requestBody);
+
+        assertTrue(resolved.contains("\"max_completion_tokens\":100"));
+        assertTrue(resolved.contains("\"temperature\":0.5"));
+        assertFalse(resolved.contains("top_p"));
+    }
+
+    @Test
+    public void testCreateConnector_WithTopP_SubstitutesToValidJson() {
+        // Arrange
+        String modelId = "gpt-4o";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("openai_api_key", "test_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("max_tokens", "100");
+        modelParameters.put("temperature", "0.8");
+        modelParameters.put("top_p", "0.9");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert — substitution and parse
+        HttpConnector httpConnector = (HttpConnector) connector;
+        String requestBody = httpConnector.getActions().get(0).getRequestBody();
+        Map<String, String> params = new HashMap<>(httpConnector.getParameters());
+        params.put("body", "{\"role\":\"user\",\"content\":\"hi\"}");
+        org.apache.commons.text.StringSubstitutor sub = new org.apache.commons.text.StringSubstitutor(params, "${parameters.", "}");
+        sub.setEnableUndefinedVariableException(false);
+        String resolved = sub.replace(requestBody);
+
+        assertTrue(resolved.contains("\"max_completion_tokens\":100"));
+        assertTrue(resolved.contains("\"temperature\":0.8"));
+        assertTrue(resolved.contains("\"top_p\": 0.9"));
+    }
+
+    @Test
+    public void testCreateConnector_InvalidNumericParameter_ThrowsException() {
+        // Arrange
+        String modelId = "gpt-4o";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("openai_api_key", "test_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("top_p", "0.9\", \"malicious\": \"value");
+
+        // Act & Assert
+        try {
+            provider.createConnector(modelId, credential, modelParameters);
+            fail("Should throw IllegalArgumentException for invalid numeric parameter");
+        } catch (IllegalArgumentException e) {
+            assertTrue(e.getMessage().contains("top_p"));
+            assertTrue(e.getMessage().contains("must be a valid number"));
+        }
+    }
+
+    @Test
+    public void testCreateConnector_SystemPromptIsSentAsFirstMessage() {
+        // Arrange
+        Connector connector = provider.createConnector("gpt-4o", Map.of("openai_api_key", "test_key"), new HashMap<>());
+
+        // Act
+        List<Map<String, String>> messages = buildMessages(connector, "Only answer questions about cooking.");
+
+        // Assert — the configured system prompt leads the messages array
+        assertEquals("system", messages.get(0).get("role"));
+        assertEquals("Only answer questions about cooking.", messages.get(0).get("content"));
+        assertEquals("user", messages.get(1).get("role"));
+        assertEquals(2, messages.size());
+    }
+
+    @Test
+    public void testCreateConnector_SystemPromptDefaultsWhenNotSet() {
+        // Arrange — a direct _predict against the auto-created model runs without an agent runner and so
+        // never sets system_prompt. An unfilled placeholder would be rejected by Connector#validatePayload,
+        // which createPayload's caller runs and which buildMessages asserts below.
+        Connector connector = provider.createConnector("gpt-4o", Map.of("openai_api_key", "test_key"), new HashMap<>());
+
+        // Act
+        List<Map<String, String>> messages = buildMessages(connector, null);
+
+        // Assert
+        assertEquals("system", messages.get(0).get("role"));
+        assertEquals("You are a helpful assistant", messages.get(0).get("content"));
+    }
+
+    @Test
+    public void testCreateConnector_ReasoningTemplateSendsSystemPrompt() {
+        // Arrange — reasoning_effort selects the alternate request body template
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("reasoning_effort", "high");
+        Connector connector = provider.createConnector("o3", Map.of("openai_api_key", "test_key"), modelParameters);
+
+        // Act
+        String payload = buildPayload(connector, "Only answer questions about cooking.");
+
+        // Assert
+        assertEquals("high", StringUtils.gson.fromJson(payload, Map.class).get("reasoning_effort"));
+        List<Map<String, String>> messages = extractMessages(payload);
+        assertEquals("system", messages.get(0).get("role"));
+        assertEquals("Only answer questions about cooking.", messages.get(0).get("content"));
+    }
+
+    /**
+     * Builds the request payload through the connector itself, so the assertions run against what would be
+     * sent to the provider. validatePayload is the same gate the remote inference path applies, and it
+     * fails on any placeholder the template left unfilled.
+     */
+    private String buildPayload(Connector connector, String systemPrompt) {
+        Map<String, String> params = new HashMap<>(connector.getParameters());
+        if (systemPrompt != null) {
+            params.put("system_prompt", systemPrompt);
+        }
+        params.put("body", "{\"role\":\"user\",\"content\":\"hi\"}");
+        String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
+        connector.validatePayload(payload);
+        assertTrue(StringUtils.isJson(payload));
+        return payload;
+    }
+
+    private List<Map<String, String>> buildMessages(Connector connector, String systemPrompt) {
+        return extractMessages(buildPayload(connector, systemPrompt));
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, String>> extractMessages(String payload) {
+        return (List<Map<String, String>>) StringUtils.gson.fromJson(payload, Map.class).get("messages");
+    }
+
+    @Test
+    public void testExtractFinishReason() {
+        Map<String, Object> response = Map
+            .of("choices", List.of(Map.of("finish_reason", "length", "message", Map.of("role", "assistant"))));
+        assertEquals("length", provider.extractFinishReason(response));
+    }
+
+    @Test
+    public void testChoiceWithoutAMessageStillHasItsFinishReason() {
+        Map<String, Object> response = Map.of("choices", List.of(Map.of("index", 0, "finish_reason", "length")));
+        assertNull(provider.extractMessageFromResponse(response));
+        assertEquals("length", provider.extractFinishReason(response));
+    }
+
+    @Test
+    public void testExtractFinishReasonMissingIsNull() {
+        assertNull(provider.extractFinishReason(null));
+        assertNull(provider.extractFinishReason(Map.of()));
+        assertNull(provider.extractFinishReason(Map.of("choices", List.of())));
+        assertNull(provider.extractFinishReason(Map.of("choices", List.of(Map.of("message", Map.of())))));
+    }
+
+    @Test
+    public void testRefusalIsReportedAsTheFinishReason() {
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        message.put("content", null);
+        message.put("refusal", "I can't help with that.");
+        Map<String, Object> response = Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", message)));
+
+        assertEquals("refusal", provider.extractFinishReason(response));
+        assertTrue(provider.isEmptyReply(response));
+    }
+
+    @Test
+    public void testIsEmptyReply_NoContentAndNoToolCalls() {
+        Map<String, Object> nullContent = new HashMap<>();
+        nullContent.put("role", "assistant");
+        nullContent.put("content", null);
+        for (Map<String, Object> message : List
+            .of(
+                nullContent,
+                Map.<String, Object>of("role", "assistant", "content", ""),
+                Map.<String, Object>of("content", List.of(), "tool_calls", List.of())
+            )) {
+            assertTrue(
+                message.toString(),
+                provider.isEmptyReply(Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", message))))
+            );
+        }
+    }
+
+    @Test
+    public void testIsEmptyReply_FalseForContentOrToolCallsOrAnotherShape() {
+        List<Object> parts = List.of(Map.of("type", "text", "text", "hi"));
+        List<Object> toolCalls = List.of(Map.of("id", "call_1", "function", Map.of("name", "search", "arguments", "{}")));
+        for (Map<String, Object> message : List
+            .of(
+                Map.<String, Object>of("content", "hi"),
+                Map.<String, Object>of("content", parts),
+                Map.<String, Object>of("content", "", "tool_calls", toolCalls)
+            )) {
+            assertFalse(
+                message.toString(),
+                provider.isEmptyReply(Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", message))))
+            );
+        }
+        assertFalse(provider.isEmptyReply(null));
+        assertFalse(provider.isEmptyReply(Map.of("choices", List.of())));
+        // No message at all is not the usual shape (e.g. a post-process stripped it), so it's a format error
+        assertFalse(provider.isEmptyReply(Map.of("choices", List.of(Map.of("finish_reason", "length")))));
     }
 }

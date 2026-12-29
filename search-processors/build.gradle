@@ -22,6 +22,7 @@ plugins {
 }
 
 repositories {
+    maven { url "https://ci.opensearch.org/maven2/" }
     mavenCentral()
     mavenLocal()
 }
@@ -38,7 +39,7 @@ dependencies {
     implementation (group: 'com.google.guava', name: 'guava', version: '32.1.2-jre') {
 	exclude group: 'com.google.errorprone', module: 'error_prone_annotations'
     }
-    implementation group: 'org.json', name: 'json', version: '20231013'
+    implementation group: 'org.json', name: 'json', version: '20260719'
     implementation group: 'org.apache.commons', name: 'commons-text', version: '1.14.0'
     testImplementation "org.opensearch.test:framework:${opensearch_version}"
 }

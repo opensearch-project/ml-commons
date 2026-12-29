@@ -8,9 +8,10 @@ package org.opensearch.ml.engine.algorithms.remote;
 import static org.opensearch.ml.common.connector.ConnectorAction.ActionType.PREDICT;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.REMOTE_METADATA_GLOBAL_TENANT_ID;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
@@ -30,6 +31,7 @@ import org.opensearch.ml.common.output.MLOutput;
 import org.opensearch.ml.common.transport.MLTaskResponse;
 import org.opensearch.ml.engine.MLEngineClassLoader;
 import org.opensearch.ml.engine.Predictable;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.annotation.Function;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.remote.metadata.client.SdkClient;
@@ -53,6 +55,11 @@ public class RemoteModel implements Predictable {
     public static final String USER_RATE_LIMITER_MAP = "user_rate_limiter_map";
     public static final String GUARDRAILS = "guardrails";
     public static final String CONNECTOR_PRIVATE_IP_ENABLED = "connectorPrivateIpEnabled";
+    public static final String CONNECTOR_TRUSTED_PRIVATE_ENDPOINTS = "connectorTrustedPrivateEndpoints";
+    public static final String CONNECTOR_RESTRICTED_IP_PATTERNS = "connectorRestrictedIpPatterns";
+    public static final String TRUSTED_CONNECTOR_ENDPOINTS_REGEX = "trustedConnectorEndpointsRegex";
+    public static final String LEGACY_ACTION_URL_ORIGIN_ENABLED = "legacyActionUrlOriginEnabled";
+    public static final String AUTHORIZATION_PROVIDER_FACTORY = "authorizationProviderFactory";
     public static final String SDK_CLIENT = "sdk_client";
     public static final String SETTINGS = "settings";
 
@@ -97,6 +104,13 @@ public class RemoteModel implements Predictable {
 
     @Override
     public void close() {
+        if (this.connectorExecutor != null) {
+            try {
+                this.connectorExecutor.close();
+            } catch (Exception e) {
+                log.error("Failed to close connector executor", e);
+            }
+        }
         this.connectorExecutor = null;
     }
 
@@ -106,31 +120,68 @@ public class RemoteModel implements Predictable {
     }
 
     @Override
-    public CompletionStage<Boolean> initModelAsync(MLModel model, Map<String, Object> params, Encryptor encryptor) {
+    public void initModelAsync(MLModel model, Map<String, Object> params, Encryptor encryptor, ActionListener<Predictable> listener) {
         SdkClient sdkClient = (SdkClient) params.get(SDK_CLIENT);
-        return sdkClient.isGlobalResource(MLIndex.MODEL.getIndexName(), model.getModelId()).thenCompose(isGlobalResource -> {
+        sdkClient.isGlobalResource(MLIndex.MODEL.getIndexName(), model.getModelId()).whenComplete((isGlobalResource, throwable) -> {
+            if (throwable != null) {
+                log.error("Failed to init remote model.", throwable);
+                listener.onFailure(new MLException(throwable));
+            } else {
+                innerInitModelAsync(model, params, encryptor, isGlobalResource, listener);
+            }
+        });
+    }
+
+    private void innerInitModelAsync(
+        MLModel model,
+        Map<String, Object> params,
+        Encryptor encryptor,
+        Boolean isGlobalResource,
+        ActionListener<Predictable> listener
+    ) {
+        try {
             String decryptTenantId = Boolean.TRUE.equals(isGlobalResource)
                 ? REMOTE_METADATA_GLOBAL_TENANT_ID.get((Settings) params.get(SETTINGS))
                 : model.getTenantId();
             Connector connector = model.getConnector().cloneConnector();
-            connector.decrypt(PREDICT.name(), (credential, tenantId) -> encryptor.decrypt(credential, decryptTenantId), decryptTenantId);
-            // This situation can only happen for inline connector where we don't provide tenant id.
-            if (connector.getTenantId() == null && model.getTenantId() != null) {
-                connector.setTenantId(model.getTenantId());
-            }
-            this.connectorExecutor = MLEngineClassLoader.initInstance(connector.getProtocol(), connector, Connector.class);
-            this.connectorExecutor.setScriptService((ScriptService) params.get(SCRIPT_SERVICE));
-            this.connectorExecutor.setClusterService((ClusterService) params.get(CLUSTER_SERVICE));
-            this.connectorExecutor.setClient((Client) params.get(CLIENT));
-            this.connectorExecutor.setXContentRegistry((NamedXContentRegistry) params.get(XCONTENT_REGISTRY));
-            this.connectorExecutor.setRateLimiter((TokenBucket) params.get(RATE_LIMITER));
-            this.connectorExecutor.setUserRateLimiterMap((Map<String, TokenBucket>) params.get(USER_RATE_LIMITER_MAP));
-            this.connectorExecutor.setMlGuard((MLGuard) params.get(GUARDRAILS));
-            this.connectorExecutor.setConnectorPrivateIpEnabled((boolean) params.getOrDefault(CONNECTOR_PRIVATE_IP_ENABLED, false));
-            return CompletableFuture.completedStage(true);
-        }).exceptionally(e -> {
-            log.error("Failed to init remote model.", e);
-            throw new MLException(e);
-        });
+            ActionListener<Boolean> decryptSuccessfulListener = ActionListener.wrap(r -> {
+                // This situation can only happen for inline connector where we don't provide tenant id.
+                if (connector.getTenantId() == null && model.getTenantId() != null) {
+                    connector.setTenantId(model.getTenantId());
+                }
+                this.connectorExecutor = MLEngineClassLoader.initInstance(connector.getProtocol(), connector, Connector.class);
+                this.connectorExecutor.setScriptService((ScriptService) params.get(SCRIPT_SERVICE));
+                this.connectorExecutor.setClusterService((ClusterService) params.get(CLUSTER_SERVICE));
+                this.connectorExecutor.setClient((Client) params.get(CLIENT));
+                this.connectorExecutor.setXContentRegistry((NamedXContentRegistry) params.get(XCONTENT_REGISTRY));
+                this.connectorExecutor.setRateLimiter((TokenBucket) params.get(RATE_LIMITER));
+                this.connectorExecutor.setUserRateLimiterMap((Map<String, TokenBucket>) params.get(USER_RATE_LIMITER_MAP));
+                this.connectorExecutor.setMlGuard((MLGuard) params.get(GUARDRAILS));
+                this.connectorExecutor.setConnectorPrivateIpEnabled((boolean) params.getOrDefault(CONNECTOR_PRIVATE_IP_ENABLED, false));
+                this.connectorExecutor
+                    .setConnectorTrustedPrivateEndpoints(
+                        (List) params.getOrDefault(CONNECTOR_TRUSTED_PRIVATE_ENDPOINTS, Collections.emptyList())
+                    );
+                this.connectorExecutor
+                    .setConnectorRestrictedIpPatterns(
+                        (List) params.getOrDefault(CONNECTOR_RESTRICTED_IP_PATTERNS, Collections.emptyList())
+                    );
+                this.connectorExecutor.setTrustedConnectorEndpointsRegex((List<String>) params.get(TRUSTED_CONNECTOR_ENDPOINTS_REGEX));
+                this.connectorExecutor
+                    .setLegacyActionUrlOriginEnabled(
+                        (BooleanSupplier) params.getOrDefault(LEGACY_ACTION_URL_ORIGIN_ENABLED, (BooleanSupplier) () -> true)
+                    );
+                this.connectorExecutor
+                    .setAuthorizationProviderFactory((AuthorizationProviderFactory) params.get(AUTHORIZATION_PROVIDER_FACTORY));
+                listener.onResponse(this);
+            }, e -> {
+                log.error("Failed to init remote model.", e);
+                listener.onFailure(new MLException(e));
+            });
+            connector.decrypt(PREDICT.name(), encryptor::decrypt, decryptTenantId, decryptSuccessfulListener);
+        } catch (Throwable e) {
+            log.error("Failed to init remote model", e);
+            listener.onFailure(new MLException(e));
+        }
     }
 }

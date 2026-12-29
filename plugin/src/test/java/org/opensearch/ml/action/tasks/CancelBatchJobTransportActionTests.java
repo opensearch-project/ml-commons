@@ -15,12 +15,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Ignore;
@@ -35,6 +37,7 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentFactory;
@@ -58,11 +61,13 @@ import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.task.MLCancelBatchJobRequest;
 import org.opensearch.ml.common.transport.task.MLCancelBatchJobResponse;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.task.MLTaskManager;
+import org.opensearch.ml.utils.AuthConfigTestFixtures;
 import org.opensearch.script.ScriptService;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.ThreadPool;
@@ -112,6 +117,8 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
 
     @Mock
     private MLFeatureEnabledSetting mlFeatureEnabledSetting;
+    @Mock
+    private AuthorizationProviderFactory authorizationProviderFactory;
 
     @Rule
     public ExpectedException exceptionRule = ExpectedException.none();
@@ -134,6 +141,9 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         doReturn(metaData).when(clusterState).metadata();
 
         doReturn(true).when(metaData).hasIndex(anyString());
+        when(clusterService.getSettings()).thenReturn(settings);
+        when(clusterService.getClusterSettings())
+            .thenReturn(new ClusterSettings(settings, Set.of(ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX)));
 
         cancelBatchJobTransportAction = spy(
             new CancelBatchJobTransportAction(
@@ -148,7 +158,8 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
                 encryptor,
                 mlTaskManager,
                 mlModelManager,
-                mlFeatureEnabledSetting
+                mlFeatureEnabledSetting,
+                authorizationProviderFactory
             )
         );
 
@@ -328,6 +339,34 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Failed to get connector", argumentCaptor.getValue().getMessage());
+    }
+
+    public void test_BatchPredictCancel_anOauth2ConnectorObtainsItsProviderFromTheFactory() throws IOException {
+        HttpConnector oauth2 = AuthConfigTestFixtures.oauth2Http(ConnectorAction.ActionType.CANCEL_BATCH_PREDICT);
+        doAnswer(invocation -> {
+            ActionListener<Connector> listener = invocation.getArgument(2);
+            listener.onResponse(oauth2);
+            return null;
+        }).when(connectorAccessControlHelper).getConnector(eq(client), anyString(), any());
+        doAnswer(invocation -> {
+            ActionListener<List<String>> listener = invocation.getArgument(2);
+            listener.onResponse(invocation.getArgument(0));
+            return null;
+        }).when(encryptor).decrypt(any(), any(), any());
+        when(authorizationProviderFactory.providerFor(oauth2)).thenThrow(new IllegalArgumentException("refused"));
+        GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, new HashMap<>(Map.of("id", "b1")));
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+
+        cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
+
+        verify(authorizationProviderFactory).providerFor(oauth2);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("refused", argumentCaptor.getValue().getMessage());
     }
 
     public GetResponse prepareMLTask(FunctionName functionName, MLTaskType mlTaskType, Map<String, Object> remoteJob) throws IOException {

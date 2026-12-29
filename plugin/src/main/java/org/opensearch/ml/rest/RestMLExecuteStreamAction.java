@@ -27,11 +27,13 @@ import static org.opensearch.ml.utils.TenantAwareHelper.getTenantID;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import org.opensearch.OpenSearchStatusException;
@@ -54,11 +56,14 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.http.HttpChunk;
 import org.opensearch.ml.action.execute.TransportExecuteStreamTaskAction;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agui.AGUIInputConverter;
 import org.opensearch.ml.common.agui.BaseEvent;
+import org.opensearch.ml.common.agui.CustomEvent;
 import org.opensearch.ml.common.agui.RunErrorEvent;
+import org.opensearch.ml.common.agui.RunFinishedEvent;
 import org.opensearch.ml.common.agui.RunStartedEvent;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
 import org.opensearch.ml.common.input.Input;
@@ -165,6 +170,19 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
 
         // Validate agent and model synchronously before starting stream
         MLAgent agent = validateAndGetAgent(agentId, client);
+
+        // V2 agents do not support streaming
+        MLAgentType agentType = MLAgentType.from(agent.getType());
+        if (agentType.isV2()) {
+            throw new OpenSearchStatusException(
+                "V2 agents (CONVERSATIONAL_V2) do not support streaming. "
+                    + "Please use the non-streaming execute endpoint: POST /_plugins/_ml/agents/"
+                    + agentId
+                    + "/_execute",
+                RestStatus.BAD_REQUEST
+            );
+        }
+
         if (agent.getLlm() != null && agent.getLlm().getModelId() != null) {
             if (!isModelValid(agent.getLlm().getModelId(), request, client)) {
                 throw new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND);
@@ -186,18 +204,19 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
                 );
             channel.prepareResponse(RestStatus.OK, headers);
 
+            AtomicBoolean isAGUIRef = new AtomicBoolean(false);
             Flux.from(channel).ofType(HttpChunk.class).collectList().flatMap(chunks -> {
                 try (ThreadContext.StoredContext context = supplier.get()) {
 
                     BytesReference completeContent = combineChunks(chunks);
                     MLExecuteTaskRequest mlExecuteTaskRequest = getRequest(agentId, request, completeContent);
                     boolean isAGUI = isAGUIAgent(mlExecuteTaskRequest);
+                    isAGUIRef.set(isAGUI);
+                    String threadId = extractThreadId(mlExecuteTaskRequest);
+                    String runId = extractRunId(mlExecuteTaskRequest);
 
                     // Send RUN_STARTED event immediately for AG-UI agents (ReAct cycle begins)
                     if (isAGUI) {
-                        String threadId = extractThreadId(mlExecuteTaskRequest);
-                        String runId = extractRunId(mlExecuteTaskRequest);
-
                         BaseEvent runStartedEvent = new RunStartedEvent(threadId, runId);
                         HttpChunk startChunk = createHttpChunk("data: " + runStartedEvent.toJsonString() + "\n\n", false);
                         channel.sendChunk(startChunk);
@@ -212,7 +231,7 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
                                 MLTaskResponse response = streamResponse.nextResponse();
 
                                 if (response != null) {
-                                    HttpChunk responseChunk = convertToHttpChunk(response, isAGUI);
+                                    HttpChunk responseChunk = convertToHttpChunk(response, isAGUI, threadId, runId);
                                     channel.sendChunk(responseChunk);
 
                                     // Recursively handle the next response
@@ -265,10 +284,7 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
             }).doOnNext(channel::sendChunk).onErrorResume(ex -> {
                 log.error("Error occurred", ex);
                 try {
-                    String errorMessage = ex instanceof IOException
-                        ? "Failed to parse request: " + ex.getMessage()
-                        : "Error processing request: " + ex.getMessage();
-                    HttpChunk errorChunk = createHttpChunk("data: {\"error\": \"" + errorMessage.replace("\"", "\\\"") + "\"}\n\n", true);
+                    HttpChunk errorChunk = buildStreamErrorChunk(ex, isAGUIRef.get());
                     channel.sendChunk(errorChunk);
                 } catch (Exception e) {
                     log.error("Failed to send error chunk", e);
@@ -428,7 +444,7 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
         return "run_" + System.currentTimeMillis();
     }
 
-    private HttpChunk convertToHttpChunk(MLTaskResponse response, boolean isAGUIAgent) throws IOException {
+    private HttpChunk convertToHttpChunk(MLTaskResponse response, boolean isAGUIAgent, String threadId, String runId) throws IOException {
         String memoryId = "";
         String parentInteractionId = "";
         String content = "";
@@ -460,21 +476,44 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
 
         // If this is an AG-UI agent, convert to AG-UI event format
         if (isAGUIAgent) {
-            return convertToAGUIEvent(content, isLast);
+            // Build the combined SSE: [Custom(token_usage)?] + [content events] + [RunFinished if last]
+            Map<String, ?> aguiTokenUsage = extractTokenUsage(response);
+            StringBuilder combinedSse = new StringBuilder();
+
+            if (aguiTokenUsage != null) {
+                BaseEvent tokenUsageEvent = new CustomEvent("token_usage", aguiTokenUsage);
+                combinedSse.append("data: ").append(tokenUsageEvent.toJsonString()).append("\n\n");
+            }
+
+            // Forward any content events (pass false — isLast is controlled by the outer chunk)
+            HttpChunk contentChunk = convertToAGUIEvent(content, false);
+            combinedSse.append(new String(BytesReference.toBytes(contentChunk.content())));
+
+            // RunFinished is the last AG-UI event, emitted only on the final chunk
+            if (isLast) {
+                BaseEvent runFinishedEvent = new RunFinishedEvent(threadId, runId, null);
+                combinedSse.append("data: ").append(runFinishedEvent.toJsonString()).append("\n\n");
+            }
+
+            return createHttpChunk(combinedSse.toString(), isLast);
         }
 
         // Create ordered tensors
-        List<ModelTensor> orderedTensors = List
-            .of(
-                ModelTensor.builder().name("memory_id").result(memoryId).build(),
-                ModelTensor.builder().name("parent_interaction_id").result(parentInteractionId).build(),
-                ModelTensor.builder().name("response").dataAsMap(new LinkedHashMap<String, Object>() {
-                    {
-                        put("content", finalContent);
-                        put("is_last", finalIsLast);
-                    }
-                }).build()
-            );
+        List<ModelTensor> orderedTensors = new ArrayList<>();
+        orderedTensors.add(ModelTensor.builder().name("memory_id").result(memoryId).build());
+        orderedTensors.add(ModelTensor.builder().name("parent_interaction_id").result(parentInteractionId).build());
+        orderedTensors.add(ModelTensor.builder().name("response").dataAsMap(new LinkedHashMap<String, Object>() {
+            {
+                put("content", finalContent);
+                put("is_last", finalIsLast);
+            }
+        }).build());
+
+        // Pass through token_usage tensor if present (matches non-streaming format)
+        Map<String, ?> tokenUsage = extractTokenUsage(response);
+        if (tokenUsage != null) {
+            orderedTensors.add(ModelTensor.builder().name("token_usage").dataAsMap(tokenUsage).build());
+        }
 
         ModelTensors tensors = ModelTensors.builder().mlModelTensors(orderedTensors).build();
 
@@ -516,6 +555,20 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
             }
         }
         return Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, ?> extractTokenUsage(MLTaskResponse response) {
+        ModelTensorOutput output = (ModelTensorOutput) response.getOutput();
+        if (output != null && !output.getMlModelOutputs().isEmpty()) {
+            ModelTensors tensors = output.getMlModelOutputs().get(0);
+            for (ModelTensor tensor : tensors.getMlModelTensors()) {
+                if ("token_usage".equals(tensor.getName()) && tensor.getDataAsMap() != null) {
+                    return tensor.getDataAsMap();
+                }
+            }
+        }
+        return null;
     }
 
     private HttpChunk convertToAGUIEvent(String content, boolean isLast) {
@@ -569,6 +622,27 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
         } catch (IOException e) {
             log.error("Failed to combine chunks", e);
             throw new OpenSearchStatusException("Failed to combine request chunks", RestStatus.INTERNAL_SERVER_ERROR, e);
+        }
+    }
+
+    @VisibleForTesting
+    HttpChunk buildStreamErrorChunk(Throwable ex, boolean isAGUI) {
+        // Unwrap to get the actual root cause message and status
+        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+        String errorMessage;
+        if (ex instanceof IOException) {
+            errorMessage = "Failed to parse request: " + ex.getMessage();
+        } else if (cause instanceof OpenSearchStatusException statusEx) {
+            errorMessage = statusEx.getMessage();
+        } else {
+            errorMessage = cause.getMessage() != null ? cause.getMessage() : ex.getMessage();
+        }
+        if (isAGUI) {
+            // Emit a RunErrorEvent so the AG-UI client receives a structured error
+            BaseEvent runErrorEvent = new RunErrorEvent(errorMessage, null);
+            return createHttpChunk("data: " + runErrorEvent.toJsonString() + "\n\n", true);
+        } else {
+            return createHttpChunk("data: {\"error\": \"" + errorMessage.replace("\"", "\\\"") + "\"}\n\n", true);
         }
     }
 

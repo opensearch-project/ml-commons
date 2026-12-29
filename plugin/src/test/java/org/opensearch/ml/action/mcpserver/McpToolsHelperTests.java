@@ -27,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchException;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.ShardSearchFailure;
 import org.opensearch.cluster.service.ClusterService;
@@ -39,6 +40,12 @@ import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.query.IdsQueryBuilder;
+import org.opensearch.index.query.QueryBuilder;
+import org.opensearch.ml.common.output.model.ModelTensor;
+import org.opensearch.ml.common.output.model.ModelTensorOutput;
+import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.common.spi.tools.Tool;
 import org.opensearch.ml.common.transport.mcpserver.requests.McpToolBaseInput;
@@ -57,6 +64,8 @@ import org.opensearch.transport.client.Client;
 
 import com.google.common.collect.ImmutableMap;
 
+import io.modelcontextprotocol.spec.McpSchema;
+
 public class McpToolsHelperTests extends OpenSearchTestCase {
 
     @Mock
@@ -73,9 +82,6 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
     public void setUp() throws Exception {
         super.setUp();
         MockitoAnnotations.openMocks(this);
-
-        // Reset the singleton state before each test to ensure test isolation
-        TestHelper.resetMcpStatelessServerHolder();
 
         Settings settings = Settings.builder().put(MLCommonsSettings.ML_COMMONS_MCP_SERVER_ENABLED.getKey(), true).build();
         when(this.clusterService.getSettings()).thenReturn(settings);
@@ -96,8 +102,6 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
 
     @After
     public void tearDown() throws Exception {
-        // Reset all static fields to ensure clean test isolation
-        TestHelper.resetMcpStatelessServerHolder();
         super.tearDown();
     }
 
@@ -121,6 +125,21 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
         ArgumentCaptor<List<McpToolRegisterInput>> argumentCaptor = ArgumentCaptor.forClass(List.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
         assertEquals(1, argumentCaptor.getValue().size());
+    }
+
+    @Test
+    public void test_searchAllTools_indexNotFound_returnsEmpty() {
+        doAnswer(invocationOnMock -> {
+            ActionListener<SearchResponse> listener = invocationOnMock.getArgument(1);
+            listener.onFailure(new IndexNotFoundException("no index"));
+            return null;
+        }).when(client).search(any(), isA(ActionListener.class));
+        ActionListener<List<McpToolRegisterInput>> actionListener = mock(ActionListener.class);
+        mcpToolsHelper.searchAllTools(actionListener);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<McpToolRegisterInput>> argumentCaptor = ArgumentCaptor.forClass(List.class);
+        verify(actionListener).onResponse(argumentCaptor.capture());
+        assertTrue(argumentCaptor.getValue().isEmpty());
     }
 
     @Test
@@ -152,6 +171,38 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
         ArgumentCaptor<SearchResponse> argumentCaptor = ArgumentCaptor.forClass(SearchResponse.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
         assertEquals(10L, argumentCaptor.getValue().getHits().getHits()[0].getPrimaryTerm());
+    }
+
+    /**
+     * Regression test for https://github.com/opensearch-project/ml-commons/issues/5032: the tool lookup used an
+     * analysed, default-OR match query on the `name` text field, so names sharing a single token (e.g. `vfy-list-tool`
+     * and `vfy-mapping-tool`) all matched and `_remove` deleted unrelated tools. Tool documents are keyed by name, so
+     * the lookup must be an exact document-id query.
+     */
+    @Test
+    public void test_searchToolsWithVersion_usesExactIdsQuery() {
+        ActionListener<List<McpToolRegisterInput>> actionListener = mock(ActionListener.class);
+        mcpToolsHelper.searchToolsWithVersion(Arrays.asList("vfy-list-tool", "vfy-mapping-tool"), actionListener);
+
+        QueryBuilder query = captureSearchQuery();
+        assertTrue("Expected IdsQueryBuilder but got: " + query.getClass().getSimpleName(), query instanceof IdsQueryBuilder);
+        assertEquals(Set.of("vfy-list-tool", "vfy-mapping-tool"), ((IdsQueryBuilder) query).ids());
+    }
+
+    @Test
+    public void test_searchToolsWithPrimaryTermAndSeqNo_usesExactIdsQuery() {
+        ActionListener<SearchResponse> actionListener = mock(ActionListener.class);
+        mcpToolsHelper.searchToolsWithPrimaryTermAndSeqNo(Arrays.asList("vfy-list-tool"), actionListener);
+
+        QueryBuilder query = captureSearchQuery();
+        assertTrue("Expected IdsQueryBuilder but got: " + query.getClass().getSimpleName(), query instanceof IdsQueryBuilder);
+        assertEquals(Set.of("vfy-list-tool"), ((IdsQueryBuilder) query).ids());
+    }
+
+    private QueryBuilder captureSearchQuery() {
+        ArgumentCaptor<SearchRequest> searchRequestCaptor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(client).search(searchRequestCaptor.capture(), isA(ActionListener.class));
+        return searchRequestCaptor.getValue().source().query();
     }
 
     // ==================== ERROR HANDLING TESTS ====================
@@ -258,7 +309,44 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
         assertThrows(RuntimeException.class, () -> mcpToolsHelper.createToolSpecification(tool));
     }
 
+    @Test
+    public void test_createToolSpecification_callTool_stringOutput() {
+        McpSchema.CallToolResult result = callMockTool("plain text output");
+        assertFalse(result.isError());
+        assertEquals("plain text output", ((McpSchema.TextContent) result.content().get(0)).text());
+    }
+
+    @Test
+    public void test_createToolSpecification_callTool_modelTensorOutput() {
+        ModelTensor tensor = ModelTensor.builder().name("MockTool").dataAsMap(Map.of("took", 5)).build();
+        ModelTensors tensors = ModelTensors.builder().mlModelTensors(List.of(tensor)).build();
+        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(List.of(tensors)).build();
+
+        McpSchema.CallToolResult result = callMockTool(output);
+        assertFalse(result.isError());
+        String text = ((McpSchema.TextContent) result.content().get(0)).text();
+        assertTrue(text.contains("\"name\":\"MockTool\""));
+        assertTrue(text.contains("\"took\":5"));
+    }
+
     // ==================== HELPER METHODS ====================
+
+    @SuppressWarnings("unchecked")
+    private McpSchema.CallToolResult callMockTool(Object toolOutput) {
+        Tool mockTool = mock(Tool.class);
+        doAnswer(invocationOnMock -> {
+            ActionListener<Object> listener = invocationOnMock.getArgument(1);
+            listener.onResponse(toolOutput);
+            return null;
+        }).when(mockTool).run(any(), any());
+        Tool.Factory<Tool> mockFactory = mock(Tool.Factory.class);
+        when(mockFactory.create(any())).thenReturn(mockTool);
+        when(toolFactoryWrapper.getToolsFactories()).thenReturn(Map.of("MockTool", mockFactory));
+
+        McpToolBaseInput tool = new McpToolRegisterInput("MockTool", "MockTool", "Test tool", Map.of(), Map.of(), null, null);
+        var specification = mcpToolsHelper.createToolSpecification(tool);
+        return specification.callHandler().apply(null, new McpSchema.CallToolRequest("MockTool", Map.of())).block();
+    }
 
     private McpToolRegisterInput getRegisterMcpTool() {
         McpToolRegisterInput registerMcpTool = new McpToolRegisterInput(

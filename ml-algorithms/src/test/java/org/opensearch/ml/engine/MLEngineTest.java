@@ -8,6 +8,7 @@ package org.opensearch.ml.engine;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +31,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -79,6 +82,8 @@ public class MLEngineTest extends MLStaticMockBase {
     public ExpectedException exceptionRule = ExpectedException.none();
 
     private MLEngine mlEngine;
+
+    private ActionListener<List<String>> endecryptListener = mock(ActionListener.class);
 
     @Before
     public void setUp() {
@@ -451,6 +456,48 @@ public class MLEngineTest extends MLStaticMockBase {
     }
 
     @Test
+    public void getModelCachePath_keepsRelativeRepositoryNameInsideCache() {
+        String modelName = "huggingface/sentence-transformers/all-MiniLM-L6-v2";
+        Path actualPath = mlEngine.getModelCachePath("cachedModel", modelName, "1.0.0");
+
+        assertTrue(actualPath.startsWith(mlEngine.getModelCacheRootPath()));
+        assertEquals("all-MiniLM-L6-v2", actualPath.getFileName().toString());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsAbsoluteModelName() {
+        mlEngine.getModelCachePath("cachedModel", "/tmp/outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsAbsoluteVersion() {
+        mlEngine.getModelCachePath("cachedModel", "myModel", "/tmp/outside-cache");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getModelCachePath_rejectsDotDotEscape() {
+        mlEngine.getModelCachePath("cachedModel", "foo/../../../../../../outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getRegisterModelPath_rejectsAbsoluteModelName() {
+        mlEngine.getRegisterModelPath("cachedModel", "/tmp/outside-cache", "1.0.0");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void getDeployModelZipPath_rejectsAbsoluteModelName() {
+        mlEngine.getDeployModelZipPath("cachedModel", "/tmp/outside-cache");
+    }
+
+    @Test
+    public void getDeployModelZipPath_keepsRelativeNameUnderDeployRoot() {
+        String zipPath = mlEngine.getDeployModelZipPath("cachedModel", "huggingface/sentence-transformers/all-MiniLM-L6-v2");
+
+        assertTrue(Path.of(zipPath).startsWith(mlEngine.getDeployModelRootPath()));
+        assertTrue(zipPath.endsWith(".zip"));
+    }
+
+    @Test
     public void testMLEngineInitialization() {
         Path testPath = Path.of("/tmp/test" + UUID.randomUUID());
         mlEngine = new MLEngine(testPath, new EncryptorImpl(null, "m+dWmfmnNRiNlOdej/QelEkvMTyH//frS2TBeS2BP4w="));
@@ -474,123 +521,185 @@ public class MLEngineTest extends MLStaticMockBase {
 
     @Test
     public void testEncryptMethod() {
-        String testString = "testString";
-        String encryptedString = mlEngine.encrypt(testString, null);
-        assertNotNull(encryptedString);
-        assertNotEquals(testString, encryptedString);
+        List<String> testStrings = List.of("testString");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<List<String>> encryptedResults = new AtomicReference<>();
+        AtomicReference<RuntimeException> exceptionAtomicReference = new AtomicReference<>();
+        ActionListener<List<String>> listener = ActionListener.wrap(r -> {
+            latch.countDown();
+            encryptedResults.set(r);
+        }, e -> {
+            latch.countDown();
+            exceptionAtomicReference.set((RuntimeException) e);
+        });
+        mlEngine.encrypt(testStrings, null, listener);
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            fail("Failed to encrypt credentials, " + e.getMessage());
+        }
+        if (exceptionAtomicReference.get() != null) {
+            throw exceptionAtomicReference.get();
+        }
+        assertNotNull(encryptedResults.get().getFirst());
+        assertNotEquals(testStrings.get(0), encryptedResults.get().getFirst());
     }
 
     @Test
     public void testGetConnectorCredential() throws IOException {
-        String encryptedValue = mlEngine.encrypt("test_key_value", null);
-        String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
-            + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
-            + "\"parameters\":{\"region\":\"test region\"},\"credential\":{\"key\":\""
-            + encryptedValue
-            + "\"},"
-            + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
-            + "\"headers\":{\"api_key\":\"${credential.key}\"},"
-            + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
-            + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            mlEngine.encrypt(List.of("test_key_value"), null, endecryptListener);
+            String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
+                + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
+                + "\"parameters\":{\"region\":\"test region\"},\"credential\":{\"key\":\""
+                + r.getFirst()
+                + "\"},"
+                + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
+                + "\"headers\":{\"api_key\":\"${credential.key}\"},"
+                + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
+                + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
 
-        XContentParser parser = XContentType.JSON
-            .xContent()
-            .createParser(
-                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
-                null,
-                test_connector_string
-            );
-        parser.nextToken();
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    test_connector_string
+                );
+            parser.nextToken();
 
-        HttpConnector connector = new HttpConnector("http", parser);
-        Map<String, String> decryptedCredential = mlEngine.getConnectorCredential(connector);
-        assertNotNull(decryptedCredential);
-        assertEquals(decryptedCredential.get("key"), "test_key_value");
-        assertEquals(decryptedCredential.get("region"), "test region");
+            HttpConnector connector = new HttpConnector("http", parser);
+            ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
+                assertNotNull(credential);
+                assertEquals(credential.get("key"), "test_key_value");
+                assertEquals(credential.get("region"), "test region");
+            }, e -> { fail("Failed to get credential"); });
+            mlEngine.getConnectorCredential(connector, credentialListener);
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("test_key_value"), null, resultListener);
     }
 
     @Test
     public void testGetConnectorCredentialWithoutRegion() throws IOException {
-        String encryptedValue = mlEngine.encrypt("test_key_value", null);
-        String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
-            + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
-            + "\"parameters\":{},\"credential\":{\"key\":\""
-            + encryptedValue
-            + "\"},"
-            + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
-            + "\"headers\":{\"api_key\":\"${credential.key}\"},"
-            + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
-            + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
+                + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
+                + "\"parameters\":{},\"credential\":{\"key\":\""
+                + r.getFirst()
+                + "\"},"
+                + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
+                + "\"headers\":{\"api_key\":\"${credential.key}\"},"
+                + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
+                + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
 
-        XContentParser parser = XContentType.JSON
-            .xContent()
-            .createParser(
-                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
-                null,
-                test_connector_string
-            );
-        parser.nextToken();
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    test_connector_string
+                );
+            parser.nextToken();
 
-        HttpConnector connector = new HttpConnector("http", parser);
-        Map<String, String> decryptedCredential = mlEngine.getConnectorCredential(connector);
-        assertNotNull(decryptedCredential);
-        assertEquals("test_key_value", decryptedCredential.get("key"));
-        assertEquals(null, decryptedCredential.get("region"));
+            HttpConnector connector = new HttpConnector("http", parser);
+            ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
+                assertNotNull(credential);
+                assertEquals(credential.get("key"), "test_key_value");
+                assertEquals(credential.get("region"), null);
+            }, e -> { fail("Failed to get credential"); });
+            mlEngine.getConnectorCredential(connector, credentialListener);
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("test_key_value"), null, resultListener);
+    }
+
+    @Test
+    public void testGetConnectorCredentialWithoutParameters() throws IOException {
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
+                + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
+                + "\"credential\":{\"key\":\""
+                + r.getFirst()
+                + "\"},"
+                + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
+                + "\"headers\":{\"api_key\":\"${credential.key}\"},"
+                + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
+                + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
+
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    test_connector_string
+                );
+            parser.nextToken();
+
+            HttpConnector connector = new HttpConnector("http", parser);
+            assertNull(connector.getParameters());
+            ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
+                assertNotNull(credential);
+                assertEquals(credential.get("key"), "test_key_value");
+                assertEquals(credential.get("region"), null);
+            }, e -> { fail("Failed to get credential"); });
+            mlEngine.getConnectorCredential(connector, credentialListener);
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("test_key_value"), null, resultListener);
     }
 
     @Test
     public void testDeploy_withPredictableActionListener_successful() throws IOException {
-        String encryptedAccessKey = mlEngine.encrypt("access-key", null);
-        String encryptedSecretKey = mlEngine.encrypt("secret-key", null);
-        String testConnector = String.format(Locale.ROOT, """
-            {
-                "name": "sagemaker: t2ppl",
-                "description": "t2ppl model",
-                "version": 1,
-                "protocol": "aws_sigv4",
-                "credential": {
-                    "access_key": "%s",
-                    "secret_key": "%s"
-                },
-                "parameters": {
-                    "region": "us-east-1",
-                    "service_name": "sagemaker",
-                    "input_type": "search_document"
-                },
-                "actions": [
-                    {
-                        "action_type": "predict",
-                        "method": "POST",
-                        "headers": {
-                            "content-type": "application/json",
-                            "x-amz-content-sha256": "required"
-                        },
-                        "url": "https://runtime.sagemaker.us-west-2.amazonaws.com/endpoints/my-endpoint/invocations",
-                        "request_body": "{\\"prompt\\":\\"${parameters.prompt}\\"}"
-                    }
-                ]
-            }
-            """, encryptedAccessKey, encryptedSecretKey);
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            String testConnector = String.format(Locale.ROOT, """
+                {
+                    "name": "sagemaker: t2ppl",
+                    "description": "t2ppl model",
+                    "version": 1,
+                    "protocol": "aws_sigv4",
+                    "credential": {
+                        "access_key": "%s",
+                        "secret_key": "%s"
+                    },
+                    "parameters": {
+                        "region": "us-east-1",
+                        "service_name": "sagemaker",
+                        "input_type": "search_document"
+                    },
+                    "actions": [
+                        {
+                            "action_type": "predict",
+                            "method": "POST",
+                            "headers": {
+                                "content-type": "application/json",
+                                "x-amz-content-sha256": "required"
+                            },
+                            "url": "https://runtime.sagemaker.us-west-2.amazonaws.com/endpoints/my-endpoint/invocations",
+                            "request_body": "{\\"prompt\\":\\"${parameters.prompt}\\"}"
+                        }
+                    ]
+                }
+                """, r.get(0), r.get(1));
 
-        XContentParser parser = XContentType.JSON
-            .xContent()
-            .createParser(
-                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
-                null,
-                testConnector
-            );
-        parser.nextToken();
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    testConnector
+                );
+            parser.nextToken();
 
-        MLModel model = mock(MLModel.class);
-        AwsConnector connector = new AwsConnector("aws_sigv4", parser);
-        when(model.getAlgorithm()).thenReturn(FunctionName.REMOTE);
-        when(model.getConnector()).thenReturn(connector);
-        ActionListener<Predictable> actionListener = mock(ActionListener.class);
-        SdkClient sdkClient = mock(SdkClient.class);
-        when(sdkClient.isGlobalResource(any(), any())).thenReturn(CompletableFuture.completedFuture(false));
-        Map<String, Object> params = ImmutableMap.of(SDK_CLIENT, sdkClient, SETTINGS, Settings.EMPTY);
-        mlEngine.deploy(model, params, actionListener);
-        verify(actionListener).onResponse(any(Predictable.class));
+            MLModel model = mock(MLModel.class);
+            AwsConnector connector = new AwsConnector("aws_sigv4", parser);
+            when(model.getAlgorithm()).thenReturn(FunctionName.REMOTE);
+            when(model.getConnector()).thenReturn(connector);
+            ActionListener<Predictable> actionListener = mock(ActionListener.class);
+            SdkClient sdkClient = mock(SdkClient.class);
+            when(sdkClient.isGlobalResource(any(), any())).thenReturn(CompletableFuture.completedFuture(false));
+            Map<String, Object> params = ImmutableMap.of(SDK_CLIENT, sdkClient, SETTINGS, Settings.EMPTY);
+            mlEngine.deploy(model, params, actionListener);
+            verify(actionListener).onResponse(any(Predictable.class));
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("access-key", "secret-key"), null, resultListener);
     }
 
     @Test

@@ -27,6 +27,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REM
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REMOTE_JOB_STATUS_EXPIRED_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REMOTE_JOB_STATUS_FAILED_REGEX;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REMOTE_JOB_STATUS_FIELD;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 import static org.opensearch.ml.utils.MLExceptionUtils.BATCH_INFERENCE_DISABLED_ERR_MSG;
 import static org.opensearch.ml.utils.MLExceptionUtils.logException;
 
@@ -63,7 +64,9 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLTask;
+import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.connector.BatchJobStatusMapping;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorAction.ActionType;
@@ -77,10 +80,12 @@ import org.opensearch.ml.common.transport.MLTaskResponse;
 import org.opensearch.ml.common.transport.task.MLTaskGetAction;
 import org.opensearch.ml.common.transport.task.MLTaskGetRequest;
 import org.opensearch.ml.common.transport.task.MLTaskGetResponse;
+import org.opensearch.ml.common.utils.ToolUtils;
 import org.opensearch.ml.engine.MLEngine;
 import org.opensearch.ml.engine.MLEngineClassLoader;
 import org.opensearch.ml.engine.algorithms.remote.ConnectorUtils;
 import org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.engine.utils.S3Utils;
@@ -105,6 +110,7 @@ import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.log4j.Log4j2;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.utils.CollectionUtils;
 
 @Log4j2
 public class GetTaskTransportAction extends HandledTransportAction<ActionRequest, MLTaskGetResponse> {
@@ -125,12 +131,14 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
     volatile List<String> remoteJobStatusFields;
+    volatile List<String> trustedConnectorEndpointsRegex;
     volatile Pattern remoteJobCompletedStatusRegexPattern;
     volatile Pattern remoteJobCancelledStatusRegexPattern;
     volatile Pattern remoteJobCancellingStatusRegexPattern;
     volatile Pattern remoteJobExpiredStatusRegexPattern;
     volatile Pattern remoteJobFailedStatusRegexPattern;
     private final MLEngine mlEngine;
+    private final AuthorizationProviderFactory authorizationProviderFactory;
 
     // private Map<String, String> decryptedCredential;
 
@@ -150,7 +158,8 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         MLModelManager mlModelManager,
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         Settings settings,
-        MLEngine mlEngine
+        MLEngine mlEngine,
+        AuthorizationProviderFactory authorizationProviderFactory
     ) {
         super(MLTaskGetAction.NAME, transportService, actionFilters, MLTaskGetRequest::new);
         this.client = client;
@@ -165,9 +174,14 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         this.mlModelManager = mlModelManager;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
         this.mlEngine = mlEngine;
+        this.authorizationProviderFactory = authorizationProviderFactory;
 
         remoteJobStatusFields = ML_COMMONS_REMOTE_JOB_STATUS_FIELD.get(settings);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_REMOTE_JOB_STATUS_FIELD, it -> remoteJobStatusFields = it);
+        trustedConnectorEndpointsRegex = ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.get(settings);
+        clusterService
+            .getClusterSettings()
+            .addSettingsUpdateConsumer(ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX, it -> trustedConnectorEndpointsRegex = it);
         initializeRegexPattern(
             ML_COMMONS_REMOTE_JOB_STATUS_COMPLETED_REGEX,
             settings,
@@ -355,6 +369,8 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
                     .orElse(null)
             );
 
+        ToolUtils.markResourcePathNameNoEscape(parameters);
+
         RemoteInferenceInputDataSet inferenceInputDataSet = new RemoteInferenceInputDataSet(
             parameters,
             ActionType.BATCH_PREDICT_STATUS,
@@ -465,51 +481,56 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             connector.addAction(connectorAction);
         }
 
-        final Map<String, String> decryptedCredential = connector.getDecryptedCredential() != null
-            && !connector.getDecryptedCredential().isEmpty()
-                ? connector.getDecryptedCredential()
-                : mlEngine.getConnectorCredential(connector);
-        RemoteConnectorExecutor connectorExecutor = MLEngineClassLoader.initInstance(connector.getProtocol(), connector, Connector.class);
-        connectorExecutor.setScriptService(scriptService);
-        connectorExecutor.setClusterService(clusterService);
-        connectorExecutor.setClient(client);
-        connectorExecutor.setXContentRegistry(xContentRegistry);
-        connectorExecutor.executeAction(BATCH_PREDICT_STATUS.name(), mlInput, ActionListener.wrap(taskResponse -> {
-            processTaskResponse(
-                mlTask,
-                taskId,
-                isUserInitiatedGetTaskRequest,
-                taskResponse,
-                remoteJob,
-                decryptedCredential,
-                actionListener
-            );
-        }, e -> {
-            // When the request to remote service fails, we will retry the request for next 10 minutes (10 runs).
-            // If it fails even then, we mark it as unreachable in task index and send message to DLQ
-            if (!isUserInitiatedGetTaskRequest) {
-                Map<String, Object> updatedTask = new HashMap<>();
-                Integer numberOfRetries = (Integer) remoteJob.getOrDefault("num_of_retries", 0);
-                remoteJob.put("num_of_retries", ++numberOfRetries);
-                if (numberOfRetries > 10) {
-                    log
-                        .debug(
-                            "Limit exceeded trying to reach the task {} . Marking as UNREACHABLE in task index and removing from further execution",
-                            taskId
-                        );
-                    updatedTask.put(STATE_FIELD, UNREACHABLE);
-                    mlTask.setState(UNREACHABLE);
-                    mlTask.setError(e.getMessage());
-                    updateDLQ(mlTask, decryptedCredential);
+        ActionListener<Map<String, String>> decryptedCredentialFetchListener = ActionListener.wrap(r -> {
+            RemoteConnectorExecutor connectorExecutor = MLEngineClassLoader
+                .initInstance(connector.getProtocol(), connector, Connector.class);
+            connectorExecutor.setScriptService(scriptService);
+            connectorExecutor.setClusterService(clusterService);
+            connectorExecutor.setClient(client);
+            connectorExecutor.setXContentRegistry(xContentRegistry);
+            connectorExecutor.setTrustedConnectorEndpointsRegex(trustedConnectorEndpointsRegex);
+            connectorExecutor.setLegacyActionUrlOriginEnabled(mlFeatureEnabledSetting::isLegacyActionUrlOriginEnabled);
+            connectorExecutor.setAuthorizationProviderFactory(authorizationProviderFactory);
+            connectorExecutor.executeAction(BATCH_PREDICT_STATUS.name(), mlInput, ActionListener.wrap(taskResponse -> {
+                connectorExecutor.close();
+                processTaskResponse(connector, mlTask, taskId, isUserInitiatedGetTaskRequest, taskResponse, remoteJob, r, actionListener);
+            }, e -> {
+                connectorExecutor.close();
+                // When the request to remote service fails, we will retry the request for next 10 minutes (10 runs).
+                // If it fails even then, we mark it as unreachable in task index and send message to DLQ
+                if (!isUserInitiatedGetTaskRequest) {
+                    Map<String, Object> updatedTask = new HashMap<>();
+                    Integer numberOfRetries = (Integer) remoteJob.getOrDefault("num_of_retries", 0);
+                    remoteJob.put("num_of_retries", ++numberOfRetries);
+                    if (numberOfRetries > 10) {
+                        log
+                            .debug(
+                                "Limit exceeded trying to reach the task {} . Marking as UNREACHABLE in task index and removing from further execution",
+                                taskId
+                            );
+                        updatedTask.put(STATE_FIELD, UNREACHABLE);
+                        mlTask.setState(UNREACHABLE);
+                        mlTask.setError(e.getMessage());
+                        updateDLQ(mlTask, r);
+                    }
+                    updatedTask.put("remote_job", remoteJob);
+                    mlTaskManager.updateMLTaskDirectly(taskId, updatedTask);
                 }
-                updatedTask.put("remote_job", remoteJob);
-                mlTaskManager.updateMLTaskDirectly(taskId, updatedTask);
-            }
+                actionListener.onFailure(e);
+            }));
+        }, e -> {
+            log.error("Failed to decrypt credentials in connector", e);
             actionListener.onFailure(e);
-        }));
+        });
+        if (CollectionUtils.isNotEmpty(connector.getDecryptedCredential())) {
+            decryptedCredentialFetchListener.onResponse(connector.getDecryptedCredential());
+        } else {
+            mlEngine.getConnectorCredential(connector, decryptedCredentialFetchListener);
+        }
     }
 
     protected void processTaskResponse(
+        Connector connector,
         MLTask mlTask,
         String taskId,
         Boolean isUserInitiatedGetTaskRequest,
@@ -530,10 +551,23 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
                         updatedTask.put(REMOTE_JOB_FIELD, remoteJob);
                         mlTask.setRemoteJob(remoteJob);
 
-                        for (String statusField : remoteJobStatusFields) {
-                            String statusValue = String.valueOf(remoteJob.get(statusField));
-                            if (remoteJob.containsKey(statusField)) {
-                                updateTaskState(updatedTask, mlTask, statusValue);
+                        BatchJobStatusMapping batchJobStatus = connector == null ? null : connector.getBatchJobStatus();
+                        if (batchJobStatus != null) {
+                            Object rawStatus = remoteJob.get(batchJobStatus.getFieldName());
+                            if (rawStatus != null) {
+                                String mappedState = batchJobStatus.getMapping().get(String.valueOf(rawStatus));
+                                if (mappedState != null) {
+                                    MLTaskState state = MLTaskState.valueOf(mappedState);
+                                    updatedTask.put(STATE_FIELD, state);
+                                    mlTask.setState(state);
+                                }
+                            }
+                        } else {
+                            for (String statusField : remoteJobStatusFields) {
+                                String statusValue = String.valueOf(remoteJob.get(statusField));
+                                if (remoteJob.containsKey(statusField)) {
+                                    updateTaskState(updatedTask, mlTask, statusValue);
+                                }
                             }
                         }
 

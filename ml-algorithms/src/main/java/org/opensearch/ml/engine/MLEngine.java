@@ -9,6 +9,7 @@ import static org.opensearch.ml.common.connector.ConnectorAction.ActionType.PRED
 import static org.opensearch.ml.common.connector.HttpConnector.REGION_FIELD;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -77,7 +78,7 @@ public class MLEngine {
     }
 
     public Path getRegisterModelPath(String modelId, String modelName, String version) {
-        return getRegisterModelPath(modelId).resolve(version).resolve(modelName);
+        return resolveWithin(getRegisterModelRootPath(), modelId, version, modelName);
     }
 
     public Path getRegisterModelPath(String modelId) {
@@ -93,7 +94,7 @@ public class MLEngine {
     }
 
     public String getDeployModelZipPath(String modelId, String modelName) {
-        return mlModelsCachePath.resolve(DEPLOY_MODEL_FOLDER).resolve(modelId).resolve(modelName) + ".zip";
+        return resolveWithin(getDeployModelRootPath(), modelId, modelName) + ".zip";
     }
 
     public Path getDeployModelRootPath() {
@@ -105,7 +106,7 @@ public class MLEngine {
     }
 
     public Path getModelCachePath(String modelId, String modelName, String version) {
-        return getModelCachePath(modelId).resolve(version).resolve(modelName);
+        return resolveWithin(getModelCacheRootPath(), modelId, version, modelName);
     }
 
     public Path getModelCachePath(String modelId) {
@@ -120,6 +121,33 @@ public class MLEngine {
         return mlModelsCachePath.resolve(ANALYSIS_FOLDER);
     }
 
+    /**
+     * Resolve relative components under {@code root}. An absolute component replaces the parent in
+     * {@link Path#resolve}, and a component containing {@code ..} can leave {@code root} after normalization.
+     * Both are rejected so a model name or version cannot select a directory outside the cache.
+     */
+    private Path resolveWithin(Path root, String... components) {
+        Path resolved = root;
+        for (String component : components) {
+            if (component == null || component.isBlank()) {
+                throw new IllegalArgumentException("Model path component must not be empty");
+            }
+            // Use the cache path's own filesystem. Integ tests install a Lucene mock
+            // filesystem, and Path.of() would create a default-provider path that cannot
+            // be resolved against that root.
+            Path componentPath = root.getFileSystem().getPath(component);
+            if (componentPath.isAbsolute()) {
+                throw new IllegalArgumentException("Model path component must be a relative path inside the cache directory");
+            }
+            resolved = resolved.resolve(component);
+        }
+        Path normalized = resolved.normalize();
+        if (!normalized.startsWith(root.normalize())) {
+            throw new IllegalArgumentException("Model path must stay inside the cache directory");
+        }
+        return normalized;
+    }
+
     public MLModel train(Input input) {
         validateMLInput(input);
         MLInput mlInput = (MLInput) input;
@@ -130,19 +158,19 @@ public class MLEngine {
         return trainable.train(mlInput);
     }
 
-    public Map<String, String> getConnectorCredential(Connector connector) {
-        connector
-            .decrypt(
-                PREDICT.name(),
-                (credential, tenantId) -> encryptor.decrypt(credential, connector.getTenantId()),
-                connector.getTenantId()
-            );
-        Map<String, String> decryptedCredential = connector.getDecryptedCredential();
-        String region = connector.getParameters().get(REGION_FIELD);
-        if (region != null) {
-            decryptedCredential.putIfAbsent(REGION_FIELD, region);
-        }
-        return decryptedCredential;
+    public void getConnectorCredential(Connector connector, ActionListener<Map<String, String>> listener) {
+        ActionListener<Boolean> decryptSuccessfulListener = ActionListener.wrap(r -> {
+            Map<String, String> decryptedCredential = connector.getDecryptedCredential();
+            String region = connector.getParameters() != null ? connector.getParameters().get(REGION_FIELD) : null;
+            if (region != null) {
+                decryptedCredential.putIfAbsent(REGION_FIELD, region);
+            }
+            listener.onResponse(decryptedCredential);
+        }, e -> {
+            log.error("Failed to decrypt credentials in connector", e);
+            listener.onFailure(e);
+        });
+        connector.decrypt(PREDICT.name(), encryptor::decrypt, connector.getTenantId(), decryptSuccessfulListener);
     }
 
     public Predictable deploy(MLModel mlModel, Map<String, Object> params) {
@@ -153,11 +181,7 @@ public class MLEngine {
 
     public void deploy(MLModel mlModel, Map<String, Object> params, ActionListener<Predictable> listener) {
         Predictable predictable = MLEngineClassLoader.initInstance(mlModel.getAlgorithm(), null, MLAlgoParams.class);
-        predictable.initModelAsync(mlModel, params, encryptor).thenAccept((b) -> listener.onResponse(predictable)).exceptionally(e -> {
-            log.error("Failed to init model", e);
-            listener.onFailure(new RuntimeException(e));
-            return null;
-        });
+        predictable.initModelAsync(mlModel, params, encryptor, listener);
     }
 
     public MLExecutable deployExecute(MLModel mlModel, Map<String, Object> params) {
@@ -235,8 +259,8 @@ public class MLEngine {
         }
     }
 
-    public String encrypt(String credential, String tenantId) {
-        return encryptor.encrypt(credential, tenantId);
+    public void encrypt(List<String> credential, String tenantId, ActionListener<List<String>> listener) {
+        encryptor.encrypt(credential, tenantId, listener);
     }
 
 }

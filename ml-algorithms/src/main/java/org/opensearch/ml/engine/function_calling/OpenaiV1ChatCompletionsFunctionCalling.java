@@ -12,6 +12,7 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_FINISH_RE
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_FINISH_REASON_TOOL_USE;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_RESPONSE_EXCLUDE_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_RESPONSE_FILTER;
+import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOKEN_USAGE_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_TOOL_INPUT;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_TOOL_NAME;
@@ -25,14 +26,18 @@ import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.CHAT_H
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.INTERACTION_TEMPLATE_TOOL_RESPONSE;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.opensearch.core.common.util.CollectionUtils;
+import org.opensearch.ml.common.agent.TokenUsage;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.utils.StringUtils;
+import org.opensearch.ml.engine.algorithms.agent.AgentUtils;
 
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 
 public class OpenaiV1ChatCompletionsFunctionCalling implements FunctionCalling {
     public static final String FINISH_REASON_PATH = "$.choices[0].finish_reason";
@@ -73,6 +78,9 @@ public class OpenaiV1ChatCompletionsFunctionCalling implements FunctionCalling {
 
         params.put(LLM_FINISH_REASON_PATH, "$.choices[0].finish_reason");
         params.put(LLM_FINISH_REASON_TOOL_USE, "tool_calls");
+
+        // Token usage tracking paths
+        params.put(TOKEN_USAGE_PATH, "$.usage");
     }
 
     @Override
@@ -83,8 +91,14 @@ public class OpenaiV1ChatCompletionsFunctionCalling implements FunctionCalling {
         if (llmResponseExcludePath != null) {
             dataAsMap = removeJsonPath(dataAsMap, llmResponseExcludePath, true);
         }
-        String llmFinishReason = JsonPath.read(dataAsMap, FINISH_REASON_PATH);
-        if (!llmFinishReason.contentEquals(FINISH_REASON)) {
+        String llmFinishReason;
+        try {
+            llmFinishReason = JsonPath.read(dataAsMap, FINISH_REASON_PATH);
+        } catch (PathNotFoundException e) {
+            // No finish reason means no tool calls; the agent reports an empty or unreadable reply itself
+            return output;
+        }
+        if (!FINISH_REASON.equals(llmFinishReason)) {
             return output;
         }
         List toolCalls = JsonPath.read(dataAsMap, CALL_PATH);
@@ -116,5 +130,94 @@ public class OpenaiV1ChatCompletionsFunctionCalling implements FunctionCalling {
         }
 
         return messages;
+    }
+
+    @Override
+    public TokenUsage extractTokenUsage(Map<String, ?> llmResponseDataAsMap) {
+        if (llmResponseDataAsMap == null) {
+            return null;
+        }
+
+        try {
+            Object usageObj = llmResponseDataAsMap.get("usage");
+            if (!(usageObj instanceof Map)) {
+                return null;
+            }
+
+            Map<String, Object> usageMap = (Map<String, Object>) usageObj;
+
+            // OpenAI format: prompt_tokens, completion_tokens, total_tokens
+            TokenUsage.TokenUsageBuilder builder = TokenUsage
+                .builder()
+                .inputTokens(AgentUtils.getLongValue(usageMap, "prompt_tokens"))
+                .outputTokens(AgentUtils.getLongValue(usageMap, "completion_tokens"))
+                .totalTokens(AgentUtils.getLongValue(usageMap, "total_tokens"));
+
+            // OpenAI prompt_tokens_details.cached_tokens
+            Object promptDetailsObj = usageMap.get("prompt_tokens_details");
+            if (promptDetailsObj instanceof Map) {
+                Map<String, Object> promptDetails = (Map<String, Object>) promptDetailsObj;
+                builder.cacheReadInputTokens(AgentUtils.getLongValue(promptDetails, "cached_tokens"));
+            }
+
+            // OpenAI completion_tokens_details.reasoning_tokens
+            Object completionDetailsObj = usageMap.get("completion_tokens_details");
+            if (completionDetailsObj instanceof Map) {
+                Map<String, Object> completionDetails = (Map<String, Object>) completionDetailsObj;
+                builder.reasoningTokens(AgentUtils.getLongValue(completionDetails, "reasoning_tokens"));
+            }
+
+            return builder.build();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    public boolean supportsStrictSchema() {
+        return true; // OpenAI supports strict schema enforcement via "strict": true
+    }
+
+    @Override
+    public boolean supportsForcedToolCall() {
+        return true;
+    }
+
+    @Override
+    public String forcedToolConfigs(String toolName, String toolDescription, Map<String, Object> inputSchema) {
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", toolName);
+        function.put("description", toolDescription);
+        function.put("parameters", inputSchema);
+        Map<String, Object> tool = Map.of("type", "function", "function", function);
+        Map<String, Object> toolChoice = Map.of("type", "function", "function", Map.of("name", toolName));
+        return ", \"tools\": ["
+            + StringUtils.toJson(tool)
+            + "], \"tool_choice\": "
+            + StringUtils.toJson(toolChoice)
+            + ", \"parallel_tool_calls\": false";
+    }
+
+    @Override
+    public String extractForcedToolInput(ModelTensorOutput modelTensorOutput, String toolName) {
+        Map<String, ?> dataAsMap = modelTensorOutput.getMlModelOutputs().get(0).getMlModelTensors().get(0).getDataAsMap();
+        List<?> toolCalls;
+        try {
+            toolCalls = JsonPath.read(dataAsMap, CALL_PATH);
+        } catch (PathNotFoundException e) {
+            return null;
+        }
+        if (toolCalls == null) {
+            return null;
+        }
+        for (Object call : toolCalls) {
+            Object function = call instanceof Map ? ((Map<?, ?>) call).get("function") : null;
+            if (function instanceof Map && toolName.equals(((Map<?, ?>) function).get("name"))) {
+                // OpenAI returns the arguments as a JSON-encoded string.
+                Object arguments = ((Map<?, ?>) function).get("arguments");
+                return arguments instanceof String ? (String) arguments : StringUtils.toJson(arguments);
+            }
+        }
+        return null;
     }
 }

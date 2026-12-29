@@ -1,6 +1,13 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package org.opensearch.ml.engine.encryptor;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -19,9 +26,11 @@ import static org.opensearch.ml.engine.encryptor.EncryptorImpl.MASTER_KEY_NOT_RE
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -34,6 +43,8 @@ import org.opensearch.ResourceNotFoundException;
 import org.opensearch.Version;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.cluster.ClusterChangedEvent;
+import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.Metadata;
@@ -52,9 +63,11 @@ import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
+import org.opensearch.ml.engine.helper.MLTestHelper;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
+import org.opensearch.threadpool.TestThreadPool;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 
@@ -81,6 +94,7 @@ public class EncryptorImplTest {
     @Mock
     ThreadPool threadPool;
     ThreadContext threadContext;
+    private static final long LATCH_WAIT_TIME = 5;
     final String USER_STRING = "myuser|role1,role2|myTenant";
     final String TENANT_ID = "myTenant";
     final String GENERATED_MASTER_KEY = "m+dWmfmnNRiNlOdej/QelEkvMTyH//frS2TBeS2BP4w=";
@@ -162,7 +176,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        String encrypted = encryptor.encrypt("test", null);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
         Assert.assertEquals(masterKey.get(DEFAULT_TENANT_ID), encryptor.getMasterKey(null));
     }
@@ -192,7 +206,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        String encrypted = encryptor.encrypt("test", null);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
         Assert.assertNotEquals(masterKey.get(DEFAULT_TENANT_ID), encryptor.getMasterKey(null));
     }
@@ -220,7 +234,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        encryptor.encrypt("test", null);
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
 
     @Test
@@ -246,7 +260,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        encryptor.encrypt("test", null);
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
 
     @Test
@@ -281,7 +295,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
-        encryptor.encrypt("test", TENANT_ID);
+        MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
 
     @Test
@@ -312,7 +326,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        String encrypted = encryptor.encrypt("test", null);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
         Assert.assertEquals(masterKey.get(DEFAULT_TENANT_ID), encryptor.getMasterKey(null));
     }
@@ -323,7 +337,7 @@ public class EncryptorImplTest {
         exceptionRule.expectMessage("test exception");
         doThrow(new RuntimeException("test exception")).when(mlIndicesHandler).initMLConfigIndex(any());
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
-        encryptor.encrypt(masterKey.get(DEFAULT_TENANT_ID), null);
+        MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
     @Test
@@ -336,7 +350,7 @@ public class EncryptorImplTest {
             return null;
         }).when(mlIndicesHandler).initMLConfigIndex(any());
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
-        encryptor.encrypt(masterKey.get(DEFAULT_TENANT_ID), null);
+        MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
     @Test
@@ -354,7 +368,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
-        encryptor.encrypt(masterKey.get(DEFAULT_TENANT_ID), null);
+        MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
     @Test
@@ -362,10 +376,10 @@ public class EncryptorImplTest {
         Encryptor encryptor = new EncryptorImpl(null, masterKey.get(DEFAULT_TENANT_ID));
         String test = encryptor.getMasterKey(null);
         Assert.assertNotNull(test);
-        String encrypted1 = encryptor.encrypt("test", null);
+        String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
 
         encryptor.setMasterKey(null, encryptor.generateMasterKey());
-        String encrypted2 = encryptor.encrypt("test", null);
+        String encrypted2 = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotEquals(encrypted1, encrypted2);
     }
 
@@ -387,28 +401,109 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        String encrypted = encryptor.encrypt("test", null);
-        String decrypted = encryptor.decrypt(encrypted, null);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
+        String decrypted = MLTestHelper.decryptCredentials(List.of(encrypted), null, encryptor);
         Assert.assertEquals("test", decrypted);
         Assert.assertEquals(masterKey.get(DEFAULT_TENANT_ID), encryptor.getMasterKey(null));
     }
 
     @Test
-    public void encrypt_NullMasterKey_NullMasterKey_MasterKeyNotExistInIndex() {
-        exceptionRule.expect(MLException.class);
-        exceptionRule.expectMessage("Fetching master key timed out.");
+    public void encryptAndDecrypt_MultipleTexts() throws IOException, InterruptedException {
+        doAnswer(invocation -> {
+            ActionListener<Boolean> actionListener = (ActionListener) invocation.getArgument(0);
+            actionListener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+
+        GetResponse response = prepareMLConfigResponse(null);
 
         doAnswer(invocation -> {
             ActionListener<GetResponse> listener = invocation.getArgument(1);
-            GetResponse response = mock(GetResponse.class);
-            when(response.isExists()).thenReturn(false);
             listener.onResponse(response);
             return null;
         }).when(client).get(any(), any());
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        encryptor.encrypt("test", null);
+
+        List<String> plainTexts = List.of("test1", "test2", "test3");
+        CountDownLatch encryptLatch = new CountDownLatch(1);
+        AtomicReference<List<String>> encryptedRef = new AtomicReference<>();
+        AtomicReference<Exception> encryptError = new AtomicReference<>();
+        encryptor.encrypt(plainTexts, null, ActionListener.wrap(r -> {
+            encryptedRef.set(r);
+            encryptLatch.countDown();
+        }, e -> {
+            encryptError.set((Exception) e);
+            encryptLatch.countDown();
+        }));
+        Assert.assertTrue("Encrypt did not complete in time", encryptLatch.await(LATCH_WAIT_TIME, SECONDS));
+        if (encryptError.get() != null) {
+            throw new AssertionError("Encrypt failed", encryptError.get());
+        }
+        List<String> encrypted = encryptedRef.get();
+        Assert.assertNotNull(encrypted);
+        Assert.assertEquals(3, encrypted.size());
+
+        CountDownLatch decryptLatch = new CountDownLatch(1);
+        AtomicReference<List<String>> decryptedRef = new AtomicReference<>();
+        AtomicReference<Exception> decryptError = new AtomicReference<>();
+        encryptor.decrypt(encrypted, null, ActionListener.wrap(r -> {
+            decryptedRef.set(r);
+            decryptLatch.countDown();
+        }, e -> {
+            decryptError.set((Exception) e);
+            decryptLatch.countDown();
+        }));
+        Assert.assertTrue("Decrypt did not complete in time", decryptLatch.await(LATCH_WAIT_TIME, SECONDS));
+        if (decryptError.get() != null) {
+            throw new AssertionError("Decrypt failed", decryptError.get());
+        }
+        List<String> decrypted = decryptedRef.get();
+        Assert.assertNotNull(decrypted);
+        Assert.assertEquals(3, decrypted.size());
+        Assert.assertEquals("test1", decrypted.get(0));
+        Assert.assertEquals("test2", decrypted.get(1));
+        Assert.assertEquals("test3", decrypted.get(2));
+        Assert.assertEquals(masterKey.get(DEFAULT_TENANT_ID), encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void encrypt_NullMasterKey_NullMasterKey_MasterKeyNotExistInIndex() {
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            GetResult getResult = new GetResult(
+                ML_CONFIG_INDEX,
+                "fake_id",
+                UNASSIGNED_SEQ_NO,
+                UNASSIGNED_PRIMARY_TERM,
+                -1L,
+                false,
+                null,
+                null,
+                null
+            );
+            GetResponse response = new GetResponse(getResult);
+            listener.onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            IndexResponse indexResponse = new IndexResponse(new ShardId(ML_CONFIG_INDEX, "_na_", 0), "mock_master_key_id", 1, 0, 2, true);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(), isA(ActionListener.class));
+
+        doAnswer(invocation -> {
+            ActionListener<Boolean> actionListener = (ActionListener) invocation.getArgument(0);
+            actionListener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        Assert.assertNull(encryptor.getMasterKey(null));
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
 
     @Test
@@ -429,7 +524,7 @@ public class EncryptorImplTest {
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        encryptor.decrypt("test", null);
+        MLTestHelper.decryptCredentials(List.of("test"), null, encryptor);
     }
 
     @Test
@@ -450,15 +545,15 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
-        String encrypted = encryptor.encrypt("test", TENANT_ID);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encryptor.getMasterKey(TENANT_ID));
-        Assert.assertEquals("test", encryptor.decrypt(encrypted, TENANT_ID));
+        Assert.assertEquals("test", MLTestHelper.decryptCredentials(List.of(encrypted), TENANT_ID, encryptor));
     }
 
     @Test
     public void decrypt_MLConfigIndexNotFound() {
-        exceptionRule.expect(MLException.class);
-        exceptionRule.expectMessage("Fetching master key timed out.");
+        exceptionRule.expect(RuntimeException.class);
+        exceptionRule.expectMessage("test error");
 
         Metadata metadata = new Metadata.Builder().indices(ImmutableMap.of()).build();
         when(clusterState.metadata()).thenReturn(metadata);
@@ -469,9 +564,22 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            IndexResponse indexResponse = new IndexResponse(new ShardId(ML_CONFIG_INDEX, "_na_", 0), "mock_master_key_id", 1, 0, 2, true);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(), isA(ActionListener.class));
+
+        doAnswer(invocation -> {
+            ActionListener<Boolean> actionListener = (ActionListener) invocation.getArgument(0);
+            actionListener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(isA(ActionListener.class));
+
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
-        encryptor.decrypt("test", null);
+        MLTestHelper.decryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
 
     @Test
@@ -496,7 +604,7 @@ public class EncryptorImplTest {
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
 
         // Encrypt using the specified tenant ID
-        String encrypted = encryptor.encrypt("test", TENANT_ID);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted);
 
         // Verify that the tenant-specific master key is added
@@ -532,7 +640,7 @@ public class EncryptorImplTest {
         }).when(client).index(any(), any());
 
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
-        encryptor.encrypt("test", null);
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
 
     // Helper method to prepare a valid GetResponse
@@ -605,9 +713,9 @@ public class EncryptorImplTest {
 
         // Old buggy code would try to access response.source().get(masterKeyId) and get null
         // This test ensures the new fix works — we access MASTER_KEY properly
-        String encrypted = encryptor.encrypt("test", TENANT_ID);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted);
-        Assert.assertEquals("test", encryptor.decrypt(encrypted, TENANT_ID));
+        Assert.assertEquals("test", MLTestHelper.decryptCredentials(List.of(encrypted), TENANT_ID, encryptor));
     }
 
     @Test
@@ -649,7 +757,7 @@ public class EncryptorImplTest {
         exceptionRule.expect(ResourceNotFoundException.class);
         exceptionRule.expectMessage(MASTER_KEY_NOT_READY_ERROR);
 
-        encryptor.encrypt("test", TENANT_ID);
+        MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
 
     @Test
@@ -685,7 +793,7 @@ public class EncryptorImplTest {
         exceptionRule.expect(ResourceNotFoundException.class);
         exceptionRule.expectMessage(MASTER_KEY_NOT_READY_ERROR);
 
-        encryptor.encrypt("test", TENANT_ID);
+        MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
 
     @Test
@@ -718,9 +826,9 @@ public class EncryptorImplTest {
         // Now run encryption; it should handle the version conflict by fetching the key, and then succeed.
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
         // This will go through the PUT failure, then version conflict handling, and use the returned key.
-        String encrypted = encryptor.encrypt("test", TENANT_ID);
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted);
-        Assert.assertEquals("test", encryptor.decrypt(encrypted, TENANT_ID));
+        Assert.assertEquals("test", MLTestHelper.decryptCredentials(List.of(encrypted), TENANT_ID, encryptor));
     }
 
     @Test
@@ -752,7 +860,7 @@ public class EncryptorImplTest {
         exceptionRule.expect(MLException.class);
         exceptionRule.expectMessage("Failed to get master key"); // Or adjust based on your exact message.
 
-        encryptor.encrypt("test", TENANT_ID);
+        MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
 
     @Test
@@ -790,7 +898,77 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         // Now run it
-        encryptor.encrypt("test", TENANT_ID);
+        MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
+    }
+
+    @Test
+    public void test_MultipleEncryptDecryptRequests_From_SingleThread() throws IOException {
+        doAnswer(invocation -> {
+            ActionListener<Boolean> actionListener = invocation.getArgument(0);
+            actionListener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+
+        GetResponse response = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        Assert.assertNull(encryptor.getMasterKey(null));
+        for (int i = 0; i < 3; i++) {
+            String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
+            Assert.assertNotNull(encrypted);
+            String decrypted = MLTestHelper.decryptCredentials(List.of(encrypted), TENANT_ID, encryptor);
+            Assert.assertEquals("test", decrypted);
+        }
+    }
+
+    @Test
+    public void test_MultipleEncryptDecryptRequests_From_MultipleThreads() throws Throwable {
+        doAnswer(invocation -> {
+            ActionListener<Boolean> actionListener = invocation.getArgument(0);
+            actionListener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+
+        GetResponse response = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            actionListener.onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+
+        TestThreadPool testThreadPool = null;
+        try {
+            testThreadPool = new TestThreadPool("testThreadPool");
+            int numberOfThreads = 9;
+            CountDownLatch threadLatch = new CountDownLatch(numberOfThreads);
+            String[] tenantIds = new String[] { "123456", "1234567", null };
+            String[] texts = new String[] { "test1", "test2", "test3" };
+            for (int i = 0; i < 3; i++) {
+                testThreadPool.generic().submit(() -> { testEncryptionDecryption(tenantIds[0], texts[0], threadLatch); });
+                testThreadPool.generic().submit(() -> { testEncryptionDecryption(tenantIds[1], texts[1], threadLatch); });
+                testThreadPool.generic().submit(() -> { testEncryptionDecryption(tenantIds[2], texts[2], threadLatch); });
+            }
+            Assert.assertTrue("Encryption failed with multiple threads", threadLatch.await(LATCH_WAIT_TIME * numberOfThreads, SECONDS));
+        } finally {
+            if (testThreadPool != null) {
+                testThreadPool.shutdown();
+            }
+        }
+    }
+
+    void testEncryptionDecryption(String tenantId, String text, CountDownLatch threadLatch) {
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        Assert.assertNull(encryptor.getMasterKey(null));
+        String encrypted = MLTestHelper.encryptCredentials(List.of(text), tenantId, encryptor);
+        Assert.assertNotNull(encrypted);
+        String decrypted = MLTestHelper.decryptCredentials(List.of(encrypted), tenantId, encryptor);
+        Assert.assertEquals(text, decrypted);
+        threadLatch.countDown();
     }
 
     @Test
@@ -812,7 +990,7 @@ public class EncryptorImplTest {
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
 
         // First encryption caches the key - should call DDB
-        String encrypted1 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted1);
 
         // Verify key is cached
@@ -820,7 +998,7 @@ public class EncryptorImplTest {
         Assert.assertNotNull(cachedKey1);
 
         // Second encryption should use cached key (no additional DDB call)
-        String encrypted2 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted2 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted2);
 
         // Verify DDB (client.get) was called only once, not twice
@@ -850,12 +1028,12 @@ public class EncryptorImplTest {
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
 
         // First encryption fetches from DDB and caches
-        String encrypted1 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted1);
         Assert.assertNotNull(encryptor.getMasterKey(TENANT_ID));
 
         // Second encryption uses cache, not DDB
-        String encrypted2 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted2 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted2);
 
         // Verify DDB was called only once (first time), not on second encryption
@@ -897,10 +1075,10 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         // Create encryptor with 1-second TTL for testing
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler, 1, TimeUnit.SECONDS);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler, 1, SECONDS);
 
         // T1: First encryption with old key
-        String encrypted1 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted1);
         String cachedKey = encryptor.getMasterKey(TENANT_ID);
         Assert.assertEquals(oldMasterKey, cachedKey);
@@ -912,7 +1090,7 @@ public class EncryptorImplTest {
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
 
         // T5: Next encryption should fetch the NEW key from DDB (simulating domain recreation)
-        String encrypted2 = encryptor.encrypt("test", TENANT_ID);
+        String encrypted2 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted2);
         String newCachedKey = encryptor.getMasterKey(TENANT_ID);
         Assert.assertEquals(newMasterKey, newCachedKey);
@@ -951,12 +1129,12 @@ public class EncryptorImplTest {
         Encryptor encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
 
         // Encrypt for tenant1
-        String encrypted1 = encryptor.encrypt("test1", tenant1);
+        String encrypted1 = MLTestHelper.encryptCredentials(List.of("test1"), tenant1, encryptor);
         Assert.assertNotNull(encrypted1);
         Assert.assertNotNull(encryptor.getMasterKey(tenant1));
 
         // Encrypt for tenant2
-        String encrypted2 = encryptor.encrypt("test2", tenant2);
+        String encrypted2 = MLTestHelper.encryptCredentials(List.of("test2"), tenant2, encryptor);
         Assert.assertNotNull(encrypted2);
         Assert.assertNotNull(encryptor.getMasterKey(tenant2));
 
@@ -973,6 +1151,235 @@ public class EncryptorImplTest {
         // Key should not exist in cache initially
         Assert.assertNull(encryptor.getMasterKey("nonexistent-tenant"));
         Assert.assertNull(encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexReplaced_RefetchesMasterKey() throws IOException {
+        // The cutover of a cloned blue/green upgrade restores .plugins-ml-config from the old cluster's snapshot over the
+        // new cluster's own copy. The key cached before that is the new cluster's, so it must not be used afterwards.
+        mockInitMLConfigIndexSucceeds();
+        String oldMasterKey = encryptor.generateMasterKey();
+        GetResponse oldKeyResponse = prepareMLConfigResponseWithKey(null, oldMasterKey);
+        GetResponse restoredKeyResponse = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(oldKeyResponse);
+            return null;
+        }).doAnswer(invocation -> {
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(restoredKeyResponse);
+            return null;
+        }).when(client).get(any(), any());
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
+        Assert.assertEquals(oldMasterKey, encryptor.getMasterKey(null));
+
+        encryptor.clusterChanged(configIndexChange("uuid-before-restore", "uuid-after-restore"));
+        Assert.assertNull(encryptor.getMasterKey(null));
+
+        String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(null));
+        Assert
+            .assertEquals("test", MLTestHelper.decryptCredentials(List.of(encrypted), null, new EncryptorImpl(null, GENERATED_MASTER_KEY)));
+        verify(client, times(2)).get(any(), any());
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexRestoredOverClosedIndex_ClearsCachedMasterKey() {
+        // _close + _restore over the existing index keeps its index UUID; only the history UUID changes.
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
+
+        encryptor.clusterChanged(configIndexChange("uuid-1", "history-1", "uuid-1", "history-restored"));
+
+        Assert.assertNull(encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexDeleted_ClearsCachedMasterKey() {
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
+
+        encryptor.clusterChanged(configIndexChange("uuid-1", null));
+
+        Assert.assertNull(encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_SameConfigIndex_KeepsCachedMasterKey() {
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
+        encryptor.setMasterKey(TENANT_ID, GENERATED_MASTER_KEY);
+
+        encryptor.clusterChanged(configIndexChange("uuid-1", "uuid-1"));
+        encryptor.clusterChanged(configIndexChange("uuid-1", "history-1", "uuid-1", "history-1"));
+        encryptor.clusterChanged(configIndexChange(null, null));
+
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(null));
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(TENANT_ID));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexCreatedWhileInitializing_KeepsFetchedMasterKey() throws IOException {
+        // On a new cluster the first encrypt creates the config index, which itself changes its uuid (none -> new).
+        // That must not discard the key the same request then reads.
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        doAnswer(invocation -> {
+            encryptor.clusterChanged(configIndexChange(null, "uuid-created"));
+            ((ActionListener<Boolean>) invocation.getArgument(0)).onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+        GetResponse response = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+
+        Assert.assertNotNull(MLTestHelper.encryptCredentials(List.of("test"), null, encryptor));
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexReplacedDuringFetch_DiscardsFetchedMasterKey() throws IOException {
+        // A read that was sent to the old config index and completes after it was replaced returns the old key. It is
+        // not cached, and the waiting request fails with the retryable "not ready" error.
+        mockInitMLConfigIndexSucceeds();
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        String oldMasterKey = encryptor.generateMasterKey();
+        GetResponse oldKeyResponse = prepareMLConfigResponseWithKey(null, oldMasterKey);
+        GetResponse restoredKeyResponse = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            encryptor.clusterChanged(configIndexChange("uuid-before-restore", "uuid-after-restore"));
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(oldKeyResponse);
+            return null;
+        }).doAnswer(invocation -> {
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(restoredKeyResponse);
+            return null;
+        }).when(client).get(any(), any());
+
+        ResourceNotFoundException e = Assert
+            .assertThrows(ResourceNotFoundException.class, () -> MLTestHelper.encryptCredentials(List.of("test"), null, encryptor));
+        Assert.assertEquals(MASTER_KEY_NOT_READY_ERROR, e.getMessage());
+        Assert.assertNull(encryptor.getMasterKey(null));
+
+        MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexCreationAppliedDuringFetch_KeepsFetchedMasterKey() throws IOException {
+        // Another node created the config index; this node's request sees it and reads the key before this node's
+        // listener sees the creation (none -> new). The key belongs to that index, so it must not be discarded.
+        mockInitMLConfigIndexSucceeds();
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        GetResponse response = prepareMLConfigResponse(null);
+        doAnswer(invocation -> {
+            encryptor.clusterChanged(configIndexChange(null, "uuid-created"));
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+
+        Assert.assertNotNull(MLTestHelper.encryptCredentials(List.of("test"), null, encryptor));
+        Assert.assertEquals(GENERATED_MASTER_KEY, encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexCreationAppliedDuringKeyCreation_KeepsCreatedMasterKey() throws IOException {
+        // As above, on the path that creates the key because the new index has none yet.
+        mockInitMLConfigIndexSucceeds();
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        GetResponse getResponse = prepareNotExistsGetResponse();
+        doAnswer(invocation -> {
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+        IndexResponse indexResponse = prepareIndexResponse();
+        doAnswer(invocation -> {
+            encryptor.clusterChanged(configIndexChange(null, "uuid-created"));
+            ((ActionListener<IndexResponse>) invocation.getArgument(1)).onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(), any());
+
+        Assert.assertNotNull(MLTestHelper.encryptCredentials(List.of("test"), null, encryptor));
+        Assert.assertNotNull(encryptor.getMasterKey(null));
+    }
+
+    @Test
+    public void clusterChanged_ConfigIndexReplacedBeforeWaitingRequestReadsKey_FailsWithNotReady() throws IOException {
+        // A second request waits for the first one's fetch. The index is replaced after the fetched key is cached but
+        // before the second request reads it from the cache: it must get the retryable "not ready" error, not an NPE.
+        mockInitMLConfigIndexSucceeds();
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        GetResponse response = prepareMLConfigResponse(null);
+        AtomicReference<Exception> waitingRequestFailure = new AtomicReference<>();
+        doAnswer(invocation -> {
+            encryptor
+                .encrypt(
+                    List.of("second"),
+                    null,
+                    ActionListener.wrap(r -> Assert.fail("expected the waiting request to fail"), waitingRequestFailure::set)
+                );
+            ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(response);
+            return null;
+        }).when(client).get(any(), any());
+        AtomicReference<List<String>> firstResult = new AtomicReference<>();
+
+        encryptor.encrypt(List.of("first"), null, ActionListener.wrap(r -> {
+            firstResult.set(r);
+            encryptor.clusterChanged(configIndexChange("uuid-before-restore", "uuid-after-restore"));
+        }, e -> Assert.fail("unexpected failure: " + e)));
+
+        Assert.assertNotNull(firstResult.get());
+        Assert.assertTrue(waitingRequestFailure.get() instanceof ResourceNotFoundException);
+        Assert.assertEquals(MASTER_KEY_NOT_READY_ERROR, waitingRequestFailure.get().getMessage());
+    }
+
+    private void mockInitMLConfigIndexSucceeds() {
+        doAnswer(invocation -> {
+            ((ActionListener<Boolean>) invocation.getArgument(0)).onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConfigIndex(any());
+    }
+
+    /** A cluster state change in which the ML config index goes from previousUuid to currentUuid (null = absent). */
+    private static ClusterChangedEvent configIndexChange(String previousUuid, String currentUuid) {
+        return configIndexChange(previousUuid, null, currentUuid, null);
+    }
+
+    /** As above, also setting each side's history UUID (null = not set). */
+    private static ClusterChangedEvent configIndexChange(
+        String previousUuid,
+        String previousHistoryUuid,
+        String currentUuid,
+        String currentHistoryUuid
+    ) {
+        return new ClusterChangedEvent(
+            "test",
+            stateWithConfigIndex(currentUuid, currentHistoryUuid),
+            stateWithConfigIndex(previousUuid, previousHistoryUuid)
+        );
+    }
+
+    private static ClusterState stateWithConfigIndex(String uuid, String historyUuid) {
+        Metadata.Builder metadata = Metadata.builder();
+        if (uuid != null) {
+            metadata
+                .put(
+                    IndexMetadata
+                        .builder(ML_CONFIG_INDEX)
+                        .settings(
+                            Settings
+                                .builder()
+                                .put(IndexMetadata.SETTING_INDEX_UUID, uuid)
+                                .put(IndexMetadata.SETTING_HISTORY_UUID, historyUuid)
+                                .put(IndexMetadata.SETTING_NUMBER_OF_SHARDS, 1)
+                                .put(IndexMetadata.SETTING_NUMBER_OF_REPLICAS, 1)
+                                .put(IndexMetadata.SETTING_VERSION_CREATED, Version.CURRENT.id)
+                        )
+                        .build(),
+                    false
+                );
+        }
+        return ClusterState.builder(ClusterName.DEFAULT).metadata(metadata).build();
     }
 
     // Helper method to prepare a valid IndexResponse

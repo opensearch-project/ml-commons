@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.Logger;
 import org.opensearch.ExceptionsHelper;
@@ -53,6 +55,7 @@ import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.common.transport.MLTaskResponse;
 import org.opensearch.ml.common.utils.StringUtils;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.algorithms.remote.streaming.StreamPredictActionListener;
 import org.opensearch.ml.engine.processor.ProcessorChain;
 import org.opensearch.script.ScriptService;
@@ -62,7 +65,10 @@ import org.opensearch.transport.client.Client;
 
 import lombok.Builder;
 
-public interface RemoteConnectorExecutor {
+public interface RemoteConnectorExecutor extends AutoCloseable {
+
+    @Override
+    default void close() {}
 
     public String RETRY_EXECUTOR = "opensearch_ml_predict_remote";
     String SKIP_SSL_VERIFICATION = "skip_ssl_verification";
@@ -185,6 +191,10 @@ public interface RemoteConnectorExecutor {
 
     default void setConnectorPrivateIpEnabled(boolean connectorPrivateIpEnabled) {}
 
+    default void setConnectorTrustedPrivateEndpoints(List<Pattern> connectorTrustedPrivateEndpoints) {}
+
+    default void setConnectorRestrictedIpPatterns(List<Pattern> connectorRestrictedIpPatterns) {}
+
     default void setXContentRegistry(NamedXContentRegistry xContentRegistry) {}
 
     default void setClusterService(ClusterService clusterService) {}
@@ -194,6 +204,16 @@ public interface RemoteConnectorExecutor {
     default void setUserRateLimiterMap(Map<String, TokenBucket> userRateLimiterMap) {}
 
     default void setMlGuard(MLGuard mlGuard) {}
+
+    default void setTrustedConnectorEndpointsRegex(List<String> trustedConnectorEndpointsRegex) {}
+
+    /**
+     * Whether a connector whose parameters give no origin for an action URL keeps the allowlist-only check (deprecated). Read
+     * on every request, so a change to the setting reaches models that are already deployed.
+     */
+    default void setLegacyActionUrlOriginEnabled(BooleanSupplier legacyActionUrlOriginEnabled) {}
+
+    default void setAuthorizationProviderFactory(AuthorizationProviderFactory authorizationProviderFactory) {}
 
     default void preparePayloadAndInvoke(
         String action,
@@ -409,7 +429,7 @@ public interface RemoteConnectorExecutor {
         public boolean shouldRetry(Exception e) {
             Throwable cause = ExceptionsHelper.unwrapCause(e);
             Integer maxRetryTimes = args.connectionExecutor.getConnectorClientConfig().getMaxRetryTimes();
-            boolean shouldRetry = cause instanceof RemoteConnectorThrottlingException;
+            boolean shouldRetry = isRetryable(cause);
             if (++retryTimes > maxRetryTimes && maxRetryTimes != -1) {
                 shouldRetry = false;
             }
@@ -419,6 +439,22 @@ public interface RemoteConnectorExecutor {
                     .debug(String.format(Locale.ROOT, "The %d-th retry for invoke remote model", retryTimes), e);
             }
             return shouldRetry;
+        }
+
+        private static boolean isRetryable(Throwable cause) {
+            // AWS header-based throttling.
+            if (cause instanceof RemoteConnectorThrottlingException) {
+                return true;
+            }
+            // Transient HTTP failures from any remote service: 429 and 5xx.
+            if (cause instanceof OpenSearchStatusException) {
+                RestStatus status = ((OpenSearchStatusException) cause).status();
+                if (status == null) {
+                    return false;
+                }
+                return status == RestStatus.TOO_MANY_REQUESTS || status.getStatus() >= 500;
+            }
+            return false;
         }
     }
 

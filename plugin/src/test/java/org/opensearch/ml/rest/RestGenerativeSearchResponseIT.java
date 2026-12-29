@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +40,7 @@ public class RestGenerativeSearchResponseIT extends MLCommonsRestTestCase {
               "protocol": "http",
               "parameters": {
                 "endpoint": "api.openai.com",
-                "model": "gpt-3.5-turbo",
+                "model": "%s",
                 "temperature": 0
               },
               "credential": {
@@ -52,11 +54,11 @@ public class RestGenerativeSearchResponseIT extends MLCommonsRestTestCase {
                   "headers": {
                     "Authorization": "Bearer ${credential.openAI_key}"
                   },
-                  "request_body": "{ \\"model\\": \\"${parameters.model}\\", \\"messages\\": ${parameters.messages}, \\"temperature\\": ${parameters.temperature} }"
+                  "request_body": "{ \\"model\\": \\"${parameters.model}\\", \\"messages\\": ${parameters.messages}, \\"temperature\\": ${parameters.temperature}, \\"reasoning_effort\\": \\"none\\" }"
                 }
               ]
             }"""
-            .formatted(OPENAI_KEY);
+            .formatted(OPENAI_CHAT_MODEL, OPENAI_KEY);
 
     @Before
     public void setup() throws IOException, InterruptedException {
@@ -65,7 +67,7 @@ public class RestGenerativeSearchResponseIT extends MLCommonsRestTestCase {
         }
 
         // Create OpenAI model
-        String openaiModelName = "openAI-gpt-3.5-turbo";
+        String openaiModelName = "openAI-" + OPENAI_CHAT_MODEL;
         modelId = registerRemoteModel(openaiConnectorEntity, openaiModelName, false);
 
         // Create RAG pipeline
@@ -117,14 +119,14 @@ public class RestGenerativeSearchResponseIT extends MLCommonsRestTestCase {
               },
               "ext": {
                 "generative_qa_parameters": {
-                  "llm_model": "gpt-3.5-turbo",
+                  "llm_model": "%s",
                   "llm_question": "What's the population of NYC metro area in 2023",
                   "context_size": 5,
                   "message_size": 5,
                   "timeout": 15
                 }
               }
-            }""";
+            }""".formatted(OPENAI_CHAT_MODEL);
 
         Response response = TestHelper
             .makeRequest(
@@ -168,13 +170,13 @@ public class RestGenerativeSearchResponseIT extends MLCommonsRestTestCase {
               "id": "%s",
               "params": {
                 "query_text": "What's the population of NYC metro area in 2023",
-                "llm_model": "gpt-3.5-turbo",
+                "llm_model": "%s",
                 "llm_question": "What's the population of NYC metro area in 2023",
                 "context_size": 5,
                 "message_size": 5,
                 "timeout": 15
               }
-            }""".formatted(SEARCH_TEMPLATE);
+            }""".formatted(SEARCH_TEMPLATE, OPENAI_CHAT_MODEL);
 
         Response response = TestHelper
             .makeRequest(

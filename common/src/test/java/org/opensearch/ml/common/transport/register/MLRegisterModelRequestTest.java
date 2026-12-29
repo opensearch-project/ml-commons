@@ -1,3 +1,8 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 package org.opensearch.ml.common.transport.register;
 
 import static org.junit.Assert.*;
@@ -193,6 +198,22 @@ public class MLRegisterModelRequestTest {
         MLRegisterModelRequest request = MLRegisterModelRequest.builder().registerModelInput(unsafeInput).build();
         ActionRequestValidationException exception = request.validate();
         assertEquals("Validation Failed: 1: Model description " + SAFE_INPUT_DESCRIPTION + ";", exception.getMessage());
+    }
+
+    @Test
+    public void validate_ValidProvisionedBy() {
+        MLRegisterModelInput input = mlRegisterModelInput.toBuilder().provisionedBy("flow-framework").build();
+        MLRegisterModelRequest request = MLRegisterModelRequest.builder().registerModelInput(input).build();
+        assertNull(request.validate());
+    }
+
+    @Test
+    public void validate_InvalidProvisionedBy() {
+        MLRegisterModelInput input = mlRegisterModelInput.toBuilder().provisionedBy("<script>bad</script>").build();
+        MLRegisterModelRequest request = MLRegisterModelRequest.builder().registerModelInput(input).build();
+        ActionRequestValidationException exception = request.validate();
+        assertNotNull(exception);
+        assertEquals("Validation Failed: 1: Model provisioned_by field " + SAFE_INPUT_DESCRIPTION + ";", exception.getMessage());
     }
 
 }

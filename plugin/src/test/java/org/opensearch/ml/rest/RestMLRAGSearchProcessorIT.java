@@ -19,6 +19,7 @@ package org.opensearch.ml.rest;
 
 import static org.opensearch.ml.rest.RestMLRemoteInferenceIT.createConnector;
 import static org.opensearch.ml.rest.RestMLRemoteInferenceIT.deployRemoteModel;
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
 import static org.opensearch.ml.utils.TestHelper.makeRequest;
 import static org.opensearch.ml.utils.TestHelper.toHttpEntity;
 
@@ -34,10 +35,13 @@ import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.junit.Before;
+import org.junit.function.ThrowingRunnable;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.utils.TestHelper;
+import org.opensearch.searchpipelines.questionanswering.generative.GenerativeQAProcessorConstants;
 import org.opensearch.searchpipelines.questionanswering.generative.llm.LlmIOUtil;
 
 import com.google.common.collect.ImmutableList;
@@ -53,7 +57,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    \"protocol\": \"http\",\n"
         + "    \"parameters\": {\n"
         + "        \"endpoint\": \"api.openai.com\",\n"
-        + "        \"model\": \"gpt-3.5-turbo\",\n"
+        + "        \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\",\n"
         + "        \"temperature\": 0\n"
         + "    },\n"
         + "    \"credential\": {\n"
@@ -69,7 +75,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"headers\": {\n"
         + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "            },\n"
-        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} }\"\n"
+        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature}, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
@@ -81,7 +87,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    \"protocol\": \"http\",\n"
         + "    \"parameters\": {\n"
         + "        \"endpoint\": \"api.openai.com\",\n"
-        + "        \"model\": \"gpt-4o-mini\",\n"
+        + "        \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\",\n"
         + "        \"temperature\": 0\n"
         + "    },\n"
         + "    \"credential\": {\n"
@@ -97,7 +105,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"headers\": {\n"
         + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "            },\n"
-        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} , \\\"max_tokens\\\": 300 }\"\n"
+        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages}, \\\"temperature\\\": ${parameters.temperature} , \\\"max_completion_tokens\\\": 300, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
@@ -107,12 +115,12 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
     private static final String AWS_SESSION_TOKEN = System.getenv("AWS_SESSION_TOKEN");
     private static final String GITHUB_CI_AWS_REGION = "us-west-2";
 
-    private static final String BEDROCK_ANTHROPIC_CLAUDE_3_5_SONNET = "anthropic.claude-3-5-sonnet-20241022-v2:0";
-    private static final String BEDROCK_ANTHROPIC_CLAUDE_3_SONNET = "anthropic.claude-3-sonnet-20240229-v1:0";
+    private static final String BEDROCK_ANTHROPIC_CLAUDE_SONNET_4_5 = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String BEDROCK_ANTHROPIC_CLAUDE_HAIKU_4_5 = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
 
     private static final String BEDROCK_CONNECTOR_BLUEPRINT_INVOKE = "{\n"
-        + "  \"name\": \"Bedrock Connector: claude 3.5\",\n"
-        + "  \"description\": \"The connector to bedrock claude 3.5 model\",\n"
+        + "  \"name\": \"Bedrock Connector: claude sonnet 4.5\",\n"
+        + "  \"description\": \"The connector to bedrock claude sonnet 4.5 model\",\n"
         + "  \"version\": 1,\n"
         + "  \"protocol\": \"aws_sigv4\",\n"
         + "  \"parameters\": {\n"
@@ -121,7 +129,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "\",\n"
         + "    \"service_name\": \"bedrock\",\n"
         + "    \"model\": \""
-        + "anthropic.claude-3-5-sonnet-20240620-v1:0"
+        + "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
         + "\",\n"
         + "    \"system_prompt\": \"You are a helpful assistant.\",\n"
         + "\"response_filter\": \"$.content[0].text\""
@@ -149,86 +157,16 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"url\": \"https://bedrock-runtime."
         + GITHUB_CI_AWS_REGION
         + ".amazonaws.com/model/"
-        + "anthropic.claude-3-5-sonnet-20240620-v1:0"
+        + "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
         + "/invoke\",\n"
         + "           \"request_body\": \"{\\\"messages\\\":[{\\\"role\\\": \\\"user\\\", \\\"content\\\":[ {\\\"type\\\": \\\"text\\\", \\\"text\\\":\\\"${parameters.inputs}\\\"}]}], \\\"max_tokens\\\":300, \\\"temperature\\\":0.5,  \\\"anthropic_version\\\":\\\"bedrock-2023-05-31\\\" }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
 
-    private static final String BEDROCK_CONNECTOR_BLUEPRINT1 = "{\n"
-        + "  \"name\": \"Bedrock Connector: claude2\",\n"
-        + "  \"description\": \"The connector to bedrock claude2 model\",\n"
-        + "  \"version\": 1,\n"
-        + "  \"protocol\": \"aws_sigv4\",\n"
-        + "  \"parameters\": {\n"
-        + "    \"region\": \""
-        + GITHUB_CI_AWS_REGION
-        + "\",\n"
-        + "    \"service_name\": \"bedrock\"\n"
-        + "  },\n"
-        + "  \"credential\": {\n"
-        + "    \"access_key\": \""
-        + AWS_ACCESS_KEY_ID
-        + "\",\n"
-        + "    \"secret_key\": \""
-        + AWS_SECRET_ACCESS_KEY
-        + "\",\n"
-        + "    \"session_token\": \""
-        + AWS_SESSION_TOKEN
-        + "\"\n"
-        + "  },\n"
-        + "  \"actions\": [\n"
-        + "        {\n"
-        + "            \"action_type\": \"predict\",\n"
-        + "            \"method\": \"POST\",\n"
-        + "            \"headers\": {\n"
-        + "                \"content-type\": \"application/json\"\n"
-        + "            },\n"
-        + "            \"url\": \"https://bedrock-runtime."
-        + GITHUB_CI_AWS_REGION
-        + ".amazonaws.com/model/anthropic.claude-v2/invoke\",\n"
-        + "            \"request_body\": \"{\\\"prompt\\\":\\\"\\\\n\\\\nHuman: ${parameters.inputs}\\\\n\\\\nAssistant:\\\",\\\"max_tokens_to_sample\\\":300,\\\"temperature\\\":0.5,\\\"top_k\\\":250,\\\"top_p\\\":1,\\\"stop_sequences\\\":[\\\"\\\\\\\\n\\\\\\\\nHuman:\\\"]}\"\n"
-        + "        }\n"
-        + "    ]\n"
-        + "}";
-    private static final String BEDROCK_CONNECTOR_BLUEPRINT2 = "{\n"
-        + "  \"name\": \"Bedrock Connector: claude2\",\n"
-        + "  \"description\": \"The connector to bedrock claude2 model\",\n"
-        + "  \"version\": 1,\n"
-        + "  \"protocol\": \"aws_sigv4\",\n"
-        + "  \"parameters\": {\n"
-        + "    \"region\": \""
-        + GITHUB_CI_AWS_REGION
-        + "\",\n"
-        + "    \"service_name\": \"bedrock\"\n"
-        + "  },\n"
-        + "  \"credential\": {\n"
-        + "    \"access_key\": \""
-        + AWS_ACCESS_KEY_ID
-        + "\",\n"
-        + "    \"secret_key\": \""
-        + AWS_SECRET_ACCESS_KEY
-        + "\"\n"
-        + "  },\n"
-        + "  \"actions\": [\n"
-        + "        {\n"
-        + "            \"action_type\": \"predict\",\n"
-        + "            \"method\": \"POST\",\n"
-        + "            \"headers\": {\n"
-        + "                \"content-type\": \"application/json\"\n"
-        + "            },\n"
-        + "            \"url\": \"https://bedrock-runtime."
-        + GITHUB_CI_AWS_REGION
-        + ".amazonaws.com/model/anthropic.claude-v2/invoke\",\n"
-        + "            \"request_body\": \"{\\\"prompt\\\":\\\"\\\\n\\\\nHuman: ${parameters.inputs}\\\\n\\\\nAssistant:\\\",\\\"max_tokens_to_sample\\\":300,\\\"temperature\\\":0.5,\\\"top_k\\\":250,\\\"top_p\\\":1,\\\"stop_sequences\\\":[\\\"\\\\\\\\n\\\\\\\\nHuman:\\\"]}\"\n"
-        + "        }\n"
-        + "    ]\n"
-        + "}";
-
     static final String BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT2 = "{\n"
-        + "  \"name\": \"Bedrock Connector: claude 3.5\",\n"
-        + "  \"description\": \"The connector to bedrock claude 3.5 model\",\n"
+        + "  \"name\": \"Bedrock Connector: claude sonnet 4.5\",\n"
+        + "  \"description\": \"The connector to bedrock claude sonnet 4.5 model\",\n"
         + "  \"version\": 1,\n"
         + "  \"protocol\": \"aws_sigv4\",\n"
         + "  \"client_config\": {\n"
@@ -240,7 +178,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "\",\n"
         + "    \"service_name\": \"bedrock\",\n"
         + "    \"model\": \""
-        + BEDROCK_ANTHROPIC_CLAUDE_3_5_SONNET
+        + BEDROCK_ANTHROPIC_CLAUDE_SONNET_4_5
         + "\",\n"
         + "    \"system_prompt\": \"You are a helpful assistant.\"\n"
         + "  },\n"
@@ -265,25 +203,28 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"url\": \"https://bedrock-runtime."
         + GITHUB_CI_AWS_REGION
         + ".amazonaws.com/model/"
-        + BEDROCK_ANTHROPIC_CLAUDE_3_5_SONNET
+        + BEDROCK_ANTHROPIC_CLAUDE_SONNET_4_5
         + "/converse\",\n"
-        + "            \"request_body\": \"{ \\\"system\\\": [{\\\"text\\\": \\\"you are a helpful assistant.\\\"}], \\\"messages\\\": ${parameters.messages} , \\\"inferenceConfig\\\": {\\\"temperature\\\": 0.0, \\\"topP\\\": 0.9, \\\"maxTokens\\\": 1000} }\"\n"
+        + "            \"request_body\": \"{ \\\"system\\\": [{\\\"text\\\": \\\"you are a helpful assistant.\\\"}], \\\"messages\\\": ${parameters.messages} , \\\"inferenceConfig\\\": {\\\"temperature\\\": 0.0, \\\"maxTokens\\\": 1000} }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
 
     private static final String BEDROCK_DOCUMENT_CONVERSE_CONNECTOR_BLUEPRINT2 = "{\n"
-        + "  \"name\": \"Bedrock Connector: claude 3\",\n"
-        + "  \"description\": \"The connector to bedrock claude 3 model\",\n"
+        + "  \"name\": \"Bedrock Connector: claude haiku 4.5\",\n"
+        + "  \"description\": \"The connector to bedrock claude haiku 4.5 model\",\n"
         + "  \"version\": 1,\n"
         + "  \"protocol\": \"aws_sigv4\",\n"
+        + "  \"client_config\": {\n"
+        + "    \"max_connection\": 200\n"
+        + "  },\n"
         + "  \"parameters\": {\n"
         + "    \"region\": \""
         + GITHUB_CI_AWS_REGION
         + "\",\n"
         + "    \"service_name\": \"bedrock\",\n"
         + "    \"model\": \""
-        + BEDROCK_ANTHROPIC_CLAUDE_3_SONNET
+        + BEDROCK_ANTHROPIC_CLAUDE_HAIKU_4_5
         + "\",\n"
         + "    \"system_prompt\": \"You are a helpful assistant.\"\n"
         + "  },\n"
@@ -308,20 +249,16 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"url\": \"https://bedrock-runtime."
         + GITHUB_CI_AWS_REGION
         + ".amazonaws.com/model/"
-        + BEDROCK_ANTHROPIC_CLAUDE_3_SONNET
+        + BEDROCK_ANTHROPIC_CLAUDE_HAIKU_4_5
         + "/converse\",\n"
-        + "            \"request_body\": \"{ \\\"messages\\\": ${parameters.messages} , \\\"inferenceConfig\\\": {\\\"temperature\\\": 0.0, \\\"topP\\\": 0.9, \\\"maxTokens\\\": 1000} }\"\n"
+        + "            \"request_body\": \"{ \\\"messages\\\": ${parameters.messages} , \\\"inferenceConfig\\\": {\\\"temperature\\\": 0.0, \\\"maxTokens\\\": 1000} }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
 
-    private static final String BEDROCK_CONNECTOR_BLUEPRINT = AWS_SESSION_TOKEN == null
-        ? BEDROCK_CONNECTOR_BLUEPRINT_INVOKE
-        : BEDROCK_CONNECTOR_BLUEPRINT_INVOKE;
+    private static final String BEDROCK_CONNECTOR_BLUEPRINT = BEDROCK_CONNECTOR_BLUEPRINT_INVOKE;
 
-    private static final String BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT = AWS_SESSION_TOKEN == null
-        ? BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT2
-        : BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT2;
+    private static final String BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT = BEDROCK_CONVERSE_CONNECTOR_BLUEPRINT2;
 
     private static final String COHERE_KEY = System.getenv("COHERE_KEY");
     private static final String COHERE_CONNECTOR_BLUEPRINT = "{\n"
@@ -329,6 +266,11 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "    \"description\": \"The connector to Cohere's public chat API\",\n"
         + "    \"version\": \"1\",\n"
         + "    \"protocol\": \"http\",\n"
+        + "    \"client_config\": {\n"
+        + "        \"max_connection\": 30,\n"
+        + "        \"connection_timeout\": 120,\n"
+        + "        \"read_timeout\": 120\n"
+        + "    },\n"
         + "    \"credential\": {\n"
         + "        \"cohere_key\": \""
         + COHERE_KEY
@@ -530,11 +472,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "  }\n"
         + "}";
 
-    private static final String OPENAI_MODEL = "gpt-3.5-turbo";
-    private static final String OPENAI_40_MODEL = "gpt-4o-mini";
     private static final String BEDROCK_ANTHROPIC_CLAUDE = "bedrock/anthropic-claude";
-    private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_3_5_SONNET;
-    private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_3 = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_3_SONNET;
+    private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_SONNET_4_5 = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_SONNET_4_5;
+    private static final String BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_HAIKU_4_5 = "bedrock-converse/" + BEDROCK_ANTHROPIC_CLAUDE_HAIKU_4_5;
     private static final String TEST_DOC_PATH = "org/opensearch/ml/rest/test_data/";
     private static Set<String> testDocs = Set.of("qa_doc1.json", "qa_doc2.json", "qa_doc3.json");
     private static final String DEFAULT_USER_AGENT = "Kibana";
@@ -596,6 +536,54 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         assertTrue(result.contains(indexName));
     }
 
+    public void testRagPipelineFeatureDisabled_CreateAndSearchFail() throws Exception {
+        String setting = "plugins.ml_commons.rag_pipeline_feature_enabled";
+
+        // The feature check runs before any model call, so no real model is needed.
+        PipelineParameters pipelineParameters = new PipelineParameters();
+        pipelineParameters.modelId = "dummy";
+        pipelineParameters.context_field = "text";
+        SearchRequestParameters requestParameters = new SearchRequestParameters();
+        requestParameters.source = "text";
+        requestParameters.match = "president";
+        requestParameters.llmModel = "dummy";
+        requestParameters.llmQuestion = "who is lincoln";
+
+        createSearchPipeline("rag_gate_response", pipelineParameters);
+        try {
+            createQuestionRewritePipeline("rag_gate_request");
+            performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters);
+
+            updateClusterSettings(setting, false);
+            assertRagFeatureDisabled(() -> createSearchPipeline("rag_gate_response_new", pipelineParameters));
+            assertRagFeatureDisabled(() -> createQuestionRewritePipeline("rag_gate_request_new"));
+            assertRagFeatureDisabled(() -> performSearch(INDEX_NAME, "rag_gate_response", 5, requestParameters));
+            assertRagFeatureDisabled(() -> performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters));
+
+            updateClusterSettings(setting, true);
+            performSearch(INDEX_NAME, "rag_gate_request", 5, requestParameters);
+        } finally {
+            updateClusterSettings(setting, null);
+            makeRequest(client(), "DELETE", "/_search/pipeline/rag_gate_*", null, "", null);
+        }
+    }
+
+    private void assertRagFeatureDisabled(ThrowingRunnable request) {
+        ResponseException e = expectThrows(ResponseException.class, request);
+        assertTrue(e.getMessage(), e.getMessage().contains(GenerativeQAProcessorConstants.FEATURE_NOT_ENABLED_ERROR_MSG));
+    }
+
+    private Response createQuestionRewritePipeline(String pipeline) throws Exception {
+        return makeRequest(
+            client(),
+            "PUT",
+            "/_search/pipeline/" + pipeline,
+            null,
+            "{\"request_processors\": [{\"question_rewrite\": {\"model_id\": \"dummy\"}}]}",
+            null
+        );
+    }
+
     public void testBM25WithOpenAI() throws Exception {
         // Skip test if key is null or service is unreachable
         if (OPENAI_KEY == null || !isServiceReachable("api.openai.com")) {
@@ -629,7 +617,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "who is lincoln";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -658,7 +646,8 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         Response response = createConnector(OPENAI_4o_CONNECTOR_BLUEPRINT);
         Map responseMap = parseResponseToMap(response);
         String connectorId = (String) responseMap.get("connector_id");
-        response = RestMLRemoteInferenceIT.registerRemoteModel(ML_RAG_REMOTE_MODEL_GROUP, "openAI-GPT-4o-mini completions", connectorId);
+        response = RestMLRemoteInferenceIT
+            .registerRemoteModel(ML_RAG_REMOTE_MODEL_GROUP, "openAI-" + OPENAI_CHAT_MODEL + " completions", connectorId);
         responseMap = parseResponseToMap(response);
         String taskId = (String) responseMap.get("task_id");
         waitForTask(taskId, MLTaskState.COMPLETED);
@@ -687,7 +676,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "what is this image";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -713,7 +702,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "what is this image";
         requestParameters.systemPrompt = "You are great at answering questions";
         requestParameters.userInstructions = "Follow my instructions as best you can";
@@ -826,7 +815,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE;
+        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_SONNET_4_5;
         requestParameters.llmQuestion = "who is lincoln";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -886,7 +875,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
 
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE;
+        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_SONNET_4_5;
         requestParameters.llmQuestion = "describe the image and answer the question: would lincoln have liked this place";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -948,7 +937,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_3;
+        requestParameters.llmModel = BEDROCK_CONVERSE_ANTHROPIC_CLAUDE_HAIKU_4_5;
         requestParameters.llmQuestion = "use the information from the attached document to tell me something interesting about lincoln";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -1007,7 +996,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "who is lincoln";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -1068,7 +1057,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         SearchRequestParameters requestParameters = new SearchRequestParameters();
         requestParameters.source = "text";
         requestParameters.match = "president";
-        requestParameters.llmModel = OPENAI_40_MODEL;
+        requestParameters.llmModel = OPENAI_CHAT_MODEL;
         requestParameters.llmQuestion = "describe the image and answer the question: can you picture lincoln enjoying himself there";
         requestParameters.contextSize = 5;
         requestParameters.interactionSize = 5;
@@ -1153,8 +1142,8 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
     }
 
     public void testBM25WithCohere() throws Exception {
-        // Skip test if key is null
-        if (COHERE_KEY == null) {
+        // Skip test if key is null or service is unreachable
+        if (COHERE_KEY == null || !isServiceReachable("api.cohere.ai")) {
             return;
         }
         Response response = createConnector(COHERE_CONNECTOR_BLUEPRINT);
@@ -1205,8 +1194,8 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
     }
 
     public void testBM25WithCohereUsingLlmResponseField() throws Exception {
-        // Skip test if key is null
-        if (COHERE_KEY == null) {
+        // Skip test if key is null or service is unreachable
+        if (COHERE_KEY == null || !isServiceReachable("api.cohere.ai")) {
             return;
         }
         Response response = createConnector(COHERE_CONNECTOR_BLUEPRINT);

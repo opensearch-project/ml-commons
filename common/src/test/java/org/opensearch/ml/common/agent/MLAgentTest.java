@@ -18,9 +18,12 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.opensearch.Version;
+import org.opensearch.action.ActionRequestValidationException;
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
@@ -30,6 +33,7 @@ import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.TestHelper;
 import org.opensearch.ml.common.contextmanager.ContextManagementTemplate;
+import org.opensearch.ml.common.transport.agent.MLRegisterAgentRequest;
 import org.opensearch.search.SearchModule;
 
 public class MLAgentTest {
@@ -69,6 +73,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
     }
@@ -91,6 +96,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             false,
+            null,
             null,
             null,
             null
@@ -117,6 +123,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
     }
@@ -141,6 +148,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
     }
@@ -160,6 +168,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             false,
+            null,
             null,
             null,
             null
@@ -193,6 +202,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
         BytesStreamOutput output = new BytesStreamOutput();
@@ -217,6 +227,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             false,
+            null,
             null,
             null,
             null
@@ -245,6 +256,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
         BytesStreamOutput output = new BytesStreamOutput();
@@ -269,6 +281,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             false,
+            null,
             null,
             null,
             null
@@ -308,6 +321,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             false,
+            null,
             null,
             null,
             null
@@ -370,6 +384,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
         BytesStreamOutput output = new BytesStreamOutput();
@@ -404,6 +419,7 @@ public class MLAgentTest {
             false,
             null,
             null,
+            null,
             null
         );
     }
@@ -424,6 +440,7 @@ public class MLAgentTest {
                 Instant.EPOCH,
                 "test",
                 false,
+                null,
                 null,
                 null,
                 null
@@ -449,6 +466,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test",
             true,
+            null,
             null,
             null,
             null
@@ -519,6 +537,7 @@ public class MLAgentTest {
             true,
             null,
             null,
+            null,
             null
         );
 
@@ -545,6 +564,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             Instant.EPOCH,
             "test_app",
+            null,
             null,
             null,
             null,
@@ -580,6 +600,7 @@ public class MLAgentTest {
             false,
             "template_name",
             new ContextManagementTemplate(),
+            null,
             null
         );
     }
@@ -600,6 +621,7 @@ public class MLAgentTest {
             "test_app",
             false,
             "template_name",
+            null,
             null,
             null
         );
@@ -634,6 +656,7 @@ public class MLAgentTest {
             false,
             null,
             template,
+            null,
             null
         );
 
@@ -658,6 +681,7 @@ public class MLAgentTest {
             Instant.EPOCH,
             "test_app",
             false,
+            null,
             null,
             null,
             null
@@ -685,6 +709,7 @@ public class MLAgentTest {
             "test_app",
             false,
             "template_name",
+            null,
             null,
             null
         );
@@ -727,6 +752,7 @@ public class MLAgentTest {
             false,
             null,
             template,
+            null,
             null
         );
 
@@ -763,6 +789,7 @@ public class MLAgentTest {
             false,
             "template_name",
             null,
+            null,
             null
         );
 
@@ -779,6 +806,33 @@ public class MLAgentTest {
         assertNull(deserializedAgent.getContextManagementTemplateName());
         assertNull(deserializedAgent.getInlineContextManagement());
         assertFalse(deserializedAgent.hasContextManagement());
+    }
+
+    @Test
+    public void parse_WithCustomAgentId() throws IOException {
+        String jsonStr = "{\"name\":\"test\",\"type\":\"FLOW\",\"agent_id\":\"chat-agent\"}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        MLAgent agent = MLAgent.parseFromUserInput(parser);
+
+        assertEquals("chat-agent", agent.getAgentId());
+    }
+
+    @Test
+    public void writeToAndReadFrom_withCustomAgentId() throws IOException {
+        MLAgent agent = MLAgent.builder().name("test").type("FLOW").agentId("chat-agent").build();
+        BytesStreamOutput out = new BytesStreamOutput();
+        out.setVersion(CommonValue.VERSION_3_9_0);
+        agent.writeTo(out);
+        StreamInput in = out.bytes().streamInput();
+        in.setVersion(CommonValue.VERSION_3_9_0);
+        assertEquals("chat-agent", new MLAgent(in).getAgentId());
     }
 
     @Test
@@ -843,6 +897,7 @@ public class MLAgentTest {
             false,
             "template_name",
             null,
+            null,
             null
         );
 
@@ -878,6 +933,7 @@ public class MLAgentTest {
             false,
             null,
             template,
+            null,
             null
         );
 
@@ -888,5 +944,304 @@ public class MLAgentTest {
         assertFalse(content.contains("\"context_management_name\":"));
         assertTrue(content.contains("\"context_management\":"));
         assertTrue(content.contains("\"inline_template\""));
+    }
+
+    // ---- provisioned_by tests ----
+
+    @Test
+    public void builder_WithProvisionedBy() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type(MLAgentType.FLOW.name()).provisionedBy("flow-framework").build();
+
+        assertEquals("flow-framework", agent.getProvisionedBy());
+    }
+
+    @Test
+    public void builder_WithoutProvisionedBy_DefaultsToNull() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type(MLAgentType.FLOW.name()).build();
+
+        assertNull(agent.getProvisionedBy());
+    }
+
+    @Test
+    public void toXContent_WithProvisionedBy() throws IOException {
+        MLAgent agent = MLAgent.builder().name("test").type("FLOW").provisionedBy("flow-framework").build();
+
+        XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
+        agent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        String content = TestHelper.xContentBuilderToString(builder);
+
+        assertTrue(content.contains("\"provisioned_by\":\"flow-framework\""));
+    }
+
+    @Test
+    public void toXContent_WithoutProvisionedBy_OmitsField() throws IOException {
+        MLAgent agent = MLAgent.builder().name("test").type("FLOW").build();
+
+        XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
+        agent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        String content = TestHelper.xContentBuilderToString(builder);
+
+        assertFalse(content.contains("provisioned_by"));
+    }
+
+    @Test
+    public void parse_WithProvisionedBy() throws IOException {
+        String jsonStr = "{\"name\":\"test\",\"type\":\"FLOW\",\"provisioned_by\":\"flow-framework\"}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        MLAgent agent = MLAgent.parse(parser);
+
+        assertEquals("flow-framework", agent.getProvisionedBy());
+    }
+
+    @Test
+    public void parse_WithoutProvisionedBy_IsNull() throws IOException {
+        String jsonStr = "{\"name\":\"test\",\"type\":\"FLOW\"}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        MLAgent agent = MLAgent.parse(parser);
+
+        assertNull(agent.getProvisionedBy());
+    }
+
+    @Test
+    public void writeTo_ReadFrom_WithProvisionedBy() throws IOException {
+        MLAgent agent = MLAgent.builder().name("test").type("FLOW").provisionedBy("flow-framework").build();
+
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(CommonValue.VERSION_3_7_0);
+        agent.writeTo(output);
+
+        StreamInput streamInput = output.bytes().streamInput();
+        streamInput.setVersion(CommonValue.VERSION_3_7_0);
+        MLAgent deserialized = new MLAgent(streamInput);
+
+        assertEquals("flow-framework", deserialized.getProvisionedBy());
+    }
+
+    @Test
+    public void writeTo_ReadFrom_ProvisionedBy_OldVersion_IsNull() throws IOException {
+        MLAgent agent = MLAgent.builder().name("test").type("FLOW").provisionedBy("flow-framework").build();
+
+        // Serialize with a version that predates provisioned_by support
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(CommonValue.VERSION_3_5_0);
+        agent.writeTo(output);
+
+        StreamInput streamInput = output.bytes().streamInput();
+        streamInput.setVersion(CommonValue.VERSION_3_5_0);
+        MLAgent deserialized = new MLAgent(streamInput);
+
+        assertNull(deserialized.getProvisionedBy());
+    }
+
+    @Test
+    public void getTags_WithProvisionedBy() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type("FLOW").provisionedBy("flow-framework").build();
+
+        Map<String, ?> tagsMap = agent.getTags().getTagsMap();
+
+        assertEquals("flow-framework", tagsMap.get("provisioned_by"));
+    }
+
+    @Test
+    public void getTags_WithoutProvisionedBy_DefaultsToUnknown() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type("FLOW").build();
+
+        Map<String, ?> tagsMap = agent.getTags().getTagsMap();
+
+        assertEquals("unknown", tagsMap.get("provisioned_by"));
+    }
+
+    @Test
+    public void validate_ProvisionedBy_ValidValue_Passes() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type(MLAgentType.FLOW.name()).provisionedBy("flow-framework").build();
+
+        MLRegisterAgentRequest request = MLRegisterAgentRequest.builder().mlAgent(agent).build();
+        ActionRequestValidationException exception = request.validate();
+
+        assertNull(exception);
+    }
+
+    @Test
+    public void validate_ProvisionedBy_InvalidChars_Fails() {
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.FLOW.name())
+            .provisionedBy("<script>alert('xss')</script>")
+            .build();
+
+        MLRegisterAgentRequest request = MLRegisterAgentRequest.builder().mlAgent(agent).build();
+        ActionRequestValidationException exception = request.validate();
+
+        assertNotNull(exception);
+        assertTrue(exception.validationErrors().stream().anyMatch(e -> e.contains("provisioned_by")));
+    }
+
+    @Test
+    public void validate_ProvisionedBy_Null_Passes() {
+        MLAgent agent = MLAgent.builder().name("test_agent").type(MLAgentType.FLOW.name()).build();
+
+        MLRegisterAgentRequest request = MLRegisterAgentRequest.builder().mlAgent(agent).build();
+        ActionRequestValidationException exception = request.validate();
+
+        assertNull(exception);
+    }
+
+    @Test
+    public void toolSelection_StreamRoundTrip() throws IOException {
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test_model").parameters(Map.of("test_key", "test_value")).build())
+            .toolSelection(MLToolSelectionConfig.builder().enabled(true).topK(5).build())
+            .build();
+
+        BytesStreamOutput out = new BytesStreamOutput();
+        // Pin the stream version to the 3.11.0 gate so the test keeps exercising the write and read paths
+        // whatever opensearch.version the build uses.
+        out.setVersion(CommonValue.VERSION_3_11_0);
+        agent.writeTo(out);
+        StreamInput in = out.bytes().streamInput();
+        in.setVersion(CommonValue.VERSION_3_11_0);
+        MLAgent restored = new MLAgent(in);
+
+        assertNotNull(restored.getToolSelection());
+        assertEquals(Boolean.TRUE, restored.getToolSelection().getEnabled());
+        assertEquals(Integer.valueOf(5), restored.getToolSelection().getTopK());
+        assertNull(restored.getToolSelection().getPinnedTools());
+    }
+
+    @Test
+    public void toolSelection_AbsentStaysNull() throws IOException {
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test_model").parameters(Map.of("test_key", "test_value")).build())
+            .build();
+
+        BytesStreamOutput out = new BytesStreamOutput();
+        out.setVersion(CommonValue.VERSION_3_11_0);
+        agent.writeTo(out);
+        StreamInput in = out.bytes().streamInput();
+        in.setVersion(CommonValue.VERSION_3_11_0);
+        assertNull(new MLAgent(in).getToolSelection());
+    }
+
+    @Test
+    public void toolSelection_ParseFromRegistrationJson() throws IOException {
+        String jsonStr = "{\"name\":\"test_agent\",\"type\":\"conversational\","
+            + "\"llm\":{\"model_id\":\"test_model\",\"parameters\":{\"test_key\":\"test_value\"}},"
+            + "\"tool_selection\":{\"enabled\":true,\"top_k\":5}}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        MLAgent agent = MLAgent.parse(parser);
+
+        assertNotNull(agent.getToolSelection());
+        assertEquals(Boolean.TRUE, agent.getToolSelection().getEnabled());
+        assertEquals(Integer.valueOf(5), agent.getToolSelection().getTopK());
+        assertNull(agent.getToolSelection().getPinnedTools());
+    }
+
+    @Test
+    public void toolSelection_XContentRoundTrip() throws IOException {
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test_model").parameters(Map.of("test_key", "test_value")).build())
+            .toolSelection(MLToolSelectionConfig.builder().topK(3).pinnedTools(List.of("SearchIndexTool")).build())
+            .build();
+
+        XContentBuilder builder = XContentFactory.jsonBuilder();
+        agent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        String serialized = BytesReference.bytes(builder).utf8ToString();
+        assertTrue(serialized.contains("\"tool_selection\""));
+
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                serialized
+            );
+        parser.nextToken();
+        assertEquals(agent.getToolSelection(), MLAgent.parse(parser).getToolSelection());
+    }
+
+    @Test
+    public void toolSelection_OmittedFromXContentWhenUnset() throws IOException {
+        // Existing agents must not grow a tool_selection block in their stored document.
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test_model").parameters(Map.of("test_key", "test_value")).build())
+            .build();
+
+        XContentBuilder builder = XContentFactory.jsonBuilder();
+        agent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+        assertFalse(BytesReference.bytes(builder).utf8ToString().contains("tool_selection"));
+    }
+
+    @Test
+    public void toolSelection_NotWrittenToOlderNodes() throws IOException {
+        // A 3.10.0 node never reads the field, so writing it would desync the stream.
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test_agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test_model").parameters(Map.of("test_key", "test_value")).build())
+            .toolSelection(MLToolSelectionConfig.builder().topK(5).build())
+            .build();
+
+        BytesStreamOutput out = new BytesStreamOutput();
+        out.setVersion(CommonValue.VERSION_3_10_0);
+        agent.writeTo(out);
+
+        StreamInput in = out.bytes().streamInput();
+        in.setVersion(CommonValue.VERSION_3_10_0);
+        MLAgent restored = new MLAgent(in);
+        assertNull(restored.getToolSelection());
+        // The rest of the agent must survive intact, proving the stream stayed in sync.
+        assertEquals("test_agent", restored.getName());
+        assertEquals("test_model", restored.getLlm().getModelId());
+    }
+
+    @Test
+    public void toolSelection_ExplicitNullParsesAsUnset() throws IOException {
+        String jsonStr = "{\"name\":\"test_agent\",\"type\":\"conversational\","
+            + "\"llm\":{\"model_id\":\"test_model\",\"parameters\":{\"test_key\":\"test_value\"}},"
+            + "\"tool_selection\":null}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        assertNull(MLAgent.parse(parser).getToolSelection());
     }
 }

@@ -19,6 +19,7 @@ import org.junit.rules.ExpectedException;
 import org.opensearch.ml.common.MLAgentType;
 import org.opensearch.ml.common.connector.AwsConnector;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.input.execute.agent.AgentInput;
 import org.opensearch.ml.common.input.execute.agent.ContentBlock;
 import org.opensearch.ml.common.input.execute.agent.ContentType;
@@ -28,6 +29,7 @@ import org.opensearch.ml.common.input.execute.agent.Message;
 import org.opensearch.ml.common.input.execute.agent.SourceType;
 import org.opensearch.ml.common.input.execute.agent.ToolCall;
 import org.opensearch.ml.common.input.execute.agent.VideoContent;
+import org.opensearch.ml.common.utils.StringUtils;
 
 public class BedrockConverseModelProviderTest {
 
@@ -76,6 +78,159 @@ public class BedrockConverseModelProviderTest {
         assertEquals(modelId, awsConnector.getParameters().get("model"));
         assertNotNull(awsConnector.getActions());
         assertEquals(1, awsConnector.getActions().size());
+        // Verify request body template contains inferenceConfig
+        String requestBody = awsConnector.getActions().get(0).getRequestBody();
+        assertTrue(requestBody.contains("inferenceConfig"));
+        assertTrue(requestBody.contains("${parameters.max_tokens:-4096}"));
+        assertTrue(requestBody.contains("${parameters.temperature_field:-}"));
+        // Verify temperature_field is set as a connector parameter (default when no top_p)
+        assertEquals(", \"temperature\": 1.0", awsConnector.getParameters().get("temperature_field"));
+    }
+
+    @Test
+    public void testCreateConnector_WithTemperature_SubstitutesToValidJson() {
+        // Arrange
+        String modelId = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("region", "us-west-2");
+        modelParameters.put("max_tokens", "10");
+        modelParameters.put("temperature", "0.5");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert — perform actual template substitution like production code does
+        AwsConnector awsConnector = (AwsConnector) connector;
+        String requestBody = awsConnector.getActions().get(0).getRequestBody();
+        Map<String, String> params = new HashMap<>(awsConnector.getParameters());
+        params.put("system_prompt", "You are helpful.");
+        params.put("body", "{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}");
+        org.apache.commons.text.StringSubstitutor sub = new org.apache.commons.text.StringSubstitutor(params, "${parameters.", "}");
+        sub.setEnableUndefinedVariableException(false);
+        String resolved = sub.replace(requestBody);
+
+        // Parse and verify inferenceConfig
+        assertTrue(resolved.contains("\"inferenceConfig\""));
+        assertTrue(resolved.contains("\"maxTokens\": 10"));
+        assertTrue(resolved.contains("\"temperature\": 0.5"));
+        assertFalse(resolved.contains("topP"));
+    }
+
+    @Test
+    public void testCreateConnector_WithTopPOnly_SubstitutesToValidJson() {
+        // Arrange — top_p without temperature (mutex behavior)
+        String modelId = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("region", "us-west-2");
+        modelParameters.put("max_tokens", "50");
+        modelParameters.put("top_p", "0.9");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert
+        AwsConnector awsConnector = (AwsConnector) connector;
+        assertNotNull(awsConnector.getParameters().get("top_p_field"));
+        assertNull(awsConnector.getParameters().get("temperature_field"));
+
+        // Perform substitution and verify temperature is NOT present (mutex)
+        String requestBody = awsConnector.getActions().get(0).getRequestBody();
+        Map<String, String> params = new HashMap<>(awsConnector.getParameters());
+        params.put("system_prompt", "You are helpful.");
+        params.put("body", "{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}");
+        org.apache.commons.text.StringSubstitutor sub = new org.apache.commons.text.StringSubstitutor(params, "${parameters.", "}");
+        sub.setEnableUndefinedVariableException(false);
+        String resolved = sub.replace(requestBody);
+
+        assertTrue(resolved.contains("\"maxTokens\": 50"));
+        assertTrue(resolved.contains("\"topP\": 0.9"));
+        assertFalse(resolved.contains("\"temperature\""));
+    }
+
+    @Test
+    public void testCreateConnector_WithBothTopPAndTemperature_TopPWins() {
+        // Arrange — when both are provided, top_p takes priority, temperature is dropped
+        String modelId = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("region", "us-west-2");
+        modelParameters.put("max_tokens", "10");
+        modelParameters.put("temperature", "0.5");
+        modelParameters.put("top_p", "0.9");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert — temperature_field should NOT be set (top_p overrides)
+        AwsConnector awsConnector = (AwsConnector) connector;
+        assertNotNull(awsConnector.getParameters().get("top_p_field"));
+        assertNull(awsConnector.getParameters().get("temperature_field"));
+
+        // Verify resolved JSON has topP but not temperature
+        String requestBody = awsConnector.getActions().get(0).getRequestBody();
+        Map<String, String> params = new HashMap<>(awsConnector.getParameters());
+        params.put("system_prompt", "You are helpful.");
+        params.put("body", "{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}");
+        org.apache.commons.text.StringSubstitutor sub = new org.apache.commons.text.StringSubstitutor(params, "${parameters.", "}");
+        sub.setEnableUndefinedVariableException(false);
+        String resolved = sub.replace(requestBody);
+
+        assertTrue(resolved.contains("\"topP\": 0.9"));
+        assertFalse(resolved.contains("\"temperature\""));
+    }
+
+    @Test
+    public void testCreateConnector_WithoutTopP_NoTopPField() {
+        // Arrange
+        String modelId = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("region", "us-west-2");
+        modelParameters.put("max_tokens", "100");
+
+        // Act
+        Connector connector = provider.createConnector(modelId, credential, modelParameters);
+
+        // Assert
+        AwsConnector awsConnector = (AwsConnector) connector;
+        assertNull(awsConnector.getParameters().get("top_p_field"));
+        // temperature_field should be set with default
+        assertEquals(", \"temperature\": 1.0", awsConnector.getParameters().get("temperature_field"));
+    }
+
+    @Test
+    public void testCreateConnector_InvalidNumericParameter_ThrowsException() {
+        // Arrange
+        String modelId = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+
+        Map<String, String> modelParameters = new HashMap<>();
+        modelParameters.put("top_p", "0.9\", \"malicious\": \"value");
+
+        // Act & Assert
+        try {
+            provider.createConnector(modelId, credential, modelParameters);
+            fail("Should throw IllegalArgumentException for invalid numeric parameter");
+        } catch (IllegalArgumentException e) {
+            assertTrue(e.getMessage().contains("top_p"));
+            assertTrue(e.getMessage().contains("must be a valid number"));
+        }
     }
 
     @Test
@@ -1085,5 +1240,169 @@ public class BedrockConverseModelProviderTest {
         String json = "{\"role\":\"assistant\",\"content\":[{\"unknown\":\"value\"}]}";
         Message result = provider.parseToUnifiedMessage(json);
         assertNull(result);
+    }
+
+    // ==================== Tests for extractMessageFromResponse ====================
+
+    @Test
+    public void testExtractMessageFromResponse_ValidBedrockResponse() {
+        // Arrange
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        List<Map<String, String>> content = new ArrayList<>();
+        Map<String, String> textBlock = new HashMap<>();
+        textBlock.put("text", "Hello world");
+        content.add(textBlock);
+        message.put("content", content);
+
+        Map<String, Object> output = new HashMap<>();
+        output.put("message", message);
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("output", output);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.contains("\"role\":\"assistant\""));
+        assertTrue(result.contains("\"content\""));
+        assertTrue(result.contains("Hello world"));
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_NullResponseData() {
+        // Act
+        String result = provider.extractMessageFromResponse(null);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_MissingOutput() {
+        // Arrange
+        Map<String, Object> responseData = new HashMap<>();
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_MissingMessage() {
+        // Arrange
+        Map<String, Object> output = new HashMap<>();
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("output", output);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_OutputNotMap() {
+        // Arrange
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("output", "not a map");
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNull(result);
+    }
+
+    @Test
+    public void testExtractMessageFromResponse_WithToolUse() {
+        // Arrange
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        List<Map<String, Object>> content = new ArrayList<>();
+        Map<String, Object> toolUse = new HashMap<>();
+        Map<String, Object> toolUseData = new HashMap<>();
+        toolUseData.put("toolUseId", "tc_1");
+        toolUseData.put("name", "search");
+        toolUseData.put("input", Map.of("query", "test"));
+        toolUse.put("toolUse", toolUseData);
+        content.add(toolUse);
+        message.put("content", content);
+
+        Map<String, Object> output = new HashMap<>();
+        output.put("message", message);
+
+        Map<String, Object> responseData = new HashMap<>();
+        responseData.put("output", output);
+
+        // Act
+        String result = provider.extractMessageFromResponse(responseData);
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.contains("\"role\":\"assistant\""));
+        assertTrue(result.contains("toolUse"));
+    }
+
+    @Test
+    public void testCreateConnector_SystemPromptDefaultsWhenNotSet() {
+        // Arrange — a direct _predict against the auto-created model runs without an agent runner and so
+        // never sets system_prompt
+        Map<String, String> credential = new HashMap<>();
+        credential.put("access_key", "test_access_key");
+        credential.put("secret_key", "test_secret_key");
+        Connector connector = provider.createConnector("anthropic.claude-v2", credential, new HashMap<>());
+
+        // Act — validatePayload is the gate that rejects a placeholder the template left unfilled
+        Map<String, String> params = new HashMap<>(connector.getParameters());
+        params.put("body", "{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}");
+        String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
+        connector.validatePayload(payload);
+
+        // Assert
+        assertTrue(StringUtils.isJson(payload));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> system = (List<Map<String, Object>>) StringUtils.gson.fromJson(payload, Map.class).get("system");
+        assertEquals("You are a helpful assistant", system.get(0).get("text"));
+    }
+
+    @Test
+    public void testExtractFinishReason() {
+        assertEquals("max_tokens", provider.extractFinishReason(Map.of("stopReason", "max_tokens", "output", Map.of())));
+    }
+
+    @Test
+    public void testExtractFinishReasonMissingIsNull() {
+        assertNull(provider.extractFinishReason(null));
+        assertNull(provider.extractFinishReason(Map.of("output", Map.of())));
+    }
+
+    @Test
+    public void testIsEmptyReply_NoContentOrOnlyReasoning() {
+        Map<String, Object> reasoning = Map.of("reasoningContent", Map.of("reasoningText", Map.of("text", "thinking...")));
+        for (Object content : List.of(List.of(), List.of(reasoning))) {
+            Map<String, Object> response = Map
+                .of("stopReason", "max_tokens", "output", Map.of("message", Map.of("role", "assistant", "content", content)));
+            assertTrue(content.toString(), provider.isEmptyReply(response));
+        }
+        assertTrue(provider.isEmptyReply(Map.of("output", Map.of("message", Map.of("role", "assistant")))));
+    }
+
+    @Test
+    public void testIsEmptyReply_FalseForAnswerBlocksOrAMissingMessage() {
+        List<Object> toolUse = List.of(Map.of("toolUse", Map.of("toolUseId", "t1", "name", "search", "input", Map.of())));
+        List<Object> unknownBlock = List.of(Map.of("citationsContent", Map.of()));
+        for (Object content : List.of(List.of(Map.of("text", "hi")), toolUse, unknownBlock)) {
+            Map<String, Object> response = Map.of("stopReason", "end_turn", "output", Map.of("message", Map.of("content", content)));
+            assertFalse(content.toString(), provider.isEmptyReply(response));
+        }
+        assertFalse(provider.isEmptyReply(null));
+        // A missing output.message is not the usual shape (e.g. a post-process stripped it), so it's a format error
+        assertFalse(provider.isEmptyReply(Map.of("stopReason", "end_turn", "output", Map.of())));
     }
 }

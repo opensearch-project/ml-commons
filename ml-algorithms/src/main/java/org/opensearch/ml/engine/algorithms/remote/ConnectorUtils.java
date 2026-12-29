@@ -12,6 +12,7 @@ import static org.opensearch.ml.common.connector.ConnectorAction.BEDROCK;
 import static org.opensearch.ml.common.connector.ConnectorAction.COHERE;
 import static org.opensearch.ml.common.connector.ConnectorAction.OPENAI;
 import static org.opensearch.ml.common.connector.ConnectorAction.SAGEMAKER;
+import static org.opensearch.ml.common.connector.ConnectorAction.VERTEX_AI;
 import static org.opensearch.ml.common.connector.HttpConnector.RESPONSE_FILTER_FIELD;
 import static org.opensearch.ml.common.connector.MLPreProcessFunction.CONVERT_INPUT_TO_JSON_STRING;
 import static org.opensearch.ml.common.connector.MLPreProcessFunction.PROCESS_REMOTE_INFERENCE_INPUT;
@@ -33,6 +34,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.text.StringSubstitutor;
@@ -53,10 +56,12 @@ import org.opensearch.ml.common.output.model.ModelTensors;
 import org.opensearch.ml.engine.processor.ProcessorChain;
 import org.opensearch.script.ScriptService;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 
 import lombok.extern.log4j.Log4j2;
 import okhttp3.MediaType;
@@ -76,6 +81,8 @@ public class ConnectorUtils {
     private static final AwsV4HttpSigner signer;
     public static final String SKIP_VALIDATE_MISSING_PARAMETERS = "skip_validating_missing_parameters";
     public static final String BEDROCK_NOVA_MODEL = "amazon.nova-2-multimodal-embeddings-v1:0";
+    // Matches the Vertex AI API version segment, e.g. "/v1/" or "/v1beta1/", including the trailing slash.
+    private static final Pattern VERTEX_API_VERSION_PATTERN = Pattern.compile("/v1(beta\\d+)?/");
 
     static {
         signer = AwsV4HttpSigner.create();
@@ -123,7 +130,9 @@ public class ConnectorUtils {
                 if (parameters.containsKey(PROCESS_REMOTE_INFERENCE_INPUT)
                     && Boolean.parseBoolean(parameters.get(PROCESS_REMOTE_INFERENCE_INPUT))) {
                     Map<String, String> params = new HashMap<>();
-                    params.putAll(connector.getParameters());
+                    if (connector.getParameters() != null) {
+                        params.putAll(connector.getParameters());
+                    }
                     params.putAll(parameters);
                     RemoteInferencePreProcessFunction function = new RemoteInferencePreProcessFunction(
                         scriptService,
@@ -269,9 +278,9 @@ public class ConnectorUtils {
             ProcessorChain processorChain = new ProcessorChain(processorConfigs);
 
             if (responseFilter != null) {
-                // Apply filter first, then processor chain
-                Object filteredResponse = JsonPath.parse(response).read(responseFilter);
-                processedOutput = processorChain.process(filteredResponse);
+                // Apply filter first, then processor chain; fall back to full response on path miss
+                Object filteredResponse = tryReadResponseFilter(response, responseFilter);
+                processedOutput = processorChain.process(filteredResponse != null ? filteredResponse : response);
             } else {
                 // Apply processor chain to whole response
                 processedOutput = processorChain.process(response);
@@ -284,8 +293,8 @@ public class ConnectorUtils {
             if (responseFilter == null) {
                 connector.parseResponse(response, modelTensors, scriptReturnModelTensor);
             } else {
-                Object filteredResponse = JsonPath.parse(response).read(responseFilter);
-                connector.parseResponse(filteredResponse, modelTensors, scriptReturnModelTensor);
+                Object filteredResponse = tryReadResponseFilter(response, responseFilter);
+                connector.parseResponse(filteredResponse != null ? filteredResponse : response, modelTensors, scriptReturnModelTensor);
             }
         }
         return ModelTensors.builder().mlModelTensors(modelTensors).build();
@@ -338,7 +347,8 @@ public class ConnectorUtils {
 
     public static SdkHttpFullRequest buildSdkRequest(
         String action,
-        Connector connector,
+        URI endpoint,
+        Map<String, String> headers,
         Map<String, String> parameters,
         String payload,
         SdkHttpMethod method
@@ -357,26 +367,13 @@ public class ConnectorUtils {
             log.error("Content length is 0. Aborting request to remote model");
             throw new IllegalArgumentException("Content length is 0. Aborting request to remote model");
         }
-        String endpoint = connector.getActionEndpoint(action, parameters);
-        URI uri;
-        try {
-            uri = URI.create(endpoint);
-            if (uri.getHost() == null) {
-                throw new IllegalArgumentException("Invalid URI" + ". Please check if the endpoint is valid from connector.");
-            }
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Encountered error when trying to create uri from endpoint in ml connector. Please update the endpoint in connection configuration: ",
-                e
-            );
-        }
 
         SdkHttpFullRequest.Builder builder = SdkHttpFullRequest
             .builder()
             .method(method)
-            .uri(uri)
+            .uri(endpoint)
             .contentStreamProvider(requestBody.contentStreamProvider());
-        Map<String, String> headers = connector.getDecryptedHeaders();
+        validateSubstitutedHeaders(headers);
         if (headers != null) {
             for (String key : headers.keySet()) {
                 builder.putHeader(key, headers.get(key));
@@ -391,7 +388,7 @@ public class ConnectorUtils {
         return builder.build();
     }
 
-    public static Request buildOKHttpStreamingRequest(String action, Connector connector, Map<String, String> parameters, String payload) {
+    public static Request buildOKHttpStreamingRequest(URI endpoint, Map<String, String> headers, String payload) {
         okhttp3.RequestBody requestBody;
         if (payload != null) {
             requestBody = okhttp3.RequestBody.create(payload, MediaType.parse("application/json; charset=utf-8"));
@@ -399,21 +396,8 @@ public class ConnectorUtils {
             throw new IllegalArgumentException("Content length is 0. Aborting request to remote model");
         }
 
-        String endpoint = connector.getActionEndpoint(action, parameters);
-        URI uri;
-        try {
-            uri = URI.create(endpoint);
-            if (uri.getHost() == null) {
-                throw new IllegalArgumentException("Invalid URI" + ". Please check if the endpoint is valid from connector.");
-            }
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Encountered error when trying to create uri from endpoint in ml connector. Please update the endpoint in connection configuration: ",
-                e
-            );
-        }
         Request.Builder requestBuilder = new Request.Builder();
-        Map<String, String> headers = connector.getDecryptedHeaders();
+        validateSubstitutedHeaders(headers);
         if (headers != null) {
             for (String key : headers.keySet()) {
                 requestBuilder.addHeader(key, headers.get(key));
@@ -424,7 +408,7 @@ public class ConnectorUtils {
         requestBuilder.addHeader("Accept-Encoding", "");
         requestBuilder.addHeader("Accept", "text/event-stream");
         requestBuilder.addHeader("Cache-Control", "no-cache");
-        requestBuilder.url(endpoint);
+        requestBuilder.url(endpoint.toString());
         requestBuilder.post(requestBody);
         Request request = requestBuilder.build();
 
@@ -440,8 +424,7 @@ public class ConnectorUtils {
 
         // Apply parameter substitution only if needed
         if (!parameters.isEmpty()) {
-            StringSubstitutor substitutor = new StringSubstitutor(parameters, "${parameters.", "}");
-            predictEndpoint = substitutor.replace(predictEndpoint);
+            predictEndpoint = Connector.substituteParameters(predictEndpoint, parameters);
         }
 
         boolean isCancelAction = actionType == CANCEL_BATCH_PREDICT;
@@ -469,6 +452,22 @@ public class ConnectorUtils {
                     : predictEndpoint + "/${parameters.processedJobArn}";
                 method = isCancelAction ? "POST" : "GET";
                 break;
+            case VERTEX_AI:
+                // Vertex batch responses carry a full resource name
+                // (projects/<num>/locations/<loc>/batchPredictionJobs/<id>). Status/cancel are
+                // addressed as {host}/<version>/{name}[:cancel], so build from the endpoint's base
+                // URL. Vertex publishes batchPredictionJobs under both /v1/ and /v1beta1/ (more
+                // generally /v1beta<N>/), so match either version segment.
+                Matcher vertexVersionMatcher = VERTEX_API_VERSION_PATTERN.matcher(predictEndpoint);
+                if (!vertexVersionMatcher.find()) {
+                    throw new IllegalArgumentException(
+                        "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment to derive the status/cancel URL"
+                    );
+                }
+                String vertexBaseUrl = predictEndpoint.substring(0, vertexVersionMatcher.end());
+                url = isCancelAction ? vertexBaseUrl + "${parameters.name}:cancel" : vertexBaseUrl + "${parameters.name}";
+                method = isCancelAction ? "POST" : "GET";
+                break;
             default:
                 String errorMessage = isCancelAction
                     ? "Please configure the action type to cancel the batch job in the connector"
@@ -484,6 +483,17 @@ public class ConnectorUtils {
             .requestBody(requestBody)
             .headers(batchPredictAction.get().getHeaders())
             .build();
+    }
+
+    // Returns null when the path is absent so callers can fall back to the full response.
+    // Needed for tool-use responses (e.g. Bedrock Converse) where content[0].toolUse replaces content[0].text.
+    private static Object tryReadResponseFilter(String response, String responseFilter) {
+        try {
+            return JsonPath.parse(response).read(responseFilter);
+        } catch (PathNotFoundException e) {
+            log.debug("response_filter path '{}' not found in response, using full response", responseFilter);
+            return null;
+        }
     }
 
     private static String cleanPayloadIfNeeded(String payload, Map<String, String> parameters) {
@@ -525,6 +535,40 @@ public class ConnectorUtils {
 
         if (element != null && element.isJsonNull()) {
             parent.remove(fieldName);
+        }
+    }
+
+    @VisibleForTesting
+    static void validateSubstitutedHeaders(Map<String, String> headers) {
+        if (headers == null)
+            return;
+
+        int totalSize = 0;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String value = entry.getValue();
+            if (value == null)
+                continue;
+
+            // Check for header injection
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if ((c < 0x20 && c != '\t') || c == 0x7F) {
+                    throw new IllegalArgumentException("Header value contains invalid control character");
+                }
+            }
+
+            // Check per-header size (key + value)
+            int headerSize = entry.getKey().length() + value.length();
+            if (headerSize > 8192) {
+                throw new IllegalArgumentException("Header size (key + value) exceeds 8KB limit");
+            }
+
+            totalSize += headerSize;
+        }
+
+        // Check total size
+        if (totalSize > 65536) {
+            throw new IllegalArgumentException("Total headers size (key + value) exceeds 64KB limit");
         }
     }
 }

@@ -13,6 +13,7 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_FINISH_RE
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_FINISH_REASON_TOOL_USE;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_RESPONSE_EXCLUDE_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_RESPONSE_FILTER;
+import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOKEN_USAGE_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_PATH;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_TOOL_INPUT;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.TOOL_CALLS_TOOL_NAME;
@@ -26,12 +27,15 @@ import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.CHAT_H
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.INTERACTION_TEMPLATE_TOOL_RESPONSE;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.opensearch.core.common.util.CollectionUtils;
+import org.opensearch.ml.common.agent.TokenUsage;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.utils.StringUtils;
+import org.opensearch.ml.engine.algorithms.agent.AgentUtils;
 
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
@@ -85,6 +89,9 @@ public class GeminiV1BetaGenerateContentFunctionCalling implements FunctionCalli
         // TODO: Once tool call detection is refactored into FunctionCalling interface (see AgentUtils.java:434),
         // this parameter may need to be removed or repurposed since it's not used for Gemini.
         params.put(LLM_FINISH_REASON_TOOL_USE, "N/A");
+
+        // Token usage tracking paths
+        params.put(TOKEN_USAGE_PATH, "$.usageMetadata");
     }
 
     @Override
@@ -107,8 +114,15 @@ public class GeminiV1BetaGenerateContentFunctionCalling implements FunctionCalli
             return output;
         }
         for (Object call : functionCalls) {
+            // The provider's parser skips a call without a name too, so tool results stay aligned with their calls.
+            if (!(call instanceof Map<?, ?> callMap) || !(callMap.get(NAME) instanceof String name) || name.isBlank()) {
+                log.warn("Skipping a Gemini functionCall that has no function name");
+                continue;
+            }
             String toolName = JsonPath.read(call, NAME);
-            String toolInput = StringUtils.toJson(JsonPath.read(call, INPUT));
+            // Gemini omits args for a function without parameters; the provider's parser reads that as {} too.
+            Object args = callMap.get(INPUT);
+            String toolInput = args == null ? "{}" : StringUtils.toJson(args);
             String toolCallId = JsonPath.read(call, ID_PATH);
             output.add(Map.of("tool_name", toolName, "tool_input", toolInput, "tool_call_id", toolCallId));
         }
@@ -181,5 +195,101 @@ public class GeminiV1BetaGenerateContentFunctionCalling implements FunctionCalli
             log.error("Failed to filter out to only first tool call", e);
             return dataAsMap;
         }
+    }
+
+    @Override
+    public TokenUsage extractTokenUsage(Map<String, ?> llmResponseDataAsMap) {
+        if (llmResponseDataAsMap == null) {
+            return null;
+        }
+
+        try {
+            Object usageMetadataObj = llmResponseDataAsMap.get("usageMetadata");
+            if (!(usageMetadataObj instanceof Map)) {
+                return null;
+            }
+
+            Map<String, Object> usageMap = (Map<String, Object>) usageMetadataObj;
+
+            return TokenUsage
+                .builder()
+                .inputTokens(AgentUtils.getLongValue(usageMap, "promptTokenCount"))
+                .outputTokens(AgentUtils.getLongValue(usageMap, "candidatesTokenCount"))
+                .totalTokens(AgentUtils.getLongValue(usageMap, "totalTokenCount"))
+                .cacheReadInputTokens(AgentUtils.getLongValue(usageMap, "cachedContentInputTokenCount"))
+                .reasoningTokens(AgentUtils.getLongValue(usageMap, "thoughtsTokenCount"))
+                .build();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    public boolean supportsForcedToolCall() {
+        return true;
+    }
+
+    @Override
+    public String forcedToolConfigs(String toolName, String toolDescription, Map<String, Object> inputSchema) {
+        Map<String, Object> declaration = new LinkedHashMap<>();
+        declaration.put("name", toolName);
+        declaration.put("description", toolDescription);
+        declaration.put("parameters", geminiSchema(inputSchema));
+        Map<String, Object> callingConfig = Map.of("mode", "ANY", "allowedFunctionNames", List.of(toolName));
+        return ", \"tools\": [{\"functionDeclarations\": ["
+            + StringUtils.toJson(declaration)
+            + "]}], \"toolConfig\": {\"functionCallingConfig\": "
+            + StringUtils.toJson(callingConfig)
+            + "}";
+    }
+
+    /**
+     * Adapt a JSON Schema to Gemini's function-declaration subset, which allows {@code enum} only on a
+     * STRING and requires a {@code type}: an enum of numbers or booleans, or one with no declared type,
+     * becomes a string enum of the members' text. A caller mapping the fill back to its schema must accept
+     * the text form of such a member.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> geminiSchema(Map<String, Object> schema) {
+        Map<String, Object> out = new LinkedHashMap<>(schema);
+        Object enumValues = schema.get("enum");
+        if (enumValues instanceof List) {
+            List<?> members = (List<?>) enumValues;
+            if (!"string".equals(schema.get("type")) || !members.stream().allMatch(m -> m instanceof String)) {
+                List<String> text = new ArrayList<>();
+                for (Object member : members) {
+                    text.add(String.valueOf(member));
+                }
+                out.put("type", "string");
+                out.put("enum", text);
+            }
+        }
+        Object properties = schema.get("properties");
+        if (properties instanceof Map) {
+            Map<String, Object> adapted = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> entry : ((Map<String, Object>) properties).entrySet()) {
+                Object value = entry.getValue();
+                adapted.put(entry.getKey(), value instanceof Map ? geminiSchema((Map<String, Object>) value) : value);
+            }
+            out.put("properties", adapted);
+        }
+        return out;
+    }
+
+    @Override
+    public String extractForcedToolInput(ModelTensorOutput modelTensorOutput, String toolName) {
+        Map<String, ?> dataAsMap = modelTensorOutput.getMlModelOutputs().get(0).getMlModelTensors().get(0).getDataAsMap();
+        List<?> functionCalls;
+        try {
+            functionCalls = JsonPath.read(dataAsMap, CALL_PATH);
+        } catch (PathNotFoundException e) {
+            return null;
+        }
+        for (Object call : functionCalls) {
+            if (call instanceof Map && toolName.equals(((Map<?, ?>) call).get(NAME))) {
+                return StringUtils.toJson(((Map<?, ?>) call).get(INPUT));
+            }
+        }
+        return null;
     }
 }

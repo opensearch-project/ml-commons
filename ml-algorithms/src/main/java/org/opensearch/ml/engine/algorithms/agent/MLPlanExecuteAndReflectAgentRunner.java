@@ -5,6 +5,7 @@
 
 package org.opensearch.ml.engine.algorithms.agent;
 
+import static org.opensearch.ml.common.CommonValue.AGENT_ID_LOG_FIELD;
 import static org.opensearch.ml.common.CommonValue.ENDPOINT_FIELD;
 import static org.opensearch.ml.common.MLTask.STATE_FIELD;
 import static org.opensearch.ml.common.MLTask.TASK_ID_FIELD;
@@ -14,6 +15,7 @@ import static org.opensearch.ml.common.conversation.ConversationalIndexConstants
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MEMORY_CONTAINER_ID_FIELD;
 import static org.opensearch.ml.common.utils.MLTaskUtils.updateMLTaskDirectly;
 import static org.opensearch.ml.common.utils.StringUtils.isJson;
+import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_INTERFACE_ANTHROPIC_V1_MESSAGES;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_INTERFACE_BEDROCK_CONVERSE_CLAUDE;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_INTERFACE_BEDROCK_CONVERSE_DEEPSEEK_R1;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.LLM_INTERFACE_OPENAI_V1_CHAT_COMPLETIONS;
@@ -22,9 +24,11 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.MEMORY_CONFIG
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.cleanUpResource;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createMemoryParams;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.createTools;
+import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.extractStatusCode;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getCurrentDateTime;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMcpToolSpecs;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMlToolSpecs;
+import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.logModelInvocationFailure;
 import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.sanitizeForLogging;
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.INTERACTIONS;
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.LLM_INTERFACE;
@@ -32,14 +36,15 @@ import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.MAX_IT
 import static org.opensearch.ml.engine.algorithms.agent.MLChatAgentRunner.saveTraceData;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_PLANNER_PROMPT;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_PLANNER_PROMPT_TEMPLATE;
+import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_PLANNER_SYSTEM_PROMPT_PREFIX;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_PLANNER_WITH_HISTORY_PROMPT_TEMPLATE;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_REFLECT_PROMPT;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.DEFAULT_REFLECT_PROMPT_TEMPLATE;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.EXECUTOR_RESPONSIBILITY;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.FINAL_RESULT_RESPONSE_INSTRUCTIONS;
 import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.MAX_STEP_SUMMARY_PER_SYSTEM_PROMPT;
-import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.PLANNER_RESPONSIBILITY;
-import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT;
+import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.getCorePlanningInstructions;
+import static org.opensearch.ml.engine.algorithms.agent.PromptTemplate.getPlanExecuteReflectResponseFormat;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -55,12 +60,14 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLMemoryType;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.agent.LLMSpec;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLToolSpec;
+import org.opensearch.ml.common.agent.TokenUsage;
 import org.opensearch.ml.common.contextmanager.ContextManagerContext;
 import org.opensearch.ml.common.conversation.Interaction;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
@@ -81,6 +88,8 @@ import org.opensearch.ml.common.transport.prediction.MLPredictionTaskRequest;
 import org.opensearch.ml.common.utils.StringUtils;
 import org.opensearch.ml.engine.agents.AgentContextUtil;
 import org.opensearch.ml.engine.encryptor.Encryptor;
+import org.opensearch.ml.engine.function_calling.FunctionCalling;
+import org.opensearch.ml.engine.function_calling.FunctionCallingFactory;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.transport.TransportChannel;
 import org.opensearch.transport.client.Client;
@@ -115,8 +124,8 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
     private String plannerWithHistoryPromptTemplate;
 
     @VisibleForTesting
-    static final String DEFAULT_PLANNER_SYSTEM_PROMPT = PLANNER_RESPONSIBILITY + PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT
-        + FINAL_RESULT_RESPONSE_INSTRUCTIONS;
+    static final String DEFAULT_PLANNER_SYSTEM_PROMPT = DEFAULT_PLANNER_SYSTEM_PROMPT_PREFIX + getCorePlanningInstructions()
+        + getPlanExecuteReflectResponseFormat() + FINAL_RESULT_RESPONSE_INSTRUCTIONS;
 
     @VisibleForTesting
     static final String DEFAULT_EXECUTOR_SYSTEM_PROMPT = EXECUTOR_RESPONSIBILITY;
@@ -136,6 +145,9 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
     public static final String PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT_FIELD = "plan_execute_reflect_response_format";
     public static final String PROMPT_TEMPLATE_FIELD = "prompt_template";
     public static final String SYSTEM_PROMPT_FIELD = "system_prompt";
+    public static final String RESULT_EXPAND_OVERRIDE = "result_expand_and_override";
+    public static final String IMPORTANT_RULES_EXPAND = "important_rules_expand";
+    public static final String PLANNER_SYSTEM_PROMPT_PREFIX = "planner_system_prompt_prefix";
     public static final String QUESTION_FIELD = "question";
     public static final String MEMORY_ID_FIELD = "memory_id";
     public static final String PARENT_INTERACTION_ID_FIELD = "parent_interaction_id";
@@ -206,11 +218,58 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         String dateFormat = params.get(DATETIME_FORMAT_FIELD);
         String currentDateTime = injectDate ? getCurrentDateTime(dateFormat) : "";
 
-        String plannerSystemPrompt = params.getOrDefault(SYSTEM_PROMPT_FIELD, DEFAULT_PLANNER_SYSTEM_PROMPT);
+        String template = this.plannerPromptTemplate;
         if (injectDate) {
-            plannerSystemPrompt = String.format("%s\n\n%s", plannerSystemPrompt, currentDateTime);
+            template = template + "\n\n" + currentDateTime;
         }
-        params.put(SYSTEM_PROMPT_FIELD, plannerSystemPrompt);
+        params.put(PROMPT_TEMPLATE_FIELD, template);
+
+        String clientBusinessPrompt = params.get(SYSTEM_PROMPT_FIELD);
+
+        if (clientBusinessPrompt != null && !clientBusinessPrompt.isEmpty()) { // Replace the whole prompt if client specifies system prompt
+                                                                               // template
+            params.put(SYSTEM_PROMPT_FIELD, clientBusinessPrompt);
+        } else { // Using the default system prompt template if client does not specify.
+            params.put(SYSTEM_PROMPT_FIELD, DEFAULT_PLANNER_SYSTEM_PROMPT);
+        }
+
+        String resultExpandOverride = params.get(RESULT_EXPAND_OVERRIDE);
+        String importantRulesExpand = params.get(IMPORTANT_RULES_EXPAND);
+        String plannerSystemPromptPrefix = params.get(PLANNER_SYSTEM_PROMPT_PREFIX);
+
+        // Append / mutate the system prompt through these 3 parameters: plannerSystemPromptPrefix, resultExpandOverride and
+        // importantRulesExpand
+        boolean hasPlannerSystemPromptPrefix = plannerSystemPromptPrefix != null && !plannerSystemPromptPrefix.isEmpty();
+        boolean hasResultExpandOverride = resultExpandOverride != null && !resultExpandOverride.isEmpty();
+        boolean hasImportantRulesExpand = importantRulesExpand != null && !importantRulesExpand.isEmpty();
+        long providedCount = (hasPlannerSystemPromptPrefix ? 1 : 0) + (hasResultExpandOverride ? 1 : 0) + (hasImportantRulesExpand ? 1 : 0);
+        if (providedCount > 0 && providedCount < 3) {
+            log
+                .warn(
+                    "Partial prompt customization params provided (missing: {}{}{}). All 3 params [planner_system_prompt_prefix, result_expand_and_override, important_rules_expand] must be set together. Using defaults for missing params.",
+                    hasPlannerSystemPromptPrefix ? "" : "planner_system_prompt_prefix ",
+                    hasResultExpandOverride ? "" : "result_expand_and_override ",
+                    hasImportantRulesExpand ? "" : "important_rules_expand"
+                );
+            StringBuilder stringBuilder = new StringBuilder();
+            stringBuilder
+                .append(hasPlannerSystemPromptPrefix ? plannerSystemPromptPrefix : DEFAULT_PLANNER_SYSTEM_PROMPT_PREFIX)
+                .append("\n");
+            stringBuilder.append(getCorePlanningInstructions()).append("\n");
+            stringBuilder.append(getPlanExecuteReflectResponseFormat(resultExpandOverride, importantRulesExpand));
+            String finalPlannerPrompt = stringBuilder.toString();
+
+            params.put(SYSTEM_PROMPT_FIELD, finalPlannerPrompt);
+        }
+        if (hasPlannerSystemPromptPrefix && hasResultExpandOverride && hasImportantRulesExpand) {
+            StringBuilder stringBuilder = new StringBuilder();
+            stringBuilder.append(plannerSystemPromptPrefix).append("\n");
+            stringBuilder.append(getCorePlanningInstructions()).append("\n");
+            stringBuilder.append(getPlanExecuteReflectResponseFormat(resultExpandOverride, importantRulesExpand));
+            String finalPlannerPrompt = stringBuilder.toString();
+
+            params.put(SYSTEM_PROMPT_FIELD, finalPlannerPrompt);
+        }
 
         String executorSystemPrompt = params.getOrDefault(EXECUTOR_SYSTEM_PROMPT_FIELD, DEFAULT_EXECUTOR_SYSTEM_PROMPT);
         if (injectDate) {
@@ -240,7 +299,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
             this.plannerWithHistoryPromptTemplate = params.get(PLANNER_WITH_HISTORY_TEMPLATE_FIELD);
         }
 
-        params.put(PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT_FIELD, PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT);
+        params.put(PLAN_EXECUTE_REFLECT_RESPONSE_FORMAT_FIELD, getPlanExecuteReflectResponseFormat());
 
         params.put(NO_ESCAPE_PARAMS_FIELD, DEFAULT_NO_ESCAPE_PARAMS);
 
@@ -251,6 +310,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                 case LLM_INTERFACE_BEDROCK_CONVERSE_CLAUDE, LLM_INTERFACE_BEDROCK_CONVERSE_DEEPSEEK_R1 ->
                     "$.output.message.content[0].text";
                 case LLM_INTERFACE_OPENAI_V1_CHAT_COMPLETIONS -> "$.choices[0].message.content";
+                case LLM_INTERFACE_ANTHROPIC_V1_MESSAGES -> "$.content[0].text";
                 default -> throw new MLException(String.format("Unsupported llm interface: %s", llmInterface));
             };
 
@@ -297,9 +357,40 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         // planner prompt for the first call
         usePlannerPromptTemplate(allParams);
 
+        // Token tracking: resolve model metadata, then proceed with memory setup and execution.
+        String llmModelId = mlAgent.getLlm().getModelId();
+        String tenantId = allParams.get(TENANT_ID_FIELD);
+        AgentTokenTracker tokenTracker = new AgentTokenTracker();
+
+        // Create FunctionCalling for token usage extraction only.
+        // Do NOT call configure() — that adds tool_configs, tool_template, etc. to allParams
+        // which would break the planner LLM request (PER planner doesn't use native function calling).
+        String llmInterface = allParams.get(MLChatAgentRunner.LLM_INTERFACE);
+        FunctionCalling functionCalling = FunctionCallingFactory.create(llmInterface);
+
+        // getModelMetadata always calls onResponse (falls back to modelId on failure),
+        // but we handle onFailure defensively in case the contract changes.
+        AgentUtils.getModelMetadata(llmModelId, tenantId, sdkClient, client, xContentRegistry, ActionListener.wrap(metadata -> {
+            tokenTracker.setModelMetadata(llmModelId, metadata[0], metadata[1]);
+            setupMemoryAndRun(mlAgent, apiParams, allParams, listener, tokenTracker, functionCalling);
+        }, e -> {
+            log.debug("Failed to resolve model metadata for token tracking, proceeding with model ID as fallback", e);
+            tokenTracker.setModelMetadata(llmModelId, llmModelId, llmModelId);
+            setupMemoryAndRun(mlAgent, apiParams, allParams, listener, tokenTracker, functionCalling);
+        }));
+    }
+
+    private void setupMemoryAndRun(
+        MLAgent mlAgent,
+        Map<String, String> apiParams,
+        Map<String, String> allParams,
+        ActionListener<Object> listener,
+        AgentTokenTracker tokenTracker,
+        FunctionCalling functionCalling
+    ) {
         if (mlAgent.getMemory() == null || memoryFactoryMap == null || memoryFactoryMap.isEmpty()) {
             List<String> completedSteps = new ArrayList<>();
-            setToolsAndRunAgent(mlAgent, allParams, completedSteps, null, null, listener);
+            setToolsAndRunAgent(mlAgent, allParams, completedSteps, null, null, listener, tokenTracker, functionCalling);
             return;
         }
 
@@ -355,9 +446,15 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                     usePlannerWithHistoryPromptTemplate(allParams);
                 }
 
-                setToolsAndRunAgent(mlAgent, allParams, completedSteps, memory, memory.getId(), listener);
+                setToolsAndRunAgent(mlAgent, allParams, completedSteps, memory, memory.getId(), listener, tokenTracker, functionCalling);
             }, e -> {
-                log.error("Failed to get chat history", e);
+                log
+                    .error(
+                        "Failed to get chat history. agentId={}, tenantId={}",
+                        allParams.get(AGENT_ID_LOG_FIELD),
+                        mlAgent.getTenantId(),
+                        e
+                    );
                 listener.onFailure(e);
             }));
         }, listener::onFailure));
@@ -369,7 +466,9 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         List<String> completedSteps,
         Memory memory,
         String conversationId,
-        ActionListener<Object> finalListener
+        ActionListener<Object> finalListener,
+        AgentTokenTracker tokenTracker,
+        FunctionCalling functionCalling
     ) {
         List<MLToolSpec> toolSpecs = getMlToolSpecs(mlAgent, allParams);
 
@@ -382,7 +481,18 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
 
             AtomicInteger traceNumber = new AtomicInteger(0);
 
-            executePlanningLoop(mlAgent.getLlm(), allParams, completedSteps, memory, conversationId, 0, traceNumber, finalListener);
+            executePlanningLoop(
+                mlAgent.getLlm(),
+                allParams,
+                completedSteps,
+                memory,
+                conversationId,
+                0,
+                traceNumber,
+                finalListener,
+                functionCalling,
+                tokenTracker
+            );
         };
 
         // Fetch MCP tools and handle both success and failure cases
@@ -403,13 +513,24 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         String conversationId,
         int stepsExecuted,
         AtomicInteger traceNumber,
-        ActionListener<Object> finalListener
+        ActionListener<Object> finalListener,
+        FunctionCalling functionCalling,
+        AgentTokenTracker tokenTracker
     ) {
         int maxSteps = Integer.parseInt(allParams.getOrDefault(MAX_STEPS_EXECUTED_FIELD, DEFAULT_MAX_STEPS_EXECUTED));
         String parentInteractionId = allParams.get(MLAgentExecutor.PARENT_INTERACTION_ID);
 
         if (stepsExecuted >= maxSteps) {
-            handleMaxStepsReached(llm, allParams, completedSteps, memory, parentInteractionId, finalListener);
+            handleMaxStepsReached(
+                llm,
+                allParams,
+                completedSteps,
+                memory,
+                parentInteractionId,
+                finalListener,
+                functionCalling,
+                tokenTracker
+            );
             return;
         }
         MLPredictionTaskRequest request;
@@ -461,10 +582,30 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
 
         planListener.whenComplete(llmOutput -> {
             ModelTensorOutput modelTensorOutput = (ModelTensorOutput) llmOutput.getOutput();
+
+            // Extract token usage from planner LLM response
+            if (functionCalling != null) {
+                try {
+                    Map<String, ?> dataAsMap = modelTensorOutput
+                        .getMlModelOutputs()
+                        .getFirst()
+                        .getMlModelTensors()
+                        .getFirst()
+                        .getDataAsMap();
+                    TokenUsage usage = functionCalling.extractTokenUsage(dataAsMap);
+                    if (usage != null) {
+                        tokenTracker.recordTurn(llm.getModelId(), usage);
+                    }
+                } catch (Exception e) {
+                    log.debug("Failed to extract token usage from planner LLM response", e);
+                }
+            }
+
             Map<String, Object> parseLLMOutput = parseLLMOutput(allParams, modelTensorOutput);
 
             if (parseLLMOutput.get(RESULT_FIELD) != null) {
                 String finalResult = (String) parseLLMOutput.get(RESULT_FIELD);
+                boolean includeTokenUsage = Boolean.parseBoolean(allParams.getOrDefault(AgentUtils.INCLUDE_TOKEN_USAGE, "false"));
                 saveAndReturnFinalResult(
                     memory,
                     parentInteractionId,
@@ -472,7 +613,10 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                     allParams.get(EXECUTOR_AGENT_PARENT_INTERACTION_ID_FIELD),
                     finalResult,
                     null,
-                    finalListener
+                    finalListener,
+                    tokenTracker,
+                    allParams.get(TENANT_ID_FIELD),
+                    includeTokenUsage
                 );
             } else {
                 List<String> steps = (List<String>) parseLLMOutput.get(STEPS_FIELD);
@@ -502,6 +646,8 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                 if (allParams.containsKey(MEMORY_CONFIGURATION_FIELD)) {
                     reactParams.put(MEMORY_CONFIGURATION_FIELD, allParams.get(MEMORY_CONFIGURATION_FIELD));
                 }
+                // Mark sub-agent so its token tracker suppresses logging (parent logs merged totals)
+                reactParams.put(AgentTokenTracker.IS_SUB_AGENT_FIELD, "true");
 
                 AgentMLInput agentInput = AgentMLInput
                     .AgentMLInputBuilder()
@@ -530,6 +676,13 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                                 break;
                             case PARENT_INTERACTION_ID_FIELD:
                                 results.put(PARENT_INTERACTION_ID_FIELD, tensor.getResult());
+                                break;
+                            case AgentTokenTracker.TOKEN_USAGE:
+                                if (tensor.getDataAsMap() != null) {
+                                    @SuppressWarnings("unchecked")
+                                    Map<String, Object> tokenData = (Map<String, Object>) tensor.getDataAsMap();
+                                    tokenTracker.mergeSubAgentUsage(tokenData);
+                                }
                                 break;
                             default:
                                 String stepResult = parseTensorDataMap(tensor);
@@ -617,15 +770,38 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                         conversationId,
                         stepsExecuted + 1,
                         traceNumber,
-                        finalListener
+                        finalListener,
+                        functionCalling,
+                        tokenTracker
                     );
                 }, e -> {
-                    log.error("Failed to execute ReAct agent", e);
+                    String tenantIdLog = allParams.get(TENANT_ID_FIELD);
+                    log
+                        .error(
+                            "Failed to execute ReAct agent. agentId={}, tenantId={}",
+                            allParams.get(CommonValue.AGENT_ID_LOG_FIELD),
+                            tenantIdLog,
+                            e
+                        );
                     finalListener.onFailure(e);
                 }));
             }
         }, e -> {
-            log.error("Failed to run deep research agent", e);
+            log
+                .error(
+                    "Failed to invoke model in agent. modelId={}, agentId={}, tenantId={}, statusCode={}",
+                    llm.getModelId(),
+                    allParams.get(AGENT_ID_LOG_FIELD),
+                    allParams.get(TENANT_ID_FIELD),
+                    extractStatusCode(e),
+                    e
+                );
+            logModelInvocationFailure(
+                llm.getModelId(),
+                allParams.get(AGENT_ID_LOG_FIELD),
+                allParams.get(TENANT_ID_FIELD),
+                extractStatusCode(e)
+            );
             finalListener.onFailure(e);
         });
 
@@ -757,7 +933,10 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         String reactParentInteractionId,
         String finalResult,
         String input,
-        ActionListener<Object> finalListener
+        ActionListener<Object> finalListener,
+        AgentTokenTracker tokenTracker,
+        String tenantId,
+        boolean includeTokenUsage
     ) {
         if (memory != null) {
             Map<String, Object> updateContent = new HashMap<>();
@@ -783,6 +962,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                             )
                             .build()
                     );
+                AgentUtils.addTokenUsageTensor(finalModelTensors, tokenTracker, tenantId, includeTokenUsage);
                 finalListener.onResponse(ModelTensorOutput.builder().mlModelOutputs(finalModelTensors).build());
             }, e -> {
                 log.error("Failed to update interaction with final result", e);
@@ -804,6 +984,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                         )
                         .build()
                 );
+            AgentUtils.addTokenUsageTensor(finalModelTensors, tokenTracker, tenantId, includeTokenUsage);
             finalListener.onResponse(ModelTensorOutput.builder().mlModelOutputs(finalModelTensors).build());
         }
     }
@@ -849,11 +1030,14 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         List<String> completedSteps,
         Memory memory,
         String parentInteractionId,
-        ActionListener<Object> finalListener
+        ActionListener<Object> finalListener,
+        FunctionCalling functionCalling,
+        AgentTokenTracker tokenTracker
     ) {
         int maxSteps = Integer.parseInt(allParams.getOrDefault(MAX_STEPS_EXECUTED_FIELD, DEFAULT_MAX_STEPS_EXECUTED));
         log.info("[SUMMARY] Max steps reached. Completed steps: {}", completedSteps.size());
 
+        boolean includeTokenUsage = Boolean.parseBoolean(allParams.getOrDefault(AgentUtils.INCLUDE_TOKEN_USAGE, "false"));
         ActionListener<String> responseListener = ActionListener.wrap(response -> {
             saveAndReturnFinalResult(
                 memory,
@@ -862,11 +1046,14 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                 allParams.get(EXECUTOR_AGENT_PARENT_INTERACTION_ID_FIELD),
                 response,
                 null,
-                finalListener
+                finalListener,
+                tokenTracker,
+                allParams.get(TENANT_ID_FIELD),
+                includeTokenUsage
             );
         }, finalListener::onFailure);
 
-        generateSummary(llm, completedSteps, allParams, ActionListener.wrap(summary -> {
+        generateSummary(llm, completedSteps, allParams, functionCalling, tokenTracker, ActionListener.wrap(summary -> {
             log.info("Summary generated successfully");
             responseListener
                 .onResponse(
@@ -893,6 +1080,8 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         LLMSpec llmSpec,
         List<String> completedSteps,
         Map<String, String> allParams,
+        FunctionCalling functionCalling,
+        AgentTokenTracker tokenTracker,
         ActionListener<String> listener
     ) {
         if (completedSteps == null || completedSteps.isEmpty()) {
@@ -927,6 +1116,24 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
             );
 
             client.execute(MLPredictionTaskAction.INSTANCE, request, ActionListener.wrap(response -> {
+                // Extract token usage from summary LLM call
+                if (tokenTracker != null && functionCalling != null) {
+                    try {
+                        ModelTensorOutput tmpOutput = (ModelTensorOutput) response.getOutput();
+                        if (tmpOutput != null && tmpOutput.getMlModelOutputs() != null && !tmpOutput.getMlModelOutputs().isEmpty()) {
+                            Map<String, ?> dataAsMap = tmpOutput.getMlModelOutputs().get(0).getMlModelTensors().get(0).getDataAsMap();
+                            if (dataAsMap != null) {
+                                TokenUsage usage = functionCalling.extractTokenUsage(dataAsMap);
+                                if (usage != null) {
+                                    tokenTracker.recordTurn(llmSpec.getModelId(), usage);
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        log.debug("Failed to extract token usage from summary generation", e);
+                    }
+                }
+
                 String summary = extractSummaryFromResponse(response, summaryParams);
                 if (summary == null || summary.trim().isEmpty()) {
                     log.error("Extracted summary is empty");
@@ -934,7 +1141,24 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                     return;
                 }
                 listener.onResponse(summary);
-            }, listener::onFailure));
+            }, e -> {
+                log
+                    .error(
+                        "Failed to invoke model in agent. modelId={}, agentId={}, tenantId={}, statusCode={}",
+                        llmSpec.getModelId(),
+                        summaryParams.get(AGENT_ID_LOG_FIELD),
+                        summaryParams.get(TENANT_ID_FIELD),
+                        extractStatusCode(e),
+                        e
+                    );
+                logModelInvocationFailure(
+                    llmSpec.getModelId(),
+                    summaryParams.get(AGENT_ID_LOG_FIELD),
+                    summaryParams.get(TENANT_ID_FIELD),
+                    extractStatusCode(e)
+                );
+                listener.onFailure(e);
+            }));
         } catch (Exception e) {
             listener.onFailure(e);
         }

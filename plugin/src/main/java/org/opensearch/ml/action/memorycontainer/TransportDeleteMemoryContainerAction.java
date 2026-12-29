@@ -10,6 +10,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_AGE
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -142,7 +143,7 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
                     }
                 }, e -> {
                     log.error("Failed to check for shared index prefix, aborting deletion for safety", e);
-                    actionListener.onFailure(new OpenSearchStatusException("Internal server error", RestStatus.INTERNAL_SERVER_ERROR));
+                    actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
                 }));
             } else {
                 // No index deletion requested, proceed with container-only deletion
@@ -158,7 +159,8 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
             }
         }, error -> {
             log.error("Failed to retrieve memory container: {} for deletion", memoryContainerId, error);
-            actionListener.onFailure(new OpenSearchStatusException("Internal server error", RestStatus.INTERNAL_SERVER_ERROR));
+            // Preserve client errors (4xx + IllegalArgumentException) with their real status; sanitize the rest to 500.
+            actionListener.onFailure(RestActionUtils.wrapAsStatusException(error));
         }));
     }
 
@@ -210,8 +212,11 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
     ) {
         if (throwable != null) {
             Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+            // The delete call does not throw when the document is absent (that surfaces as a NOT_FOUND
+            // DeleteResponse on the success path), so any throwable here is a genuine failure. Preserve its
+            // real status instead of masking every error as a misleading 404.
             log.error("Failed to delete ML Memory Container {}", memoryContainerId, cause);
-            actionListener.onFailure((new OpenSearchStatusException("Failed to find memory container", RestStatus.NOT_FOUND)));
+            actionListener.onFailure(RestActionUtils.wrapAsStatusException(cause));
         } else {
             try {
                 DeleteResponse deleteResponse = response.deleteResponse();
@@ -227,18 +232,8 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
                 // Note: Shared prefix validation already done BEFORE container deletion
                 if (deleteAllMemories || (deleteMemories != null && !deleteMemories.isEmpty())) {
                     MemoryConfiguration configuration = container.getConfiguration();
-                    if (deleteAllMemories) {
-                        deleteAllMemoryIndices(memoryContainerId, configuration, user, deleteResponse, actionListener);
-                    } else {
-                        deleteSelectiveMemoryIndices(
-                            memoryContainerId,
-                            configuration,
-                            deleteMemories,
-                            user,
-                            deleteResponse,
-                            actionListener
-                        );
-                    }
+                    Set<MemoryType> typesToDelete = deleteAllMemories ? EnumSet.allOf(MemoryType.class) : deleteMemories;
+                    deleteSelectiveMemoryIndices(memoryContainerId, configuration, typesToDelete, user, deleteResponse, actionListener);
                 } else {
                     // No index deletion requested
                     actionListener.onResponse(deleteResponse);
@@ -248,58 +243,6 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
                 actionListener.onFailure(new OpenSearchStatusException("Internal server error", RestStatus.INTERNAL_SERVER_ERROR));
             }
         }
-    }
-
-    private void deleteAllMemoryIndices(
-        String memoryContainerId,
-        MemoryConfiguration configuration,
-        User user,
-        DeleteResponse deleteResponse,
-        ActionListener<DeleteResponse> actionListener
-    ) {
-        // Don't use index pattern here to avoid delete other user's index by mistake
-        DeleteIndexRequest deleteIndexRequest = new DeleteIndexRequest(
-            configuration.getSessionIndexName(),
-            configuration.getWorkingMemoryIndexName(),
-            configuration.getLongMemoryIndexName(),
-            configuration.getLongMemoryHistoryIndexName()
-        );
-
-        log
-            .debug(
-                "Attempting to delete all memory indices for container {}: [{}, {}, {}, {}]",
-                memoryContainerId,
-                configuration.getSessionIndexName(),
-                configuration.getWorkingMemoryIndexName(),
-                configuration.getLongMemoryIndexName(),
-                configuration.getLongMemoryHistoryIndexName()
-            );
-        memoryContainerHelper.deleteIndex(configuration, deleteIndexRequest, ActionListener.wrap(r -> {
-            log
-                .info(
-                    "Delete memory container - Event: ALL_INDICES_DELETED, Container ID: {}, Indices: [{}, {}, {}, {}], User: {}, Timestamp: {}",
-                    memoryContainerId,
-                    configuration.getSessionIndexName(),
-                    configuration.getWorkingMemoryIndexName(),
-                    configuration.getLongMemoryIndexName(),
-                    configuration.getLongMemoryHistoryIndexName(),
-                    user != null ? user.getName() : "unknown",
-                    Instant.now()
-                );
-            actionListener.onResponse(deleteResponse);
-        }, e -> {
-            log
-                .error(
-                    "Failed to delete memory indices for container: {}. Indices: [{}, {}, {}, {}]",
-                    memoryContainerId,
-                    configuration.getSessionIndexName(),
-                    configuration.getWorkingMemoryIndexName(),
-                    configuration.getLongMemoryIndexName(),
-                    configuration.getLongMemoryHistoryIndexName(),
-                    e
-                );
-            actionListener.onFailure(new OpenSearchStatusException("Internal server error", RestStatus.INTERNAL_SERVER_ERROR));
-        }));
     }
 
     private void deleteSelectiveMemoryIndices(
@@ -334,19 +277,14 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
         }
 
         if (!indicesToDelete.isEmpty()) {
-            log
-                .debug(
-                    "Attempting selective deletion of memory indices for container {}: {}, requested types: {}",
-                    memoryContainerId,
-                    indicesToDelete,
-                    deleteMemories
-                );
-
+            boolean isDeleteAll = deleteMemories.containsAll(EnumSet.allOf(MemoryType.class));
             DeleteIndexRequest deleteIndexRequest = new DeleteIndexRequest(indicesToDelete.toArray(new String[0]));
             memoryContainerHelper.deleteIndex(configuration, deleteIndexRequest, ActionListener.wrap(r -> {
+                String event = isDeleteAll ? "ALL_INDICES_DELETED" : "SELECTIVE_INDICES_DELETED";
                 log
                     .info(
-                        "Delete memory container - Event: SELECTIVE_INDICES_DELETED, Container ID: {}, Indices: {}, Memory Types: {}, User: {}, Timestamp: {}",
+                        "Delete memory container - Event: {}, Container ID: {}, Indices: {}, Memory Types: {}, User: {}, Timestamp: {}",
+                        event,
                         memoryContainerId,
                         indicesToDelete,
                         deleteMemories,
@@ -356,7 +294,8 @@ public class TransportDeleteMemoryContainerAction extends HandledTransportAction
                 actionListener.onResponse(deleteResponse);
             }, e -> {
                 log.error("Failed to delete selective memory indices [{}] for container: {}.", memoryContainerId, indicesToDelete, e);
-                actionListener.onFailure(new OpenSearchStatusException("Internal server error", RestStatus.INTERNAL_SERVER_ERROR));
+                // Preserve client errors (4xx + IllegalArgumentException) with their real status; sanitize the rest to 500.
+                actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
             }));
         } else {
             log.info("No valid memory indices to delete for container: {}", memoryContainerId);

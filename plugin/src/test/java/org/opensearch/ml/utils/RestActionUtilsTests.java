@@ -23,6 +23,7 @@ import static org.opensearch.ml.utils.RestActionUtils.PARAMETER_MODEL_ID;
 import static org.opensearch.ml.utils.RestActionUtils.UI_METADATA_EXCLUDE;
 
 import java.net.InetAddress;
+import java.security.Principal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -35,6 +36,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchWrapperException;
 import org.opensearch.Version;
 import org.opensearch.action.search.SearchResponse;
@@ -309,7 +311,8 @@ public class RestActionUtilsTests extends OpenSearchTestCase {
         when(client.threadPool()).thenReturn(mock(ThreadPool.class));
         when(client.threadPool().getThreadContext()).thenReturn(threadContext);
 
-        threadContext.putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, Map.of("name", "CN=kirk,OU=client,O=client,L=test,C=de"));
+        threadContext
+            .putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, new SelfReferentialUser("CN=kirk,OU=client,O=client,L=test,C=de"));
 
         boolean isAdmin = RestActionUtils.isSuperAdminUser(clusterService, client);
         Assert.assertTrue(isAdmin);
@@ -327,10 +330,95 @@ public class RestActionUtilsTests extends OpenSearchTestCase {
             .thenReturn(Settings.builder().putList(RestActionUtils.SECURITY_AUTHCZ_ADMIN_DN, "cn=admin").build());
         when(client.threadPool()).thenReturn(mock(ThreadPool.class));
         when(client.threadPool().getThreadContext()).thenReturn(threadContext);
-        threadContext.putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, Map.of("name", "nonAdmin"));
+        threadContext.putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, new SelfReferentialUser("nonAdmin"));
 
         boolean isAdmin = RestActionUtils.isSuperAdminUser(clusterService, client);
         Assert.assertFalse(isAdmin);
+    }
+
+    // On security < 3.9 the User transient is not a Principal but a plain bean exposing getName().
+    // isSuperAdminUser must fall back to the JSON read and still resolve admin / non-admin correctly,
+    // so a backport stays version-safe. LegacyUser stands in for that bean.
+    @Test
+    public void testIsSuperAdminUser_withNonPrincipalBean_usesJsonFallback() {
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.getSettings())
+            .thenReturn(
+                Settings.builder().putList(RestActionUtils.SECURITY_AUTHCZ_ADMIN_DN, "CN=kirk,OU=client,O=client,L=test, C=de").build()
+            );
+
+        Assert.assertTrue(isSuperAdminUserFor(clusterService, new LegacyUser("CN=kirk,OU=client,O=client,L=test,C=de")));
+        Assert.assertFalse(isSuperAdminUserFor(clusterService, new LegacyUser("nonAdmin")));
+    }
+
+    /** Runs isSuperAdminUser with the given object in a fresh OPENDISTRO_SECURITY_USER transient
+     * (transients are write-once, so each call needs its own ThreadContext). */
+    private boolean isSuperAdminUserFor(ClusterService clusterService, Object userObject) {
+        Client client = mock(Client.class);
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        when(client.threadPool()).thenReturn(mock(ThreadPool.class));
+        when(client.threadPool().getThreadContext()).thenReturn(threadContext);
+        threadContext.putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, userObject);
+        return RestActionUtils.isSuperAdminUser(clusterService, client);
+    }
+
+    // A transient that is neither a Principal nor a bean with a name is malformed. isSuperAdminUser must
+    // fail loud rather than silently deciding this is not an admin on a security-relevant path.
+    @Test
+    public void testIsSuperAdminUser_withNamelessTransient_throws() {
+        ClusterService clusterService = mock(ClusterService.class);
+        Client client = mock(Client.class);
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+
+        when(clusterService.getSettings())
+            .thenReturn(Settings.builder().putList(RestActionUtils.SECURITY_AUTHCZ_ADMIN_DN, "cn=admin").build());
+        when(client.threadPool()).thenReturn(mock(ThreadPool.class));
+        when(client.threadPool().getThreadContext()).thenReturn(threadContext);
+        threadContext.putTransient(RestActionUtils.OPENDISTRO_SECURITY_USER, Map.of("foo", "bar"));
+
+        Assert.assertThrows(IllegalStateException.class, () -> RestActionUtils.isSuperAdminUser(clusterService, client));
+    }
+
+    /**
+     * A minimal stand-in for security < 3.9's {@code org.opensearch.security.user.User}: a plain bean that
+     * exposes {@code getName()} and is not a {@link Principal} (there is no {@code getPrincipal()} before
+     * 3.9). This is the shape {@code isSuperAdminUser} reads through the JSON fallback. See ml-commons #4990.
+     */
+    private static class LegacyUser {
+        private final String name;
+
+        private LegacyUser(String name) {
+            this.name = name;
+        }
+
+        public String getName() {
+            return name;
+        }
+    }
+
+    /**
+     * A minimal stand-in for the security plugin's {@code org.opensearch.security.user.User},
+     * which implements {@link Principal} and returns {@code this} from {@link #getPrincipal()}
+     * (a direct self-reference). This is the shape that the real {@code User} object has in the
+     * {@code _opendistro_security_user} thread-context transient on a security-enabled cluster,
+     * and is what {@code isSuperAdminUser} reads the name from directly. See ml-commons issue #4990.
+     */
+    private static class SelfReferentialUser implements Principal {
+        private final String name;
+
+        private SelfReferentialUser(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
+
+        // Mirrors org.opensearch.security.user.User#getPrincipal(), which returns `this`.
+        public Principal getPrincipal() {
+            return this;
+        }
     }
 
     @Test
@@ -560,5 +648,76 @@ public class RestActionUtilsTests extends OpenSearchTestCase {
         assertNull(threadContext.getHeader(MCP_HEADER_AWS_REGION));
         assertNull(threadContext.getHeader(MCP_HEADER_AWS_SERVICE_NAME));
         assertNull(threadContext.getHeader(MCP_HEADER_OPENSEARCH_URL));
+    }
+
+    @Test
+    public void testWrapAsStatusException_PreservesOpenSearchStatusException() {
+        // A status-carrying exception (e.g. a 404) must be forwarded unchanged so the client sees its real status.
+        org.opensearch.OpenSearchStatusException original = new org.opensearch.OpenSearchStatusException(
+            "container not found",
+            RestStatus.NOT_FOUND
+        );
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertSame(original, wrapped);
+        assertEquals(RestStatus.NOT_FOUND, ExceptionsHelper.status(wrapped));
+    }
+
+    @Test
+    public void testWrapAsStatusException_PreservesIllegalArgumentAsBadRequest() {
+        // IllegalArgumentException maps to 400 in the REST layer, so it is forwarded rather than masked as 500.
+        IllegalArgumentException original = new IllegalArgumentException("bad input");
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertSame(original, wrapped);
+        assertEquals(RestStatus.BAD_REQUEST, ExceptionsHelper.status(wrapped));
+    }
+
+    @Test
+    public void testWrapAsStatusException_MasksUnexpectedExceptionAsSanitized500() {
+        // A genuinely unexpected exception must be replaced with a sanitized 500 that leaks no internal detail.
+        Exception original = new RuntimeException("connection reset by peer at 10.0.0.5:9300");
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertTrue(wrapped instanceof org.opensearch.OpenSearchStatusException);
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ExceptionsHelper.status(wrapped));
+        assertEquals("Internal server error", wrapped.getMessage());
+        assertFalse(wrapped.getMessage().contains("10.0.0.5"));
+    }
+
+    @Test
+    public void testWrapAsStatusException_PreservesIndexNotFoundAsNotFound() {
+        // IndexNotFoundException is an OpenSearchException carrying a 404 and must be preserved.
+        IndexNotFoundException original = new IndexNotFoundException("missing-index");
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertSame(original, wrapped);
+        assertEquals(RestStatus.NOT_FOUND, ExceptionsHelper.status(wrapped));
+    }
+
+    @Test
+    public void testWrapAsStatusException_PreservesConflictAsClientError() {
+        // A 4xx OpenSearchException other than 404 (e.g. 409 conflict) is a client error and must be preserved.
+        org.opensearch.OpenSearchStatusException original = new org.opensearch.OpenSearchStatusException(
+            "index prefix already in use",
+            RestStatus.CONFLICT
+        );
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertSame(original, wrapped);
+        assertEquals(RestStatus.CONFLICT, ExceptionsHelper.status(wrapped));
+    }
+
+    @Test
+    public void testWrapAsStatusException_SanitizesServerSideOpenSearchException() {
+        // A 5xx OpenSearchException is a server-side failure whose message may embed internal infrastructure
+        // detail (node addresses, shard routing). It must be sanitized to a generic 500, not forwarded, so the
+        // helper does not widen the information-disclosure surface beyond the package's 4xx-only forwarding norm.
+        org.opensearch.OpenSearchStatusException original = new org.opensearch.OpenSearchStatusException(
+            "all shards failed on node [abc123] at [10.0.0.5:9300]",
+            RestStatus.INTERNAL_SERVER_ERROR
+        );
+        Exception wrapped = RestActionUtils.wrapAsStatusException(original);
+        assertNotSame(original, wrapped);
+        assertTrue(wrapped instanceof org.opensearch.OpenSearchStatusException);
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ExceptionsHelper.status(wrapped));
+        assertEquals("Internal server error", wrapped.getMessage());
+        assertFalse(wrapped.getMessage().contains("10.0.0.5"));
+        assertFalse(wrapped.getMessage().contains("abc123"));
     }
 }

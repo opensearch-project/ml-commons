@@ -8,12 +8,17 @@ package org.opensearch.ml.common;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.opensearch.common.xcontent.json.JsonXContent.jsonXContent;
 import static org.opensearch.core.xcontent.ToXContent.EMPTY_PARAMS;
+import static org.opensearch.ml.common.connector.auth.AuthTestFixtures.STORED_WITH_MARKERS_JSON;
+import static org.opensearch.ml.common.connector.auth.AuthTestFixtures.storedWithMarkersAsRead;
 
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -21,14 +26,17 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.opensearch.common.io.stream.BytesStreamOutput;
+import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.common.io.stream.StreamInput;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.HttpConnector;
+import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
 import org.opensearch.ml.common.model.BaseModelConfig;
 import org.opensearch.ml.common.model.MLModelFormat;
 import org.opensearch.ml.common.model.MLModelState;
@@ -116,6 +124,25 @@ public class MLModelTests {
         mlModel.toXContent(builder, EMPTY_PARAMS);
         String mlModelContent = TestHelper.xContentBuilderToString(builder);
         TestHelper.testParseFromString(config, mlModelContent, function);
+    }
+
+    @Test
+    public void parse_KeepsStoredModelReadableWhenBatchInferenceConfigHasUnknownFields() throws IOException {
+        // Reading a stored model must stay lenient: an unknown field means it was written by a version that knows
+        // about something this node does not, and rejecting it here would make the model document unreadable and
+        // break get/delete/deploy/predict for it. Unknown fields are only rejected on the register-model API path.
+        String json = "{\"name\":\"m\",\"algorithm\":\"REMOTE\",\"model_version\":\"1.0.0\","
+            + "\"batch_inference_config\":{\"max_items_per_request\":8,\"some_future_field\":{\"a\":1},"
+            + "\"dynamic_batching\":{\"enabled\":true,\"some_future_dynamic_batching_field\":7}}}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json);
+        parser.nextToken();
+
+        MLModel parsed = MLModel.parse(parser, FunctionName.REMOTE.name());
+
+        assertEquals(8, parsed.getBatchInferenceConfig().getMaxItemsPerRequest());
+        assertEquals(true, parsed.getBatchInferenceConfig().isDynamicBatchingEnabled());
     }
 
     @Test
@@ -452,4 +479,232 @@ public class MLModelTests {
                 .identifyModel("anthropic", "https://test-api.anthropic.com/v1/messages", new JSONObject(requestBody), paramsOnlyConnector)
         );
     }
+
+    // ---- provisioned_by tests ----
+
+    @Test
+    public void builder_WithProvisionedBy() {
+        MLModel model = MLModel.builder().name("test").algorithm(FunctionName.TEXT_EMBEDDING).provisionedBy("flow-framework").build();
+        assertEquals("flow-framework", model.getProvisionedBy());
+    }
+
+    @Test
+    public void builder_WithoutProvisionedBy_DefaultsToNull() {
+        MLModel model = MLModel.builder().name("test").algorithm(FunctionName.TEXT_EMBEDDING).build();
+        assertNull(model.getProvisionedBy());
+    }
+
+    @Test
+    public void toXContent_WithProvisionedBy() throws IOException {
+        MLModel model = MLModel.builder().name("test").algorithm(FunctionName.TEXT_EMBEDDING).provisionedBy("flow-framework").build();
+        org.opensearch.core.xcontent.XContentBuilder builder = org.opensearch.core.xcontent.XContentBuilder
+            .builder(XContentType.JSON.xContent());
+        model.toXContent(builder, EMPTY_PARAMS);
+        org.junit.Assert
+            .assertTrue(
+                org.opensearch.ml.common.TestHelper.xContentBuilderToString(builder).contains("\"provisioned_by\":\"flow-framework\"")
+            );
+    }
+
+    @Test
+    public void toXContent_WithoutProvisionedBy_OmitsField() throws IOException {
+        MLModel model = MLModel.builder().name("test").algorithm(FunctionName.TEXT_EMBEDDING).build();
+        org.opensearch.core.xcontent.XContentBuilder builder = org.opensearch.core.xcontent.XContentBuilder
+            .builder(XContentType.JSON.xContent());
+        model.toXContent(builder, EMPTY_PARAMS);
+        org.junit.Assert.assertFalse(org.opensearch.ml.common.TestHelper.xContentBuilderToString(builder).contains("provisioned_by"));
+    }
+
+    @Test
+    public void parse_WithProvisionedBy() throws IOException {
+        String modelJson = """
+                {
+                    "name": "model_name",
+                    "algorithm": "KMEANS",
+                    "model_version": "1.0.0",
+                    "provisioned_by": "flow-framework"
+                }
+            """;
+        TestHelper.testParseFromString(config, modelJson, function);
+    }
+
+    @Test
+    public void writeTo_ReadFrom_WithProvisionedBy() throws IOException {
+        MLModel model = MLModel
+            .builder()
+            .name("test")
+            .algorithm(FunctionName.TEXT_EMBEDDING)
+            .version("1")
+            .provisionedBy("flow-framework")
+            .build();
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(CommonValue.VERSION_3_7_0);
+        model.writeTo(output);
+        StreamInput streamInput = output.bytes().streamInput();
+        streamInput.setVersion(CommonValue.VERSION_3_7_0);
+        MLModel deserialized = new MLModel(streamInput);
+        assertEquals("flow-framework", deserialized.getProvisionedBy());
+    }
+
+    @Test
+    public void testGetTags_RemoteModel_ProvisionedBy() {
+        HttpConnector connector = HttpConnector
+            .builder()
+            .name("test")
+            .protocol("http")
+            .version("1")
+            .actions(
+                List
+                    .of(
+                        ConnectorAction
+                            .builder()
+                            .actionType(ConnectorAction.ActionType.PREDICT)
+                            .method("POST")
+                            .url("https://api.openai.com/v1/chat/completions")
+                            .build()
+                    )
+            )
+            .build();
+        MLModel withProvisionedBy = MLModel.builder().algorithm(FunctionName.REMOTE).provisionedBy("flow-framework").build();
+        assertEquals("flow-framework", withProvisionedBy.getTags(connector).getTagsMap().get("provisioned_by"));
+
+        MLModel withoutProvisionedBy = MLModel.builder().algorithm(FunctionName.REMOTE).build();
+        assertEquals("unknown", withoutProvisionedBy.getTags(connector).getTagsMap().get("provisioned_by"));
+    }
+
+    @Test
+    public void testGetTags_PreTrainedModel_ProvisionedBy() {
+        TextEmbeddingModelConfig config = TextEmbeddingModelConfig
+            .builder()
+            .modelType("bert")
+            .embeddingDimension(768)
+            .frameworkType(TextEmbeddingModelConfig.FrameworkType.SENTENCE_TRANSFORMERS)
+            .build();
+        MLModel withProvisionedBy = MLModel
+            .builder()
+            .name("huggingface/sentence-transformers/bert-base-uncased")
+            .algorithm(FunctionName.TEXT_EMBEDDING)
+            .modelConfig(config)
+            .provisionedBy("flow-framework")
+            .build();
+        assertEquals("flow-framework", withProvisionedBy.getTags().getTagsMap().get("provisioned_by"));
+
+        MLModel withoutProvisionedBy = MLModel
+            .builder()
+            .name("huggingface/sentence-transformers/bert-base-uncased")
+            .algorithm(FunctionName.TEXT_EMBEDDING)
+            .modelConfig(config)
+            .build();
+        assertEquals("unknown", withoutProvisionedBy.getTags().getTagsMap().get("provisioned_by"));
+    }
+
+    @Test
+    public void testGetTags_CustomModel_ProvisionedBy() {
+        MLModel withProvisionedBy = MLModel
+            .builder()
+            .name("my-custom-model")
+            .algorithm(FunctionName.TEXT_EMBEDDING)
+            .provisionedBy("flow-framework")
+            .build();
+        assertEquals("flow-framework", withProvisionedBy.getTags().getTagsMap().get("provisioned_by"));
+
+        MLModel withoutProvisionedBy = MLModel.builder().name("my-custom-model").algorithm(FunctionName.TEXT_EMBEDDING).build();
+        assertEquals("unknown", withoutProvisionedBy.getTags().getTagsMap().get("provisioned_by"));
+    }
+
+    @Test
+    public void writeTo_ReadFrom_ProvisionedBy_OldVersion_IsNull() throws IOException {
+        MLModel model = MLModel
+            .builder()
+            .name("test")
+            .algorithm(FunctionName.TEXT_EMBEDDING)
+            .version("1")
+            .provisionedBy("flow-framework")
+            .build();
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(CommonValue.VERSION_3_5_0);
+        model.writeTo(output);
+        StreamInput streamInput = output.bytes().streamInput();
+        streamInput.setVersion(CommonValue.VERSION_3_5_0);
+        MLModel deserialized = new MLModel(streamInput);
+        assertNull(deserialized.getProvisionedBy());
+    }
+
+    // Issue #4999: documents stored before the space_type requirement (#3786) must still parse back.
+    @Test
+    public void parseRemoteModel_legacyStoredDocWithoutSpaceType() throws IOException {
+        String legacySource = "{"
+            + "\"name\":\"legacy_remote_text_embedding_model\","
+            + "\"algorithm\":\"REMOTE\","
+            + "\"model_version\":\"19\","
+            + "\"model_state\":\"DEPLOY_FAILED\","
+            + "\"connector_id\":\"test_connector_id\","
+            + "\"model_group_id\":\"test_model_group_id\","
+            + "\"model_config\":{"
+            + "\"model_type\":\"TEXT_EMBEDDING\","
+            + "\"embedding_dimension\":768,"
+            + "\"framework_type\":\"SENTENCE_TRANSFORMERS\""
+            + "}"
+            + "}";
+        try (
+            XContentParser parser = jsonXContent.createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, legacySource)
+        ) {
+            parser.nextToken();
+            MLModel parsed = MLModel.parse(parser, FunctionName.REMOTE.name());
+            assertEquals("legacy_remote_text_embedding_model", parsed.getName());
+            assertNotNull(parsed.getModelConfig());
+            assertEquals("TEXT_EMBEDDING", parsed.getModelConfig().getModelType());
+            assertNull(((BaseModelConfig) parsed.getModelConfig()).getAdditionalConfig());
+        }
+    }
+
+    private static final String STORED_INLINE_MODEL = "{\"name\":\"m\",\"algorithm\":\"REMOTE\",\"model_version\":\"1\","
+        + "\"connector\":{\"name\":\"c\",\"version\":\"1\",\"protocol\":\"http\",\"parameters\":{\"model\":\"x\"},"
+        + "\"auth_config\":"
+        + STORED_WITH_MARKERS_JSON
+        + ",\"credential\":{\"key\":\"ciphertext\"},"
+        + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/chat\"}]}}";
+
+    @Test
+    public void parse_storedInlineConnectorAuthConfigIsReadIntoTheField() throws IOException {
+        try (
+            XContentParser parser = jsonXContent
+                .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, STORED_INLINE_MODEL)
+        ) {
+            parser.nextToken();
+            MLModel parsed = MLModel.parse(parser, FunctionName.REMOTE.name());
+            assertEquals(storedWithMarkersAsRead(), parsed.getConnector().getAuthConfig());
+            assertEquals(Map.of("model", "x"), parsed.getConnector().getParameters());
+            assertEquals(Map.of("key", "ciphertext"), parsed.getConnector().getCredential());
+        }
+    }
+
+    @Test
+    public void toXContent_emitsTheInlineConnectorAuthConfig() throws IOException {
+        MLModel model = MLModel
+            .builder()
+            .name("m")
+            .algorithm(FunctionName.REMOTE)
+            .connector(
+                HttpConnector
+                    .builder()
+                    .name("c")
+                    .protocol("http")
+                    .parameters(Map.of("model", "x"))
+                    .authConfig(OAuth2AuthConfig.NONE)
+                    .build()
+            )
+            .build();
+        XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
+        model.toXContent(builder, EMPTY_PARAMS);
+        String content = TestHelper.xContentBuilderToString(builder);
+        assertTrue(
+            content,
+            content
+                .contains(
+                    "\"connector\":{\"name\":\"c\",\"protocol\":\"http\",\"parameters\":{\"model\":\"x\"},\"auth_config\":{\"type\":\"none\"}}"
+                )
+        );
+    }
+
 }

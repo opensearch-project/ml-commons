@@ -22,6 +22,7 @@ import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.ParsingException;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
@@ -40,6 +41,7 @@ import org.opensearch.ml.common.utils.ToolUtils;
 import org.opensearch.ml.engine.tools.parser.ToolParser;
 import org.opensearch.ml.repackage.com.google.common.annotations.VisibleForTesting;
 import org.opensearch.search.SearchHit;
+import org.opensearch.search.aggregations.Aggregations;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.transport.client.Client;
 
@@ -70,17 +72,24 @@ public class SearchIndexTool implements Tool {
         "Use this tool to search an index by providing two parameters: 'index' for the index name, and 'query' for the OpenSearch DSL formatted query. Only use this tool when both index name and DSL query is available. "
             + "Returns documents matching the query in the provided index.";
 
-    public static final String DEFAULT_INPUT_SCHEMA = "{\"type\":\"object\","
-        + "\"properties\":{\"index\":{\"type\":\"string\",\"description\":\"OpenSearch index name. for example: index1\"},"
-        + "\"query\":{\"type\":\"object\",\"description\":\"OpenSearch search index query. You need to get index mapping to write correct search query. It must be a valid OpenSearch query."
-        + " Valid value:\\n{\\\"query\\\":{\\\"match\\\":{\\\"population_description\\\":\\\"seattle 2023 population\\\"}},\\\"size\\\":2,\\\"_source\\\":\\\"population_description\\\"}\\n"
-        + "Invalid value: \\n{\\\"match\\\":{\\\"population_description\\\":\\\"seattle 2023 population\\\"}}\\nThe value is invalid because the match not wrapped by \\\"query\\\".\","
-        + "\"additionalProperties\":false}},\"required\":[\"index\",\"query\"],\"additionalProperties\":false}";
+    public static final String DEFAULT_INPUT_SCHEMA = """
+        {"type":"object",\
+        "properties":{\
+        "index":{"type":"string","description":"OpenSearch index name. Example: index1"},\
+        "query":{"type":"object","description":"OpenSearch Query DSL as a JSON object. \
+        You need to get index mapping to write correct search query. \
+        The object MUST follow OpenSearch Query DSL and MUST include a top-level 'query' field. \
+        Preferred format for reliable parsing. \
+        Example: {\\"query\\":{\\"match\\":{\\"field\\":\\"value\\"}},\\"size\\":10}. \
+        String format is also supported for backward compatibility, but object format is strongly recommended."}},\
+        "required":["index","query"],\
+        "additionalProperties":false}""";
 
     private static final Gson GSON = new GsonBuilder().serializeSpecialFloatingPointValues().create();
 
-    public static final Map<String, Object> DEFAULT_ATTRIBUTES = Map.of(TOOL_INPUT_SCHEMA_FIELD, DEFAULT_INPUT_SCHEMA, STRICT_FIELD, false);
+    public static final Map<String, Object> DEFAULT_ATTRIBUTES = Map.of(TOOL_INPUT_SCHEMA_FIELD, DEFAULT_INPUT_SCHEMA, STRICT_FIELD, true);
     public static final String RETURN_RAW_RESPONSE = "return_raw_response";
+    public static final String AGGREGATIONS_FIELD = "aggregations";
 
     private String name = TYPE;
     private Map<String, Object> attributes;
@@ -100,7 +109,7 @@ public class SearchIndexTool implements Tool {
 
         this.attributes = new HashMap<>();
         attributes.put(INPUT_SCHEMA_FIELD, DEFAULT_INPUT_SCHEMA);
-        attributes.put(STRICT_FIELD, false);
+        attributes.put(STRICT_FIELD, true);
     }
 
     @Override
@@ -131,10 +140,38 @@ public class SearchIndexTool implements Tool {
         return true;
     }
 
+    /**
+     * Normalizes a JsonElement query parameter to a proper JSON string.
+     * Framework-level validation now handles complex normalization, so this is simplified.
+     */
+    private String normalizeQueryParameter(JsonElement queryElement) {
+        if (queryElement == null || queryElement.isJsonNull()) {
+            return null;
+        }
+        if (queryElement.isJsonObject()) {
+            return PLAIN_NUMBER_GSON.toJson(queryElement);
+        } else if (queryElement.isJsonPrimitive() && queryElement.getAsJsonPrimitive().isString()) {
+            String queryString = queryElement.getAsString();
+            log.debug("Processing query as string (backward compatibility mode). Consider using object format for better reliability.");
+            // Framework validation handles complex normalization, just return the string
+            return queryString;
+        } else {
+            Object queryObject = PLAIN_NUMBER_GSON.fromJson(queryElement, Object.class);
+            return PLAIN_NUMBER_GSON.toJson(queryObject);
+        }
+    }
+
     private SearchRequest getSearchRequest(String index, String query) throws IOException {
         SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
-        XContentParser queryParser = XContentType.JSON.xContent().createParser(xContentRegistry, LoggingDeprecationHandler.INSTANCE, query);
-        searchSourceBuilder.parseXContent(queryParser);
+        try {
+            XContentParser queryParser = XContentType.JSON
+                .xContent()
+                .createParser(xContentRegistry, LoggingDeprecationHandler.INSTANCE, query);
+            searchSourceBuilder.parseXContent(queryParser);
+        } catch (Exception e) {
+            // Create a ParsingException without a cause to prevent unwrapping to JsonParseException
+            throw new ParsingException(null, "ParsingException[Invalid query format]: " + e.getMessage());
+        }
         return new SearchRequest().source(searchSourceBuilder).indices(index);
     }
 
@@ -148,25 +185,59 @@ public class SearchIndexTool implements Tool {
     }
 
     /**
-     * Converts a SearchResponse to a Map representation for easier processing.
+     * Converts a {@link ToXContent} value to a Map representation for easier processing.
      *
-     * @param searchResponse The search response to convert
+     * @param toXContent the value to convert
      * @return Map representation of the search response
      * @throws IOException if conversion fails
      */
-    public Map<String, Object> convertSearchResponseToMap(SearchResponse searchResponse) throws IOException {
-        XContentBuilder builder = XContentFactory.jsonBuilder();
-        searchResponse.toXContent(builder, ToXContent.EMPTY_PARAMS);
-
-        // Convert to bytes and then to map
-        BytesReference bytes = BytesReference.bytes(builder);
-        try (
-            XContentParser parser = XContentType.JSON
-                .xContent()
-                .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, BytesReference.toBytes(bytes))
-        ) {
-            return parser.map();
+    @VisibleForTesting
+    Map<String, Object> convertToXContentMap(ToXContent toXContent) throws IOException {
+        try (XContentBuilder builder = XContentFactory.jsonBuilder()) {
+            // Aggregations.toXContent writes named aggregation fields and must run inside an object
+            if (toXContent instanceof Aggregations) {
+                builder.startObject();
+                toXContent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+                builder.endObject();
+            } else {
+                toXContent.toXContent(builder, ToXContent.EMPTY_PARAMS);
+            }
+            BytesReference bytes = BytesReference.bytes(builder);
+            try (
+                XContentParser parser = XContentType.JSON
+                    .xContent()
+                    .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, BytesReference.toBytes(bytes))
+            ) {
+                return parser.map();
+            }
         }
+    }
+
+    /**
+     * Builds a simplified tool response containing document hits and/or aggregations.
+     * Document hits are returned as newline-separated JSON objects. When aggregations
+     * are present, they are appended as a JSON object with an {@value #AGGREGATIONS_FIELD} key.
+     */
+    @VisibleForTesting
+    String buildSimplifiedSearchResponse(SearchResponse searchResponse) throws IOException {
+        StringBuilder contextBuilder = new StringBuilder();
+        SearchHit[] hits = searchResponse.getHits().getHits();
+        if (hits != null && hits.length > 0) {
+            for (SearchHit hit : hits) {
+                Map<String, Object> docContent = processResponse(hit);
+                contextBuilder.append(GSON.toJson(docContent)).append("\n");
+            }
+        }
+
+        Aggregations aggregations = searchResponse.getAggregations();
+        if (aggregations != null && !aggregations.asList().isEmpty()) {
+            Map<String, Object> aggregationsMap = convertToXContentMap(aggregations);
+            if (contextBuilder.length() > 0) {
+                contextBuilder.append("\n");
+            }
+            contextBuilder.append(GSON.toJson(aggregationsMap));
+        }
+        return contextBuilder.toString();
     }
 
     @Override
@@ -177,6 +248,7 @@ public class SearchIndexTool implements Tool {
             String index = null;
             String query = null;
             boolean returnFullResponse = Boolean.parseBoolean(parameters.getOrDefault(RETURN_RAW_RESPONSE, "false"));
+
             if (!StringUtils.isEmpty(input)) {
                 try {
                     JsonObject jsonObject = GSON.fromJson(input, JsonObject.class);
@@ -185,12 +257,28 @@ public class SearchIndexTool implements Tool {
                         JsonElement queryElement = jsonObject.get(QUERY_FIELD);
 
                         if (queryElement != null) {
-                            Object queryObject = PLAIN_NUMBER_GSON.fromJson(queryElement, Object.class);
-                            query = PLAIN_NUMBER_GSON.toJson(queryObject);
+                            query = normalizeQueryParameter(queryElement);
                         }
+                    } else if (jsonObject != null) {
+                        log.debug("Input JSON is valid but missing required fields 'index' and/or 'query': {}", input);
                     }
                 } catch (JsonSyntaxException e) {
-                    log.error("Invalid JSON input: {}", input, e);
+                    log
+                        .error(
+                            "Invalid input JSON format (length: {}): {}. Input: {}",
+                            input != null ? input.length() : 0,
+                            e.getMessage(),
+                            input != null && input.length() <= 200 ? input : (input != null ? input.substring(0, 200) + "..." : "null")
+                        );
+                    // For malformed JSON input, fail early with a clear error message
+                    listener
+                        .onFailure(
+                            new IllegalArgumentException(
+                                "Invalid JSON format in input parameter. Expected valid JSON with 'index' and 'query' fields. Error: "
+                                    + e.getMessage()
+                            )
+                        );
+                    return;
                 }
             }
 
@@ -199,50 +287,98 @@ public class SearchIndexTool implements Tool {
             }
 
             if (StringUtils.isEmpty(query)) {
-                query = parameters.get(QUERY_FIELD);
+                String rawQuery = parameters.get(QUERY_FIELD);
+                if (!StringUtils.isEmpty(rawQuery)) {
+                    log
+                        .debug(
+                            "Processing query parameter as string (backward compatibility mode). Consider using object format for better reliability."
+                        );
+                    // Framework validation handles normalization, just use the raw query
+                    query = rawQuery;
+                }
             }
 
             if (StringUtils.isEmpty(index) || StringUtils.isEmpty(query)) {
+                String missingParams = "";
+                if (StringUtils.isEmpty(index) && StringUtils.isEmpty(query)) {
+                    missingParams = "both 'index' and 'query'";
+                } else if (StringUtils.isEmpty(index)) {
+                    missingParams = "'index'";
+                } else {
+                    missingParams = "'query'";
+                }
+
+                log
+                    .error(
+                        "SearchIndexTool validation failed: missing required parameter(s): {}. "
+                            + "Received parameters - index: '{}', query: '{}'",
+                        missingParams,
+                        index != null ? index : "null",
+                        query != null && query.length() <= 100 ? query : (query != null ? query.substring(0, 100) + "..." : "null")
+                    );
+
                 listener
                     .onFailure(
                         new IllegalArgumentException(
-                            "SearchIndexTool's two parameters: index and query are required and should be in valid format"
+                            "SearchIndexTool's two parameters: index and query are required and should be in valid format. Missing: "
+                                + missingParams
                         )
                     );
                 return;
             }
 
-            SearchRequest searchRequest = getSearchRequest(index, query);
+            SearchRequest searchRequest;
+            try {
+                searchRequest = getSearchRequest(index, query);
+            } catch (Exception e) {
+                log.error("Failed to parse search query. Index: {}", index, e);
+
+                if (e instanceof ParsingException) {
+                    listener.onFailure(e);
+                } else {
+                    listener
+                        .onFailure(
+                            new ParsingException(
+                                null,
+                                "Invalid query format. Expected valid OpenSearch DSL query. Error: " + e.getMessage(),
+                                e
+                            )
+                        );
+                }
+                return;
+            }
 
             ActionListener<SearchResponse> actionListener = ActionListener.<SearchResponse>wrap(r -> {
-                SearchHit[] hits = r.getHits().getHits();
                 if (returnFullResponse) {
-                    List<ModelTensors> outputs = new ArrayList<>();
-                    List<ModelTensor> tensors = new ArrayList<>();
-                    tensors.add(ModelTensor.builder().name(name).dataAsMap(convertSearchResponseToMap(r)).build());
-                    outputs.add(ModelTensors.builder().mlModelTensors(tensors).build());
-                    ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(outputs).build();
-                    if (outputParser != null) {
-                        listener.onResponse((T) outputParser.parse(output));
-                    } else {
-                        listener.onResponse((T) output);
+                    try {
+                        List<ModelTensors> outputs = new ArrayList<>();
+                        List<ModelTensor> tensors = new ArrayList<>();
+                        tensors.add(ModelTensor.builder().name(name).dataAsMap(convertToXContentMap(r)).build());
+                        outputs.add(ModelTensors.builder().mlModelTensors(tensors).build());
+                        ModelTensorOutput output = ModelTensorOutput.builder().mlModelOutputs(outputs).build();
+                        if (outputParser != null) {
+                            listener.onResponse((T) outputParser.parse(output));
+                        } else {
+                            listener.onResponse((T) output);
+                        }
+                    } catch (IOException e) {
+                        log.error("Failed to convert search response for raw tool output", e);
+                        listener.onFailure(e);
                     }
                     return;
                 }
-                if (hits != null && hits.length > 0) {
-                    StringBuilder contextBuilder = new StringBuilder();
-                    for (SearchHit hit : hits) {
-                        Map<String, Object> docContent = processResponse(hit);
-                        String doc = GSON.toJson(docContent);
-                        contextBuilder.append(doc).append("\n");
-                    }
-                    if (outputParser != null) {
-                        listener.onResponse((T) outputParser.parse(contextBuilder.toString()));
+                try {
+                    String response = buildSimplifiedSearchResponse(r);
+                    if (StringUtils.isEmpty(response)) {
+                        listener.onResponse((T) "");
+                    } else if (outputParser != null) {
+                        listener.onResponse((T) outputParser.parse(response));
                     } else {
-                        listener.onResponse((T) contextBuilder.toString());
+                        listener.onResponse((T) response);
                     }
-                } else {
-                    listener.onResponse((T) "");
+                } catch (IOException e) {
+                    log.error("Failed to build simplified search response", e);
+                    listener.onFailure(e);
                 }
             }, e -> {
                 log.error("Failed to search index", e);

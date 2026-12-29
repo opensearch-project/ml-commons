@@ -6,9 +6,12 @@
 package org.opensearch.ml.common;
 
 import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
+import static org.opensearch.ml.common.CommonValue.PROVISIONED_BY_FIELD;
 import static org.opensearch.ml.common.CommonValue.TENANT_ID_FIELD;
 import static org.opensearch.ml.common.CommonValue.USER;
 import static org.opensearch.ml.common.CommonValue.VERSION_2_19_0;
+import static org.opensearch.ml.common.CommonValue.VERSION_3_7_0;
+import static org.opensearch.ml.common.CommonValue.VERSION_3_9_0;
 import static org.opensearch.ml.common.connector.Connector.createConnector;
 import static org.opensearch.ml.common.utils.StringUtils.filteredParameterMap;
 
@@ -39,6 +42,7 @@ import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.model.BaseModelConfig;
+import org.opensearch.ml.common.model.BatchInferenceConfig;
 import org.opensearch.ml.common.model.Guardrails;
 import org.opensearch.ml.common.model.MLDeploySetting;
 import org.opensearch.ml.common.model.MLModelConfig;
@@ -110,8 +114,15 @@ public class MLModel implements ToXContentObject {
     public static final String IS_HIDDEN_FIELD = "is_hidden";
     public static final String CONNECTOR_FIELD = "connector";
     public static final String CONNECTOR_ID_FIELD = "connector_id";
+    /**
+     * Keyword subfield of {@link #CONNECTOR_ID_FIELD}. Use this for exact-match lookups: `connector_id` is dynamically
+     * mapped as an analysed `text` field, so a match query on it splits ids on '-' (and lowercases them) and matches
+     * unrelated models that merely share a token.
+     */
+    public static final String CONNECTOR_ID_KEYWORD_FIELD = CONNECTOR_ID_FIELD + ".keyword";
     public static final String GUARDRAILS_FIELD = "guardrails";
     public static final String INTERFACE_FIELD = "interface";
+    public static final String BATCH_INFERENCE_CONFIG_FIELD = "batch_inference_config";
 
     private static final String TAG_DEPLOYMENT = "deployment";
     private static final String TAG_REMOTE_DEPLOYMENT_VALUE = "remote";
@@ -239,6 +250,8 @@ public class MLModel implements ToXContentObject {
     private String connectorId;
     private Guardrails guardrails;
     private String tenantId;
+    private String provisionedBy;
+    private BatchInferenceConfig batchInferenceConfig;
 
     /**
      * Model interface is a map that contains the input and output fields of the model, with JSON schema as the value.
@@ -306,7 +319,9 @@ public class MLModel implements ToXContentObject {
         String connectorId,
         Guardrails guardrails,
         Map<String, String> modelInterface,
-        String tenantId
+        String tenantId,
+        String provisionedBy,
+        BatchInferenceConfig batchInferenceConfig
     ) {
         this.name = name;
         this.modelGroupId = modelGroupId;
@@ -343,6 +358,8 @@ public class MLModel implements ToXContentObject {
         this.guardrails = guardrails;
         this.modelInterface = modelInterface;
         this.tenantId = tenantId;
+        this.provisionedBy = provisionedBy;
+        this.batchInferenceConfig = batchInferenceConfig;
     }
 
     public MLModel(StreamInput input) throws IOException {
@@ -413,6 +430,10 @@ public class MLModel implements ToXContentObject {
                 modelInterface = input.readMap(StreamInput::readString, StreamInput::readString);
             }
             this.tenantId = streamInputVersion.onOrAfter(VERSION_2_19_0) ? input.readOptionalString() : null;
+            this.provisionedBy = streamInputVersion.onOrAfter(VERSION_3_7_0) ? input.readOptionalString() : null;
+            if (streamInputVersion.onOrAfter(VERSION_3_9_0) && input.readBoolean()) {
+                this.batchInferenceConfig = new BatchInferenceConfig(input);
+            }
         }
     }
 
@@ -499,6 +520,17 @@ public class MLModel implements ToXContentObject {
         }
         if (streamOutputVersion.onOrAfter(VERSION_2_19_0)) {
             out.writeOptionalString(tenantId);
+        }
+        if (streamOutputVersion.onOrAfter(VERSION_3_7_0)) {
+            out.writeOptionalString(provisionedBy);
+        }
+        if (streamOutputVersion.onOrAfter(VERSION_3_9_0)) {
+            if (batchInferenceConfig != null) {
+                out.writeBoolean(true);
+                batchInferenceConfig.writeTo(out);
+            } else {
+                out.writeBoolean(false);
+            }
         }
     }
 
@@ -610,6 +642,12 @@ public class MLModel implements ToXContentObject {
         if (tenantId != null) {
             builder.field(TENANT_ID_FIELD, tenantId);
         }
+        if (provisionedBy != null) {
+            builder.field(PROVISIONED_BY_FIELD, provisionedBy);
+        }
+        if (batchInferenceConfig != null) {
+            builder.field(BATCH_INFERENCE_CONFIG_FIELD, batchInferenceConfig);
+        }
         builder.endObject();
         return builder;
     }
@@ -656,6 +694,8 @@ public class MLModel implements ToXContentObject {
         Guardrails guardrails = null;
         Map<String, String> modelInterface = null;
         String tenantId = null;
+        String provisionedBy = null;
+        BatchInferenceConfig batchInferenceConfig = null;
 
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
@@ -723,7 +763,9 @@ public class MLModel implements ToXContentObject {
                     } else if (FunctionName.TEXT_EMBEDDING.name().equals(algorithmName)) {
                         modelConfig = TextEmbeddingModelConfig.parse(parser);
                     } else if (FunctionName.REMOTE.name().equals(algorithmName)) {
-                        modelConfig = RemoteModelConfig.parse(parser);
+                        // Stored documents may predate the space_type requirement (issue #4999);
+                        // registration-time validation lives in MLRegisterModelInput / MLRegisterModelMetaInput.
+                        modelConfig = RemoteModelConfig.parse(parser, false);
                     } else {
                         modelConfig = BaseModelConfig.parse(parser);
                     }
@@ -797,6 +839,12 @@ public class MLModel implements ToXContentObject {
                 case TENANT_ID_FIELD:
                     tenantId = parser.textOrNull();
                     break;
+                case PROVISIONED_BY_FIELD:
+                    provisionedBy = parser.textOrNull();
+                    break;
+                case BATCH_INFERENCE_CONFIG_FIELD:
+                    batchInferenceConfig = BatchInferenceConfig.parse(parser);
+                    break;
                 default:
                     parser.skipChildren();
                     break;
@@ -839,6 +887,8 @@ public class MLModel implements ToXContentObject {
             .guardrails(guardrails)
             .modelInterface(modelInterface)
             .tenantId(tenantId)
+            .provisionedBy(provisionedBy)
+            .batchInferenceConfig(batchInferenceConfig)
             .build();
     }
 
@@ -931,10 +981,11 @@ public class MLModel implements ToXContentObject {
             .addTag(TAG_SERVICE_PROVIDER, serviceProvider)
             .addTag(TAG_ALGORITHM, algorithm.name())
             .addTag(TAG_MODEL, model)
-            .addTag(TAG_TYPE, modelType);
+            .addTag(TAG_TYPE, modelType)
+            .addTag(PROVISIONED_BY_FIELD, provisionedBy != null ? provisionedBy : TAG_VALUE_UNKNOWN);
 
         if ((serviceProvider.equals(TAG_VALUE_UNKNOWN) || model.equals(TAG_VALUE_UNKNOWN)) && !url.equals(TAG_VALUE_UNKNOWN)) {
-            tags.addTag(TAG_URL, url);
+            tags = tags.addTag(TAG_URL, url);
         }
 
         return tags;
@@ -1104,10 +1155,11 @@ public class MLModel implements ToXContentObject {
             .addTag(TAG_SERVICE_PROVIDER, nameParts[0])
             .addTag(TAG_ALGORITHM, this.algorithm.name()) // nameParts[1] is not used
             .addTag(TAG_MODEL, nameParts[2])
-            .addTag(TAG_TYPE, modelType);
+            .addTag(TAG_TYPE, modelType)
+            .addTag(PROVISIONED_BY_FIELD, provisionedBy != null ? provisionedBy : TAG_VALUE_UNKNOWN);
 
         if (this.modelFormat != null) {
-            tags.addTag(TAG_MODEL_FORMAT, this.modelFormat.name());
+            tags = tags.addTag(TAG_MODEL_FORMAT, this.modelFormat.name());
         }
 
         return tags;
@@ -1135,10 +1187,11 @@ public class MLModel implements ToXContentObject {
             .create()
             .addTag(TAG_DEPLOYMENT, TAG_CUSTOM_DEPLOYMENT_VALUE)
             .addTag(TAG_ALGORITHM, this.algorithm.name())
-            .addTag(TAG_TYPE, modelType);
+            .addTag(TAG_TYPE, modelType)
+            .addTag(PROVISIONED_BY_FIELD, provisionedBy != null ? provisionedBy : TAG_VALUE_UNKNOWN);
 
         if (this.modelFormat != null) {
-            tags.addTag(TAG_MODEL_FORMAT, this.modelFormat.name());
+            tags = tags.addTag(TAG_MODEL_FORMAT, this.modelFormat.name());
         }
 
         return tags;

@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.CommonValue.SSE_ENDPOINT_FIELD;
 import static org.opensearch.ml.common.CommonValue.TOOL_INPUT_SCHEMA_FIELD;
 import static org.opensearch.ml.common.connector.ConnectorProtocols.MCP_SSE;
 
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -23,14 +24,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import javax.net.ssl.SSLContext;
+
 import org.apache.logging.log4j.Logger;
 import org.opensearch.common.collect.Tuple;
 import org.opensearch.common.util.TokenBucket;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.ml.common.agent.MLToolSpec;
+import org.opensearch.ml.common.connector.CertificateProcessor;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.McpConnector;
 import org.opensearch.ml.common.exception.MLException;
+import org.opensearch.ml.common.httpclient.MLSslContextFactory;
 import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.model.MLGuard;
 import org.opensearch.ml.common.output.model.ModelTensors;
@@ -47,6 +52,10 @@ import com.google.gson.Gson;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientSseClientTransport;
+import io.modelcontextprotocol.json.McpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapperSupplier;
+import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
+import io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSupplier;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.Getter;
@@ -57,11 +66,18 @@ import lombok.extern.log4j.Log4j2;
 @ConnectorExecutor(MCP_SSE)
 public class McpConnectorExecutor extends AbstractConnectorExecutor {
 
+    // Cached singletons; the suppliers' outputs are thread-safe and the schema validator caches compiled schemas.
+    // Explicit instances also bypass the MCP SDK's ServiceLoader lookup, which fails under plugin classloader isolation.
+    private static final McpJsonMapper JSON_MAPPER = new JacksonMcpJsonMapperSupplier().get();
+    private static final JsonSchemaValidator JSON_SCHEMA_VALIDATOR = new JacksonJsonSchemaValidatorSupplier().get();
+
     @Getter
     private McpConnector connector;
     @Getter
     @Setter
     private Client client;
+
+    private final CertificateProcessor certificateProcessor = new CertificateProcessor();
 
     public McpConnectorExecutor(Connector connector) {
         super.initialize(connector);
@@ -74,6 +90,12 @@ public class McpConnectorExecutor extends AbstractConnectorExecutor {
             ? connector.getParameters().get(SSE_ENDPOINT_FIELD)
             : MCP_DEFAULT_SSE_ENDPOINT;
         List<MLToolSpec> mcpToolSpecs = new ArrayList<>();
+
+        SSLContext sslContext = MLSslContextFactory
+            .create(super.getConnectorClientConfig(), connector.getDecryptedCredential(), certificateProcessor);
+        boolean mutualTls = super.getConnectorClientConfig() != null
+            && Boolean.TRUE.equals(super.getConnectorClientConfig().getMutualTlsEnabled());
+
         try {
             Duration connectionTimeout = Duration.ofSeconds(super.getConnectorClientConfig().getConnectionTimeout());
             Duration readTimeout = Duration.ofSeconds(super.getConnectorClientConfig().getReadTimeout());
@@ -88,21 +110,30 @@ public class McpConnectorExecutor extends AbstractConnectorExecutor {
                 getMcpRequestHeaders(builder);
             };
 
-            // Create transport
             McpClientTransport transport = HttpClientSseClientTransport
                 .builder(mcpServerUrl)
+                .jsonMapper(JSON_MAPPER)
                 .sseEndpoint(sseEndpoint)
+                // On the transport builder: build() overwrites connectTimeout set on the client builder.
+                .connectTimeout(connectionTimeout)
                 .customizeClient(clientBuilder -> {
-                    clientBuilder.connectTimeout(connectionTimeout);
+                    // A followed redirect reuses this SSLContext, so with mutual TLS another host could be handed the
+                    // client certificate. Set explicitly rather than relying on the client's default.
+                    if (mutualTls) {
+                        clientBuilder.followRedirects(HttpClient.Redirect.NEVER);
+                    }
+                    if (sslContext != null) {
+                        clientBuilder.sslContext(sslContext);
+                    }
                 })
                 .customizeRequest(headerConfig)
                 .build();
 
-            // Create and initialize client
             McpSyncClient client = McpClient
                 .sync(transport)
                 .requestTimeout(readTimeout)
                 .capabilities(McpSchema.ClientCapabilities.builder().roots(false).build())
+                .jsonSchemaValidator(JSON_SCHEMA_VALIDATOR)
                 .build();
 
             client.initialize();

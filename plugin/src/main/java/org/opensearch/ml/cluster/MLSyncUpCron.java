@@ -9,9 +9,13 @@ import static org.opensearch.ml.common.CommonValue.CREATE_TIME_FIELD;
 import static org.opensearch.ml.common.CommonValue.MASTER_KEY;
 import static org.opensearch.ml.common.CommonValue.ML_CONFIG_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
+import static org.opensearch.ml.common.CommonValue.ML_TASK_INDEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_ML_TASK_TIMEOUT_IN_SECONDS;
 import static org.opensearch.ml.utils.RestActionUtils.getAllNodes;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -20,23 +24,32 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.WriteRequest;
+import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.RangeQueryBuilder;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
+import org.opensearch.ml.common.MLTask;
+import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.MLTaskType;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.sync.MLSyncUpAction;
@@ -60,12 +73,19 @@ import org.opensearch.transport.client.Client;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.log4j.Log4j2;
 
 @Log4j2
 public class MLSyncUpCron implements Runnable {
 
     public static final int DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS = 20_000;
+    static final int ORPHANED_DEPLOY_TASK_CHECK_EVERY_N_RUNS = 6;
+    static final String ORPHANED_DEPLOY_TASK_ERROR =
+        "Deploy model task is no longer tracked by any node in the cluster; its coordinating node may have left the cluster";
+    private int runCount;
     private Client client;
     private final SdkClient sdkClient;
     private ClusterService clusterService;
@@ -76,6 +96,15 @@ public class MLSyncUpCron implements Runnable {
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
     @VisibleForTesting
     Semaphore updateModelStateSemaphore;
+
+    /**
+     * Models the auto redeployer on this node has queued but not yet redeployed. After a full cluster restart they have
+     * no worker node until their turn comes; marking them DEPLOY_FAILED meanwhile would drop them from auto redeploy for
+     * good if the cluster manager changes before the queue is done (a new cluster manager only redeploys running models).
+     */
+    @Setter
+    @Getter(AccessLevel.PACKAGE)
+    private Supplier<Set<String>> modelsPendingRedeploy = Set::of;
 
     public MLSyncUpCron(
         Client client,
@@ -162,6 +191,10 @@ public class MLSyncUpCron implements Runnable {
                         workerNodes.add(nodeId);
                     }
                 }
+            }
+
+            if (++runCount % ORPHANED_DEPLOY_TASK_CHECK_EVERY_N_RUNS == 0) {
+                failOrphanedDeployModelTasks(runningDeployModelTasks.keySet());
             }
 
             Set<String> modelsToUndeploy = new HashSet<>();
@@ -282,6 +315,7 @@ public class MLSyncUpCron implements Runnable {
 
     @VisibleForTesting
     void refreshModelState(Map<String, Set<String>> modelWorkerNodes, Map<String, Set<String>> deployingModels) {
+        Set<String> pendingRedeploy = modelsPendingRedeploy();
         if (!updateModelStateSemaphore.tryAcquire()) {
             log.debug("Model state refresh already in progress. Skipping this cycle.");
             return;
@@ -337,48 +371,58 @@ public class MLSyncUpCron implements Runnable {
                         Map<String, List<String>> newPlanningWorkerNodes = new HashMap<>();
                         for (SearchHit hit : hits) {
                             String modelId = hit.getId();
-                            Map<String, Object> sourceAsMap = hit.getSourceAsMap();
-                            if (sourceAsMap.containsKey(CommonValue.TENANT_ID_FIELD)) {
-                                tenantIds.put(modelId, (String) sourceAsMap.get(CommonValue.TENANT_ID_FIELD));
-                            }
-                            FunctionName functionName = FunctionName.from((String) sourceAsMap.get(MLModel.ALGORITHM_FIELD));
-                            MLModelState state = MLModelState.from((String) sourceAsMap.get(MLModel.MODEL_STATE_FIELD));
-                            Long lastUpdateTime = sourceAsMap.containsKey(MLModel.LAST_UPDATED_TIME_FIELD)
-                                ? (Long) sourceAsMap.get(MLModel.LAST_UPDATED_TIME_FIELD)
-                                : null;
-                            int planningWorkerNodeCount = sourceAsMap.containsKey(MLModel.PLANNING_WORKER_NODE_COUNT_FIELD)
-                                ? (int) sourceAsMap.get(MLModel.PLANNING_WORKER_NODE_COUNT_FIELD)
-                                : 0;
-                            int currentWorkerNodeCountInIndex = sourceAsMap.containsKey(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD)
-                                ? (int) sourceAsMap.get(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD)
-                                : 0;
-                            boolean deployToAllNodes = sourceAsMap.containsKey(MLModel.DEPLOY_TO_ALL_NODES_FIELD)
-                                && (boolean) sourceAsMap.get(MLModel.DEPLOY_TO_ALL_NODES_FIELD);
-                            List<String> planningWorkNodes = sourceAsMap.containsKey(MLModel.PLANNING_WORKER_NODES_FIELD)
-                                ? (List<String>) sourceAsMap.get(MLModel.PLANNING_WORKER_NODES_FIELD)
-                                : new ArrayList<>();
-                            if (deployToAllNodes) {
-                                DiscoveryNode[] eligibleNodes = nodeHelper.getEligibleNodes(functionName);
-                                planningWorkerNodeCount = eligibleNodes.length;
-                                List<String> eligibleNodeIds = Arrays
-                                    .stream(eligibleNodes)
-                                    .map(DiscoveryNode::getId)
-                                    .collect(Collectors.toList());
-                                if (eligibleNodeIds.size() != planningWorkNodes.size() || !eligibleNodeIds.containsAll(planningWorkNodes)) {
-                                    newPlanningWorkerNodes.put(modelId, eligibleNodeIds);
+                            try {
+                                Map<String, Object> sourceAsMap = hit.getSourceAsMap();
+                                if (sourceAsMap.containsKey(CommonValue.TENANT_ID_FIELD)) {
+                                    tenantIds.put(modelId, (String) sourceAsMap.get(CommonValue.TENANT_ID_FIELD));
                                 }
-                            }
-                            MLModelState mlModelState = getNewModelState(
-                                deployingModels,
-                                modelWorkerNodes,
-                                modelId,
-                                state,
-                                lastUpdateTime,
-                                planningWorkerNodeCount,
-                                currentWorkerNodeCountInIndex
-                            );
-                            if (mlModelState != null) {
-                                newModelStates.put(modelId, mlModelState);
+                                FunctionName functionName = FunctionName.from((String) sourceAsMap.get(MLModel.ALGORITHM_FIELD));
+                                MLModelState state = MLModelState.from((String) sourceAsMap.get(MLModel.MODEL_STATE_FIELD));
+                                Long lastUpdateTime = parseLastUpdateTime(modelId, sourceAsMap.get(MLModel.LAST_UPDATED_TIME_FIELD));
+                                int planningWorkerNodeCount = parseIntOrDefault(
+                                    modelId,
+                                    sourceAsMap.get(MLModel.PLANNING_WORKER_NODE_COUNT_FIELD),
+                                    0
+                                );
+                                int currentWorkerNodeCountInIndex = parseIntOrDefault(
+                                    modelId,
+                                    sourceAsMap.get(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD),
+                                    0
+                                );
+                                boolean deployToAllNodes = sourceAsMap.containsKey(MLModel.DEPLOY_TO_ALL_NODES_FIELD)
+                                    && (boolean) sourceAsMap.get(MLModel.DEPLOY_TO_ALL_NODES_FIELD);
+                                List<String> planningWorkNodes = sourceAsMap.containsKey(MLModel.PLANNING_WORKER_NODES_FIELD)
+                                    ? (List<String>) sourceAsMap.get(MLModel.PLANNING_WORKER_NODES_FIELD)
+                                    : new ArrayList<>();
+                                if (deployToAllNodes) {
+                                    DiscoveryNode[] eligibleNodes = nodeHelper.getEligibleNodes(functionName);
+                                    planningWorkerNodeCount = eligibleNodes.length;
+                                    List<String> eligibleNodeIds = Arrays
+                                        .stream(eligibleNodes)
+                                        .map(DiscoveryNode::getId)
+                                        .collect(Collectors.toList());
+                                    if (eligibleNodeIds.size() != planningWorkNodes.size()
+                                        || !eligibleNodeIds.containsAll(planningWorkNodes)) {
+                                        newPlanningWorkerNodes.put(modelId, eligibleNodeIds);
+                                    }
+                                }
+                                MLModelState mlModelState = getNewModelState(
+                                    deployingModels,
+                                    modelWorkerNodes,
+                                    modelId,
+                                    state,
+                                    lastUpdateTime,
+                                    planningWorkerNodeCount,
+                                    currentWorkerNodeCountInIndex,
+                                    pendingRedeploy
+                                );
+                                if (mlModelState != null) {
+                                    newModelStates.put(modelId, mlModelState);
+                                }
+                            } catch (Exception e) {
+                                // Skip this model only. A single unparseable document must not prevent the
+                                // remaining models in this batch from being refreshed.
+                                log.error("Failed to parse model [{}] while refreshing model state, skipping it", modelId, e);
                             }
                         }
                         bulkUpdateModelState(modelWorkerNodes, newModelStates, newPlanningWorkerNodes, tenantIds);
@@ -398,6 +442,16 @@ public class MLSyncUpCron implements Runnable {
         }
     }
 
+    private Set<String> modelsPendingRedeploy() {
+        try {
+            Set<String> pending = modelsPendingRedeploy.get();
+            return pending == null ? Set.of() : pending;
+        } catch (Exception e) {
+            log.debug("Failed to read the models queued for auto redeploy", e);
+            return Set.of();
+        }
+    }
+
     private MLModelState getNewModelState(
         Map<String, Set<String>> deployingModels,
         Map<String, Set<String>> modelWorkerNodes,
@@ -405,7 +459,8 @@ public class MLSyncUpCron implements Runnable {
         MLModelState state,
         Long lastUpdateTime,
         int planningWorkerNodeCount,
-        int currentWorkerNodeCountInIndex
+        int currentWorkerNodeCountInIndex,
+        Set<String> pendingRedeploy
     ) {
         Set<String> deployModelTaskNodes = deployingModels.get(modelId);
         if (deployModelTaskNodes != null && !deployModelTaskNodes.isEmpty() && state != MLModelState.DEPLOYING) {
@@ -413,11 +468,18 @@ public class MLSyncUpCron implements Runnable {
             return MLModelState.DEPLOYING;
         }
         int currentWorkerNodeCount = modelWorkerNodes.containsKey(modelId) ? modelWorkerNodes.get(modelId).size() : 0;
+        long now = Instant.now().toEpochMilli();
+        // The grace window is bounded on both sides. A far-future last update time must expire so the
+        // model can be reconciled out of DEPLOYING, while a small forward skew is tolerated: the
+        // timestamp is written by the deploying node but compared against the cluster manager's clock.
+        boolean withinDeployGracePeriod = state == MLModelState.DEPLOYING
+            && lastUpdateTime != null
+            && lastUpdateTime < now + DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS
+            && lastUpdateTime + DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS > now;
         if (currentWorkerNodeCount == 0
             && state != MLModelState.DEPLOY_FAILED
-            && !(state == MLModelState.DEPLOYING
-                && lastUpdateTime != null
-                && lastUpdateTime + DEPLOY_MODEL_TASK_GRACE_TIME_IN_MS > Instant.now().toEpochMilli())) {
+            && !withinDeployGracePeriod
+            && !pendingRedeploy.contains(modelId)) {
             // If model not deployed to any node and no node is deploying the model, then set model state as DEPLOY_FAILED
             return MLModelState.DEPLOY_FAILED;
         }
@@ -445,6 +507,119 @@ public class MLSyncUpCron implements Runnable {
             }
         }
         return null;
+    }
+
+    /**
+     * Reads {@code last_updated_time} from a model document.
+     *
+     * The field is mapped as {@code "type": "date", "format": "strict_date_time||epoch_millis"}, so a
+     * document may legitimately carry either epoch millis or an ISO-8601 string. Returns null when the
+     * value is absent or cannot be interpreted, which callers treat as "unknown".
+     */
+    private static Long parseLastUpdateTime(String modelId, Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            String value = (String) raw;
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException ignored) {
+                try {
+                    // OffsetDateTime rather than Instant: strict_date_time permits a numeric offset
+                    // (for example 2020-01-01T00:00:00.000+05:30), which Instant.parse rejects on JDK 11.
+                    return OffsetDateTime.parse(value).toInstant().toEpochMilli();
+                } catch (DateTimeParseException ignored2) {
+                    // fall through to the warning below
+                }
+            }
+        }
+        log.warn("Ignoring unparseable {} [{}] on model [{}]", MLModel.LAST_UPDATED_TIME_FIELD, raw, modelId);
+        return null;
+    }
+
+    /**
+     * Reads an integer counter. These fields are mapped as {@code integer}, so a non-numeric value is
+     * malformed rather than an alternate representation, and is reported before falling back.
+     */
+    private static int parseIntOrDefault(String modelId, Object raw, int defaultValue) {
+        if (raw instanceof Number) {
+            return ((Number) raw).intValue();
+        }
+        if (raw != null) {
+            log.warn("Ignoring non-numeric worker node count [{}] on model [{}]", raw, modelId);
+        }
+        return defaultValue;
+    }
+
+    /**
+     * A deploy task's progress lives only in the memory of its coordinating node, and the task timeout only applies to
+     * tasks still in some live node's memory. When the coordinating node leaves the cluster (cluster manager replaced
+     * in a blue/green, node crash), its tasks stay CREATED/RUNNING in the task index forever. Mark such tasks FAILED
+     * once no node is working on them any more and they are well past the task timeout.
+     *
+     * @param liveDeployTaskIds deploy tasks some node reported as running in this sync up round
+     */
+    @VisibleForTesting
+    void failOrphanedDeployModelTasks(Set<String> liveDeployTaskIds) {
+        try {
+            searchAndFailOrphanedDeployModelTasks(liveDeployTaskIds);
+        } catch (Exception e) {
+            // best effort; never let this break the sync up job
+            log.debug("Failed to check for orphaned deploy model tasks", e);
+        }
+    }
+
+    private void searchAndFailOrphanedDeployModelTasks(Set<String> liveDeployTaskIds) {
+        if (mlFeatureEnabledSetting.isMultiTenancyEnabled() || !clusterService.state().metadata().hasIndex(ML_TASK_INDEX)) {
+            return;
+        }
+        long taskTimeoutMs = clusterService.getClusterSettings().get(ML_COMMONS_ML_TASK_TIMEOUT_IN_SECONDS) * 1000L;
+        // twice the timeout: a live coordinating node times out its own tasks after one timeout, so only orphans remain
+        long olderThan = Instant.now().toEpochMilli() - 2 * taskTimeoutMs;
+        BoolQueryBuilder query = new BoolQueryBuilder()
+            .filter(new TermsQueryBuilder(MLTask.TASK_TYPE_FIELD, MLTaskType.DEPLOY_MODEL.name()))
+            .filter(new TermsQueryBuilder(MLTask.STATE_FIELD, MLTaskState.CREATED.name(), MLTaskState.RUNNING.name()))
+            .filter(new RangeQueryBuilder(MLTask.LAST_UPDATE_TIME_FIELD).lt(olderThan));
+        SearchRequest searchRequest = new SearchRequest(ML_TASK_INDEX)
+            .source(new SearchSourceBuilder().query(query).size(100).fetchSource(false).seqNoAndPrimaryTerm(true));
+        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
+            client.search(searchRequest, ActionListener.runBefore(ActionListener.wrap(response -> {
+                for (SearchHit hit : response.getHits().getHits()) {
+                    String taskId = hit.getId();
+                    if (liveDeployTaskIds.contains(taskId)) {
+                        continue;
+                    }
+                    log.warn("Marking orphaned deploy model task {} as FAILED", taskId);
+                    UpdateRequest updateRequest = new UpdateRequest(ML_TASK_INDEX, taskId)
+                        .doc(
+                            ImmutableMap
+                                .of(
+                                    MLTask.STATE_FIELD,
+                                    MLTaskState.FAILED.name(),
+                                    MLTask.ERROR_FIELD,
+                                    ORPHANED_DEPLOY_TASK_ERROR,
+                                    MLTask.LAST_UPDATE_TIME_FIELD,
+                                    Instant.now().toEpochMilli()
+                                )
+                        );
+                    if (hit.getSeqNo() >= 0 && hit.getPrimaryTerm() > 0) {
+                        // only if the task is unchanged since the search: it may have just completed
+                        updateRequest.setIfSeqNo(hit.getSeqNo()).setIfPrimaryTerm(hit.getPrimaryTerm());
+                    }
+                    client.update(updateRequest, ActionListener.wrap(r -> {}, e -> {
+                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                            log.debug("Deploy model task {} changed since it was found orphaned, leaving it", taskId);
+                        } else {
+                            log.warn("Failed to mark orphaned deploy model task {} as FAILED", taskId, e);
+                        }
+                    }));
+                }
+            }, e -> log.debug("Failed to search for orphaned deploy model tasks", e)), context::restore));
+        }
     }
 
     private void bulkUpdateModelState(

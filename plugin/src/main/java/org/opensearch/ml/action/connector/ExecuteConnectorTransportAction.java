@@ -8,6 +8,7 @@ package org.opensearch.ml.action.connector;
 import static org.opensearch.ml.common.CommonValue.CONNECTOR_ACTION_FIELD;
 import static org.opensearch.ml.common.CommonValue.ML_CONNECTOR_INDEX;
 
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceNotFoundException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
@@ -16,9 +17,11 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
+import org.opensearch.ml.common.connector.ConnectorProtocols;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.MLTaskResponse;
@@ -26,6 +29,7 @@ import org.opensearch.ml.common.transport.connector.MLExecuteConnectorAction;
 import org.opensearch.ml.common.transport.connector.MLExecuteConnectorRequest;
 import org.opensearch.ml.engine.MLEngineClassLoader;
 import org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
@@ -47,6 +51,7 @@ public class ExecuteConnectorTransportAction extends HandledTransportAction<Acti
     ConnectorAccessControlHelper connectorAccessControlHelper;
     EncryptorImpl encryptor;
     MLFeatureEnabledSetting mlFeatureEnabledSetting;
+    private final AuthorizationProviderFactory authorizationProviderFactory;
 
     @Inject
     public ExecuteConnectorTransportAction(
@@ -58,7 +63,8 @@ public class ExecuteConnectorTransportAction extends HandledTransportAction<Acti
         NamedXContentRegistry xContentRegistry,
         ConnectorAccessControlHelper connectorAccessControlHelper,
         EncryptorImpl encryptor,
-        MLFeatureEnabledSetting mlFeatureEnabledSetting
+        MLFeatureEnabledSetting mlFeatureEnabledSetting,
+        AuthorizationProviderFactory authorizationProviderFactory
     ) {
         super(MLExecuteConnectorAction.NAME, transportService, actionFilters, MLExecuteConnectorRequest::new);
         this.client = client;
@@ -68,6 +74,7 @@ public class ExecuteConnectorTransportAction extends HandledTransportAction<Acti
         this.connectorAccessControlHelper = connectorAccessControlHelper;
         this.encryptor = encryptor;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
+        this.authorizationProviderFactory = authorizationProviderFactory;
     }
 
     @Override
@@ -95,7 +102,61 @@ public class ExecuteConnectorTransportAction extends HandledTransportAction<Acti
             String finalConnectorAction = connectorAction;
             ActionListener<Connector> listener = ActionListener.wrap(connector -> {
                 if (connectorAccessControlHelper.validateConnectorAccess(client, connector)) {
-                    executeWithConnector(connector, finalConnectorAction, executeConnectorRequest, actionListener, true);
+                    // An MCP connector defines no actions, so the executor selected for its protocol cannot build a
+                    // payload for one - the accessors are unimplemented and escape as a 500. MCP connectors are
+                    // reached through the agent and MCP tool APIs, not through connector execute.
+                    if (ConnectorProtocols.isMcpProtocol(connector.getProtocol())) {
+                        log.error("Rejected execute on MCP connector {}", connectorId);
+                        actionListener
+                            .onFailure(
+                                new OpenSearchStatusException(
+                                    "Cannot execute an MCP connector: protocol ["
+                                        + connector.getProtocol()
+                                        + "] defines no executable action.",
+                                    RestStatus.BAD_REQUEST
+                                )
+                            );
+                        return;
+                    }
+                    // adding tenantID as null, because we are not implement multi-tenancy for this feature yet.
+                    ActionListener<Boolean> decryptSuccessfulListener = ActionListener.wrap(r -> {
+                        RemoteConnectorExecutor connectorExecutor = MLEngineClassLoader
+                            .initInstance(connector.getProtocol(), connector, Connector.class);
+                        connectorExecutor.setConnectorPrivateIpEnabled(mlFeatureEnabledSetting.isConnectorPrivateIpEnabled());
+                        connectorExecutor.setTrustedConnectorEndpointsRegex(mlFeatureEnabledSetting.getTrustedConnectorEndpointsRegex());
+                        connectorExecutor.setLegacyActionUrlOriginEnabled(mlFeatureEnabledSetting::isLegacyActionUrlOriginEnabled);
+                        connectorExecutor.setAuthorizationProviderFactory(authorizationProviderFactory);
+                        connectorExecutor.setScriptService(scriptService);
+                        connectorExecutor.setClusterService(clusterService);
+                        connectorExecutor.setClient(client);
+                        connectorExecutor.setXContentRegistry(xContentRegistry);
+                        connectorExecutor
+                            .executeAction(finalConnectorAction, executeConnectorRequest.getMlInput(), ActionListener.wrap(taskResponse -> {
+                                connectorExecutor.close();
+                                connector.removeCredential();
+                                actionListener.onResponse(taskResponse);
+                            }, e -> {
+                                connectorExecutor.close();
+                                connector.removeCredential();
+                                actionListener.onFailure(e);
+                            }));
+                    }, e -> {
+                        log.error("Failed to decrypt credentials in connector", e);
+                        connector.removeCredential();
+                        actionListener.onFailure(e);
+                    });
+                    connector.decrypt(finalConnectorAction, encryptor::decrypt, null, decryptSuccessfulListener);
+                } else {
+                    // Without this the listener is never completed on denial, so the request hangs until the client
+                    // gives up instead of reporting that access was refused.
+                    log.error("You don't have permission to execute this connector, connector id: {}", connectorId);
+                    actionListener
+                        .onFailure(
+                            new OpenSearchStatusException(
+                                "You don't have permission to execute this connector, connector id: " + connectorId,
+                                RestStatus.FORBIDDEN
+                            )
+                        );
                 }
             }, e -> {
                 log.error("Failed to get connector " + connectorId, e);
@@ -106,40 +167,6 @@ public class ExecuteConnectorTransportAction extends HandledTransportAction<Acti
             }
         } else {
             actionListener.onFailure(new ResourceNotFoundException("Can't find connector " + connectorId));
-        }
-    }
-
-    private void executeWithConnector(
-        Connector connector,
-        String action,
-        MLExecuteConnectorRequest request,
-        ActionListener<MLTaskResponse> listener,
-        boolean decryptWithEncryptor
-    ) {
-        String connectorTenantId = connector.getTenantId();
-        if (decryptWithEncryptor) {
-            connector.decrypt(action, (credential, tenantId) -> encryptor.decrypt(credential, tenantId), connectorTenantId);
-        } else {
-            connector.decrypt(action, (credential, tenantId) -> credential, connectorTenantId);
-        }
-        try {
-            RemoteConnectorExecutor connectorExecutor = MLEngineClassLoader
-                .initInstance(connector.getProtocol(), connector, Connector.class);
-            connectorExecutor.setConnectorPrivateIpEnabled(mlFeatureEnabledSetting.isConnectorPrivateIpEnabled());
-            connectorExecutor.setScriptService(scriptService);
-            connectorExecutor.setClusterService(clusterService);
-            connectorExecutor.setClient(client);
-            connectorExecutor.setXContentRegistry(xContentRegistry);
-            connectorExecutor.executeAction(action, request.getMlInput(), ActionListener.wrap(response -> {
-                connector.removeCredential();
-                listener.onResponse(response);
-            }, e -> {
-                connector.removeCredential();
-                listener.onFailure(e);
-            }));
-        } catch (Exception e) {
-            connector.removeCredential();
-            listener.onFailure(e);
         }
     }
 
