@@ -11,6 +11,8 @@ import static org.opensearch.ml.utils.MLExceptionUtils.AGENT_FRAMEWORK_DISABLED_
 
 import java.io.IOException;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agent.MLSearchAgentAction;
@@ -38,7 +40,7 @@ public class RestMLSearchAgentAction extends AbstractMLSearchAction<MLAgent> {
     @Override
     protected RestChannelConsumer prepareRequest(RestRequest request, NodeClient client) throws IOException {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException(AGENT_FRAMEWORK_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(AGENT_FRAMEWORK_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
 
         return super.prepareRequest(request, client);

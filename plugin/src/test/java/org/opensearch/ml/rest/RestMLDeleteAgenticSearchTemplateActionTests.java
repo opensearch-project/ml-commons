@@ -17,8 +17,10 @@ import java.util.Map;
 import org.junit.Before;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agenticsearch.MLDeleteAgenticSearchTemplateAction;
@@ -84,13 +86,15 @@ public class RestMLDeleteAgenticSearchTemplateActionTests extends OpenSearchTest
 
     public void testGetRequestAgentFrameworkDisabled() {
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> restAction.getRequest(idRequest("t")));
+        OpenSearchStatusException e = assertThrows(OpenSearchStatusException.class, () -> restAction.getRequest(idRequest("t")));
+        assertEquals(RestStatus.FORBIDDEN, e.status());
         assertEquals("Agent framework is disabled", e.getMessage());
     }
 
     public void testGetRequestAgenticSearchTemplateDisabled() {
         when(mlFeatureEnabledSetting.isAgenticSearchTemplateEnabled()).thenReturn(false);
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> restAction.getRequest(idRequest("t")));
+        OpenSearchStatusException e = assertThrows(OpenSearchStatusException.class, () -> restAction.getRequest(idRequest("t")));
+        assertEquals(RestStatus.FORBIDDEN, e.status());
         assertTrue(e.getMessage().contains("agentic search template APIs are not enabled"));
     }
 

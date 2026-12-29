@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agenticsearch.MLDeleteAgenticSearchTemplateAction;
 import org.opensearch.ml.common.transport.agenticsearch.MLDeleteAgenticSearchTemplateRequest;
@@ -58,10 +60,10 @@ public class RestMLDeleteAgenticSearchTemplateAction extends BaseRestHandler {
     @VisibleForTesting
     MLDeleteAgenticSearchTemplateRequest getRequest(RestRequest request) {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException("Agent framework is disabled");
+            throw new OpenSearchStatusException("Agent framework is disabled", RestStatus.FORBIDDEN);
         }
         if (!mlFeatureEnabledSetting.isAgenticSearchTemplateEnabled()) {
-            throw new IllegalStateException(ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_DISABLED_MESSAGE);
+            throw new OpenSearchStatusException(ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
         }
         String templateId = request.param(PARAMETER_TEMPLATE_ID);
         if (templateId == null || templateId.trim().isEmpty()) {

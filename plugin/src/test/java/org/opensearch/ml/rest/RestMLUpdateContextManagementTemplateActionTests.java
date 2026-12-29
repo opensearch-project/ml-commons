@@ -20,8 +20,10 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -119,10 +121,11 @@ public class RestMLUpdateContextManagementTemplateActionTests extends OpenSearch
             .withContent(new BytesArray("{}"), MediaTypeRegistry.JSON)
             .build();
 
-        IllegalStateException exception = expectThrows(IllegalStateException.class, () -> {
+        OpenSearchStatusException exception = expectThrows(OpenSearchStatusException.class, () -> {
             restAction.getRequest(request);
         });
         assertEquals("Agent framework is disabled", exception.getMessage());
+        assertEquals(RestStatus.FORBIDDEN, exception.status());
     }
 
     @Test

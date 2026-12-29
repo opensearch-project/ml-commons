@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.agenticsearch.AgenticSearchTemplate;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -63,10 +65,10 @@ public class RestMLUpdateAgenticSearchTemplateAction extends BaseRestHandler {
     @VisibleForTesting
     MLUpdateAgenticSearchTemplateRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException("Agent framework is disabled");
+            throw new OpenSearchStatusException("Agent framework is disabled", RestStatus.FORBIDDEN);
         }
         if (!mlFeatureEnabledSetting.isAgenticSearchTemplateEnabled()) {
-            throw new IllegalStateException(ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_DISABLED_MESSAGE);
+            throw new OpenSearchStatusException(ML_COMMONS_AGENTIC_SEARCH_TEMPLATE_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
         }
         String templateId = request.param(PARAMETER_TEMPLATE_ID);
         if (templateId == null || templateId.trim().isEmpty()) {

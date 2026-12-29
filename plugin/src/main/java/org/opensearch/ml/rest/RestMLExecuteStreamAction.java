@@ -375,7 +375,7 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
 
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException(AGENT_FRAMEWORK_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(AGENT_FRAMEWORK_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
         String tenantId = getTenantID(mlFeatureEnabledSetting.isMultiTenancyEnabled(), request);
         FunctionName functionName = FunctionName.AGENT;
@@ -385,7 +385,7 @@ public class RestMLExecuteStreamAction extends BaseRestHandler {
         Input input;
         if (AGUIInputConverter.isAGUIInput(requestBodyJson)) {
             if (!mlFeatureEnabledSetting.isAGUIEnabled()) {
-                throw new IllegalStateException(ML_COMMONS_AG_UI_DISABLED_MESSAGE);
+                throw new OpenSearchStatusException(ML_COMMONS_AG_UI_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
             }
             log.debug("AG-UI: Detected AG-UI input format for streaming agent: {}", agentId);
             input = AGUIInputConverter.convertFromAGUIInput(requestBodyJson, agentId, tenantId, async);

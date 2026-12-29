@@ -24,11 +24,13 @@ import org.junit.rules.ExpectedException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -116,10 +118,16 @@ public class RestMLRegisterAgentActionTests extends OpenSearchTestCase {
 
     public void testRegisterAgentRequestWhenFrameworkDisabled() throws Exception {
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
-        exceptionRule.expect(IllegalStateException.class);
-        exceptionRule.expectMessage("Agent Framework is currently disabled. To enable it, update the setting \"plugins.ml_commons.agent_framework_enabled\" to true.");
         RestRequest request = getRestRequest();
-        restMLRegisterAgentAction.handleRequest(request, channel, client);
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLRegisterAgentAction.handleRequest(request, channel, client)
+        );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
+        assertEquals(
+            "Agent Framework is currently disabled. To enable it, update the setting \"plugins.ml_commons.agent_framework_enabled\" to true.",
+            e.getMessage()
+        );
     }
 
     public void testRegisterAgentWithModelWhenUnifiedAgentApiDisabled() throws Exception {

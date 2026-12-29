@@ -18,8 +18,10 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.contextmanagement.MLGetContextManagementTemplateAction;
@@ -101,14 +103,17 @@ public class RestMLGetContextManagementTemplateActionTests extends OpenSearchTes
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
         RestRequest request = getRestRequest();
         
-        assertThrows(IllegalStateException.class, () -> restAction.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(OpenSearchStatusException.class, () -> restAction.handleRequest(request, channel, client));
+        
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     public void testGetRequestWithAgentFrameworkDisabled() {
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
         RestRequest request = getRestRequest();
         
-        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> restAction.getRequest(request));
+        OpenSearchStatusException exception = assertThrows(OpenSearchStatusException.class, () -> restAction.getRequest(request));
+        assertEquals(RestStatus.FORBIDDEN, exception.status());
         assertEquals("Agent framework is disabled", exception.getMessage());
     }
 

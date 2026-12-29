@@ -67,7 +67,7 @@ public class RestMLRegisterAgentAction extends BaseRestHandler {
     @VisibleForTesting
     MLRegisterAgentRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException(AGENT_FRAMEWORK_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(AGENT_FRAMEWORK_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
         String tenantId = getTenantID(mlFeatureEnabledSetting.isMultiTenancyEnabled(), request);
         XContentParser parser = request.contentParser();

@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agent.MLAgentUpdateAction;
@@ -66,7 +68,7 @@ public class RestMLUpdateAgentAction extends BaseRestHandler {
     @VisibleForTesting
     MLAgentUpdateRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException(AGENT_FRAMEWORK_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(AGENT_FRAMEWORK_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
 
         String agentId = request.param(PARAMETER_AGENT_ID);
