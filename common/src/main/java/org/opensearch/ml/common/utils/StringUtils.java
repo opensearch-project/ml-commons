@@ -817,6 +817,10 @@ public class StringUtils {
             || token == XContentParser.Token.VALUE_NULL
             || token == XContentParser.Token.VALUE_EMBEDDED_OBJECT
             || !token.isValue()) {
+            if (token == XContentParser.Token.START_OBJECT || token == XContentParser.Token.START_ARRAY) {
+                // Leave the parser after the rejected element, so a caller that catches this can keep parsing
+                parser.skipChildren();
+            }
             throw new IllegalArgumentException("[" + fieldName + "] must contain only string values, found " + token);
         }
         return parser.text();

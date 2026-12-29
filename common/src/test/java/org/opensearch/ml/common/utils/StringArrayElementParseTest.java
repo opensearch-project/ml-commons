@@ -58,6 +58,14 @@ public class StringArrayElementParseTest {
     }
 
     @Test
+    public void arrayElementText_SkipsRejectedContainer() throws IOException {
+        XContentParser parser = parser("[{\"a\": [1]}, \"b\"]");
+        assertThrows(IllegalArgumentException.class, () -> nextText(parser));
+        assertEquals(XContentParser.Token.END_OBJECT, parser.currentToken());
+        assertEquals("b", nextText(parser));
+    }
+
+    @Test
     public void arrayElementText_ReadsScalarsAsText() throws IOException {
         XContentParser parser = parser("[\"a\", 1, true]");
         assertEquals("a", nextText(parser));
