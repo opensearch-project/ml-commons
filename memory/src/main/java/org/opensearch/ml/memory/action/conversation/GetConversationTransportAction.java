@@ -19,13 +19,14 @@ package org.opensearch.ml.memory.action.conversation;
 
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.conversation.ConversationMeta;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.memory.ConversationalMemoryHandler;
@@ -74,7 +75,7 @@ public class GetConversationTransportAction extends HandledTransportAction<GetCo
     @Override
     public void doExecute(Task task, GetConversationRequest request, ActionListener<GetConversationResponse> actionListener) {
         if (!featureIsEnabled) {
-            actionListener.onFailure(new OpenSearchException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE));
+            actionListener.onFailure(new OpenSearchStatusException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         } else {
             String conversationId = request.getConversationId();

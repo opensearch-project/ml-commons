@@ -10,7 +10,7 @@ import static org.opensearch.ml.common.conversation.ConversationalIndexConstants
 import java.time.Instant;
 import java.util.Map;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -20,6 +20,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.conversation.ConversationalIndexConstants;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.memory.ConversationalMemoryHandler;
@@ -57,7 +58,7 @@ public class UpdateInteractionTransportAction extends HandledTransportAction<Act
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> listener) {
         if (!featureIsEnabled) {
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         UpdateInteractionRequest updateInteractionRequest = UpdateInteractionRequest.fromActionRequest(request);
