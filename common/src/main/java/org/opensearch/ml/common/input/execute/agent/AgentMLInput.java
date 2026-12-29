@@ -11,6 +11,7 @@ import static org.opensearch.ml.common.CommonValue.VERSION_2_19_0;
 import static org.opensearch.ml.common.agent.MLAgent.CONTEXT_MANAGEMENT_NAME_FIELD;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.opensearch.Version;
@@ -148,6 +149,10 @@ public class AgentMLInput extends MLInput {
                     break;
                 case PARAMETERS_FIELD:
                     ensureObjectOrNull(parser, PARAMETERS_FIELD);
+                    if (parser.currentToken() == XContentParser.Token.VALUE_NULL) {
+                        inputDataset = new RemoteInferenceInputDataSet(new HashMap<>());
+                        break;
+                    }
                     Map<String, Object> parameterObjs = parser.map();
                     Map<String, String> parameters = StringUtils.getParameterMap(parameterObjs);
                     // Extract context_management from parameters. Read from the string map: a cast of the raw value

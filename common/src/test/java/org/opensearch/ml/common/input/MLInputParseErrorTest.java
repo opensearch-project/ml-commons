@@ -69,6 +69,7 @@ public class MLInputParseErrorTest {
     public void agentInput_NullParameters_IsAccepted() throws IOException {
         MLInput input = MLInput.parse(parser("{\"parameters\": null, \"input\": \"question\"}"), "agent");
         assertTrue(input instanceof AgentMLInput);
+        assertTrue(((RemoteInferenceInputDataSet) input.getInputDataset()).getParameters().isEmpty());
     }
 
     @Test
