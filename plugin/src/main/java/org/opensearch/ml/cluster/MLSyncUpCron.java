@@ -60,6 +60,7 @@ import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsAction;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsRequest;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.remote.metadata.client.BulkDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.SearchDataObjectRequest;
@@ -86,7 +87,7 @@ public class MLSyncUpCron implements Runnable {
         "Deploy model task is no longer tracked by any node in the cluster; its coordinating node may have left the cluster";
     private int runCount;
     private Client client;
-    private final Client pluginClient;
+    private final PluginClient pluginClient;
     private final SdkClient sdkClient;
     private ClusterService clusterService;
     private DiscoveryNodeHelper nodeHelper;
@@ -120,7 +121,7 @@ public class MLSyncUpCron implements Runnable {
      */
     public MLSyncUpCron(
         Client client,
-        Client pluginClient,
+        PluginClient pluginClient,
         SdkClient sdkClient,
         ClusterService clusterService,
         DiscoveryNodeHelper nodeHelper,

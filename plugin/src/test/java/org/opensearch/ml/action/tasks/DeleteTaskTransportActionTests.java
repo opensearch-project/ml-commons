@@ -6,7 +6,6 @@
 package org.opensearch.ml.action.tasks;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
@@ -21,6 +20,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -104,7 +104,7 @@ public class DeleteTaskTransportActionTests extends OpenSearchTestCase {
             new DeleteTaskTransportAction(
                 transportService,
                 actionFilters,
-                new PluginSdkClient(sdkClient),
+                PluginSdkClient.create(sdkClient, client, NamedXContentRegistry.EMPTY, Map.of(), Runnable::run),
                 xContentRegistry,
                 mlFeatureEnabledSetting
             )
@@ -140,22 +140,8 @@ public class DeleteTaskTransportActionTests extends OpenSearchTestCase {
         DeleteResponse deleteResponse = new DeleteResponse(new ShardId(ML_TASK_INDEX, "_na_", 0), "TASK_ID", 1, 0, 2, true);
         GetResponse getResponse = prepareMLTask(MLTaskState.COMPLETED);
         List<String> actionsAsSubject = new ArrayList<>();
-        doAnswer(invocation -> {
-            if (TestPluginSubject.runsAsSubject(threadContext)) {
-                actionsAsSubject.add("get");
-            }
-            ActionListener<GetResponse> listener = invocation.getArgument(2);
-            listener.onResponse(getResponse);
-            return null;
-        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
-        doAnswer(invocation -> {
-            if (TestPluginSubject.runsAsSubject(threadContext)) {
-                actionsAsSubject.add("delete");
-            }
-            ActionListener<DeleteResponse> listener = invocation.getArgument(2);
-            listener.onResponse(deleteResponse);
-            return null;
-        }).when(client).execute(eq(DeleteAction.INSTANCE), any(), any());
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", actionsAsSubject);
+        TestPluginSubject.answer(client, DeleteAction.INSTANCE, deleteResponse, "delete", actionsAsSubject);
         PluginSdkClient pluginSdkClient = TestPluginSubject.pluginSdkClient(client);
 
         new DeleteTaskTransportAction(transportService, actionFilters, pluginSdkClient, xContentRegistry, mlFeatureEnabledSetting)

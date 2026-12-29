@@ -118,8 +118,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
 
     Client client;
     SdkClient sdkClient;
-    // Reads ML task documents as the plugin subject.
-    SdkClient pluginSdkClient;
+    PluginSdkClient pluginSdkClient;
     NamedXContentRegistry xContentRegistry;
 
     ClusterService clusterService;
@@ -189,7 +188,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         super(MLTaskGetAction.NAME, transportService, actionFilters, MLTaskGetRequest::new);
         this.client = client;
         this.sdkClient = sdkClient;
-        this.pluginSdkClient = pluginSdkClient.get();
+        this.pluginSdkClient = pluginSdkClient;
         this.xContentRegistry = xContentRegistry;
         this.clusterService = clusterService;
         this.scriptService = scriptService;
@@ -273,7 +272,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             .build();
 
         try {
-            pluginSdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
+            pluginSdkClient.get().getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
                 handleAsyncResponse(r, throwable, taskId, isUserInitiatedGetTaskRequest, tenantId, actionListener);
             });
         } catch (Exception e) {

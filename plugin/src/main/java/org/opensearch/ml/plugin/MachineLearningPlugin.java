@@ -780,7 +780,7 @@ public class MachineLearningPlugin extends Plugin
         stats.put(MLNodeLevelStat.ML_OAUTH2_UNAUTHORIZED_RESPONSE_COUNT, new MLStat<>(false, new CounterSupplier()));
         this.mlStats = new MLStats(stats);
 
-        mlTaskManager = new MLTaskManager(pluginClient, pluginSdkClient.get(), threadPool, mlIndicesHandler);
+        mlTaskManager = new MLTaskManager(pluginClient, pluginSdkClient, threadPool, mlIndicesHandler);
         mlFeatureEnabledSetting.addListener(mlTaskManager);
         modelHelper = new ModelHelper(mlEngine);
 

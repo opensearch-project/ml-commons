@@ -28,6 +28,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REM
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -195,25 +196,7 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
             );
 
         getTaskTransportAction = spy(
-            new GetTaskTransportAction(
-                transportService,
-                actionFilters,
-                client,
-                sdkClient,
-                new PluginSdkClient(sdkClient),
-                xContentRegistry,
-                clusterService,
-                scriptService,
-                connectorAccessControlHelper,
-                modelAccessControlHelper,
-                encryptor,
-                mlTaskManager,
-                mlModelManager,
-                mlFeatureEnabledSetting,
-                settings,
-                mlEngine,
-                authorizationProviderFactory
-            )
+            newAction(PluginSdkClient.create(sdkClient, client, NamedXContentRegistry.EMPTY, Map.of(), Runnable::run))
         );
 
         MLModel mlModel = mock(MLModel.class);
@@ -296,44 +279,17 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
     public void testGetTask_ReadsTaskAsPluginSubjectAndRespondsAsCaller() throws IOException {
         GetResponse getResponse = prepareMLTask(FunctionName.TEXT_EMBEDDING, MLTaskType.REGISTER_MODEL, null);
         threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
-        AtomicBoolean readAsSubject = new AtomicBoolean();
-        doAnswer(invocation -> {
-            readAsSubject
-                .set(TestPluginSubject.runsAsSubject(threadContext) && threadContext.getHeader(TestPluginSubject.CALLER_HEADER) == null);
-            ActionListener<GetResponse> listener = invocation.getArgument(2);
-            listener.onResponse(getResponse);
-            return null;
-        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
+        List<String> readsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", readsAsSubject);
         AtomicBoolean respondedAsCaller = new AtomicBoolean();
         ActionListener<MLTaskGetResponse> listener = ActionListener
             .wrap(
                 r -> respondedAsCaller.set("caller".equals(threadContext.getHeader(TestPluginSubject.CALLER_HEADER))),
                 e -> fail("unexpected failure: " + e)
             );
-        PluginSdkClient pluginSdkClient = TestPluginSubject.pluginSdkClient(client);
-        GetTaskTransportAction action = new GetTaskTransportAction(
-            transportService,
-            actionFilters,
-            client,
-            sdkClient,
-            pluginSdkClient,
-            xContentRegistry,
-            clusterService,
-            scriptService,
-            connectorAccessControlHelper,
-            modelAccessControlHelper,
-            encryptor,
-            mlTaskManager,
-            mlModelManager,
-            mlFeatureEnabledSetting,
-            clusterService.getSettings(),
-            mlEngine,
-            authorizationProviderFactory
-        );
+        newAction(TestPluginSubject.pluginSdkClient(client)).doExecute(null, mlTaskGetRequest, listener);
 
-        action.doExecute(null, mlTaskGetRequest, listener);
-
-        assertTrue("the task index must be read as the plugin subject", readAsSubject.get());
+        assertEquals("the task index must be read as the plugin subject", List.of("get"), readsAsSubject);
         assertTrue("the response must reach the caller in the caller's context", respondedAsCaller.get());
     }
 
@@ -766,5 +722,27 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
 
         // Verify remoteJob is unchanged
         assertEquals("test-job", mlTask.getRemoteJob().get("TransformJobName"));
+    }
+
+    private GetTaskTransportAction newAction(PluginSdkClient pluginSdkClient) {
+        return new GetTaskTransportAction(
+            transportService,
+            actionFilters,
+            client,
+            sdkClient,
+            pluginSdkClient,
+            xContentRegistry,
+            clusterService,
+            scriptService,
+            connectorAccessControlHelper,
+            modelAccessControlHelper,
+            encryptor,
+            mlTaskManager,
+            mlModelManager,
+            mlFeatureEnabledSetting,
+            clusterService.getSettings(),
+            mlEngine,
+            authorizationProviderFactory
+        );
     }
 }

@@ -36,7 +36,6 @@ import org.opensearch.remote.metadata.client.DeleteDataObjectRequest;
 import org.opensearch.remote.metadata.client.DeleteDataObjectResponse;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
 import org.opensearch.remote.metadata.client.GetDataObjectResponse;
-import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.search.fetch.subphase.FetchSourceContext;
 import org.opensearch.tasks.Task;
@@ -47,8 +46,7 @@ import lombok.extern.log4j.Log4j2;
 @Log4j2
 public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequest, DeleteResponse> {
 
-    // Reads and deletes ML task documents as the plugin subject.
-    private final SdkClient sdkClient;
+    private final PluginSdkClient pluginSdkClient;
     private final NamedXContentRegistry xContentRegistry;
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
@@ -70,7 +68,7 @@ public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequ
         MLFeatureEnabledSetting mlFeatureEnabledSetting
     ) {
         super(MLTaskDeleteAction.NAME, transportService, actionFilters, MLTaskDeleteRequest::new);
-        this.sdkClient = pluginSdkClient.get();
+        this.pluginSdkClient = pluginSdkClient;
         this.xContentRegistry = xContentRegistry;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
     }
@@ -95,7 +93,7 @@ public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequ
             .build();
 
         try {
-            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, throwable) -> {
+            pluginSdkClient.get().getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, throwable) -> {
                 if (throwable != null) {
                     handleGetError(throwable, taskId, actionListener);
                     return;
@@ -175,7 +173,8 @@ public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequ
         DeleteRequest deleteRequest = new DeleteRequest(ML_TASK_INDEX, taskId);
 
         try {
-            sdkClient
+            pluginSdkClient
+                .get()
                 .deleteDataObjectAsync(
                     DeleteDataObjectRequest.builder().index(deleteRequest.index()).id(deleteRequest.id()).tenantId(tenantId).build()
                 )

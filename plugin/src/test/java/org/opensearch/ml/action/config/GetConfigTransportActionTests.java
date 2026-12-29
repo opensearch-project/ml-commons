@@ -6,7 +6,6 @@
 package org.opensearch.ml.action.config;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -16,6 +15,8 @@ import static org.opensearch.ml.common.CommonValue.MASTER_KEY;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -103,7 +104,7 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
             new GetConfigTransportAction(
                 transportService,
                 actionFilters,
-                new PluginSdkClient(sdkClient),
+                TestPluginSubject.pluginSdkClient(sdkClient, client),
                 xContentRegistry,
                 mlFeatureEnabledSetting
             )
@@ -211,14 +212,8 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
         String configID = "config_id";
         GetResponse getResponse = prepareMLConfig(configID);
         threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
-        AtomicBoolean readAsSubject = new AtomicBoolean();
-        doAnswer(invocation -> {
-            readAsSubject
-                .set(TestPluginSubject.runsAsSubject(threadContext) && threadContext.getHeader(TestPluginSubject.CALLER_HEADER) == null);
-            ActionListener<GetResponse> listener = invocation.getArgument(2);
-            listener.onResponse(getResponse);
-            return null;
-        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
+        List<String> readsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", readsAsSubject);
         AtomicBoolean respondedAsCaller = new AtomicBoolean();
         ActionListener<MLConfigGetResponse> listener = ActionListener
             .wrap(
@@ -230,7 +225,7 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
         new GetConfigTransportAction(transportService, actionFilters, pluginSdkClient, xContentRegistry, mlFeatureEnabledSetting)
             .doExecute(null, new MLConfigGetRequest(configID, null), listener);
 
-        assertTrue("the config index must be read as the plugin subject", readAsSubject.get());
+        assertEquals("the config index must be read as the plugin subject", List.of("get"), readsAsSubject);
         assertTrue("the response must reach the caller in the caller's context", respondedAsCaller.get());
     }
 

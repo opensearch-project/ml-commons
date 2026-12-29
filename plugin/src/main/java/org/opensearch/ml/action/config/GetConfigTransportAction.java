@@ -30,7 +30,6 @@ import org.opensearch.ml.common.transport.config.MLConfigGetRequest;
 import org.opensearch.ml.common.transport.config.MLConfigGetResponse;
 import org.opensearch.ml.utils.TenantAwareHelper;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
-import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -43,8 +42,7 @@ import lombok.extern.log4j.Log4j2;
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class GetConfigTransportAction extends HandledTransportAction<ActionRequest, MLConfigGetResponse> {
 
-    // Reads ML config documents as the plugin subject.
-    SdkClient sdkClient;
+    PluginSdkClient pluginSdkClient;
     NamedXContentRegistry xContentRegistry;
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
@@ -66,7 +64,7 @@ public class GetConfigTransportAction extends HandledTransportAction<ActionReque
         MLFeatureEnabledSetting mlFeatureEnabledSetting
     ) {
         super(MLConfigGetAction.NAME, transportService, actionFilters, MLConfigGetRequest::new);
-        this.sdkClient = pluginSdkClient.get();
+        this.pluginSdkClient = pluginSdkClient;
         this.xContentRegistry = xContentRegistry;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
     }
@@ -94,7 +92,7 @@ public class GetConfigTransportAction extends HandledTransportAction<ActionReque
         }
 
         try {
-            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
+            pluginSdkClient.get().getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
                 log.debug("Completed Get Agent Request, id:{}", configId);
                 if (throwable != null) {
                     Exception e = SdkClientUtils.unwrapAndConvertToException(throwable);

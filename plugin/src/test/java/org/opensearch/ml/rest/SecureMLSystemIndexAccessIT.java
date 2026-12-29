@@ -15,9 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpHost;
-import org.apache.hc.core5.http.message.BasicHeader;
 import org.junit.After;
 import org.junit.Before;
 import org.opensearch.client.Request;
@@ -26,9 +24,8 @@ import org.opensearch.client.RestClient;
 import org.opensearch.commons.rest.SecureRestClientBuilder;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.utils.TestHelper;
-
-import com.google.common.collect.ImmutableList;
 
 /**
  * Checks that ML Commons reaches its task and config indices as the plugin, so a user with ML permissions and no index
@@ -76,23 +73,16 @@ public class SecureMLSystemIndexAccessIT extends MLCommonsRestTestCase {
         String taskId = (String) registerResponse.get("task_id");
         assertNotNull(registerResponse.toString(), taskId);
 
-        assertBusy(() -> {
-            Map<String, Object> task = parseResponseToMap(
-                TestHelper.makeRequest(mlUserClient, "GET", "/_plugins/_ml/tasks/" + taskId, null, "", null)
-            );
-            assertEquals(task.toString(), MLTaskState.COMPLETED.name(), task.get("state"));
-        }, 60, TimeUnit.SECONDS);
+        assertBusy(
+            () -> getTask(mlUserClient, taskId, task -> assertEquals(task.toString(), MLTaskState.COMPLETED.name(), task.get("state"))),
+            60,
+            TimeUnit.SECONDS
+        );
 
         assertDenied(() -> TestHelper.makeRequest(mlUserClient, "GET", "/" + ML_TASK_INDEX + "/_doc/" + taskId, null, "", null));
 
-        Map<String, Object> deleteResponse = parseResponseToMap(
-            TestHelper.makeRequest(mlUserClient, "DELETE", "/_plugins/_ml/tasks/" + taskId, null, "", null)
-        );
-        assertEquals("deleted", deleteResponse.get("result"));
-        ResponseException notFound = expectThrows(
-            ResponseException.class,
-            () -> TestHelper.makeRequest(mlUserClient, "GET", "/_plugins/_ml/tasks/" + taskId, null, "", null)
-        );
+        deleteTask(mlUserClient, taskId, deleteResponse -> assertEquals("deleted", deleteResponse.get("result")));
+        ResponseException notFound = expectThrows(ResponseException.class, () -> getTask(mlUserClient, taskId, task -> {}));
         assertEquals(RestStatus.NOT_FOUND.getStatus(), notFound.getResponse().getStatusLine().getStatusCode());
     }
 
@@ -111,15 +101,7 @@ public class SecureMLSystemIndexAccessIT extends MLCommonsRestTestCase {
     }
 
     public void testPutIndexInsightConfigCreatesItsIndices() throws Exception {
-        TestHelper
-            .makeRequest(
-                client(),
-                "PUT",
-                "/_cluster/settings",
-                null,
-                "{\"persistent\":{\"plugins.ml_commons.index_insight_feature_enabled\":true}}",
-                ImmutableList.of(new BasicHeader(HttpHeaders.USER_AGENT, ""))
-            );
+        updateClusterSettings(MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.getKey(), true);
 
         Map<String, Object> response = parseResponseToMap(
             TestHelper.makeRequest(client(), "PUT", "/_plugins/_ml/index_insight_config", null, "{\"is_enable\": true}", null)

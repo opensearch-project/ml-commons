@@ -81,6 +81,8 @@ import org.opensearch.ml.common.transport.sync.MLSyncUpNodesResponse;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.utils.TestHelper;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
@@ -148,11 +150,11 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         threadContext.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, USER_STRING);
         when(client.threadPool()).thenReturn(threadPool);
         when(threadPool.getThreadContext()).thenReturn(threadContext);
-        // The tests that do not check which client a call uses give the job the same client for both roles.
-        syncUpCron = cronWithPluginClient(client);
+        // The tests that do not check which client a call uses give the job one mock as both clients.
+        syncUpCron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(client));
     }
 
-    private MLSyncUpCron cronWithPluginClient(Client pluginClient) {
+    private MLSyncUpCron cronWithPluginClient(PluginClient pluginClient) {
         return new MLSyncUpCron(
             client,
             pluginClient,
@@ -189,7 +191,8 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
 
     public void testInitMlConfig_UsesPluginClient() {
         Client pluginClient = mock(Client.class);
-        MLSyncUpCron cron = cronWithPluginClient(pluginClient);
+        when(pluginClient.threadPool()).thenReturn(threadPool);
+        MLSyncUpCron cron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(pluginClient));
         doAnswer(invocation -> {
             ActionListener<GetResponse> listener = invocation.getArgument(1);
             GetResponse response = mock(GetResponse.class);
@@ -823,7 +826,8 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
 
     public void testFailOrphanedDeployModelTasks_usesPluginClient() {
         Client pluginClient = mock(Client.class);
-        MLSyncUpCron cron = cronWithPluginClient(pluginClient);
+        when(pluginClient.threadPool()).thenReturn(threadPool);
+        MLSyncUpCron cron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(pluginClient));
         taskIndexExists(true);
         doAnswer(invocation -> {
             ActionListener<SearchResponse> listener = invocation.getArgument(1);

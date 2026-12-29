@@ -80,6 +80,7 @@ public class EncryptorImplTest {
     @Mock
     Client client;
     SdkClient sdkClient;
+    PluginSdkClient pluginSdkClient;
 
     @Mock
     ClusterService clusterService;
@@ -108,6 +109,7 @@ public class EncryptorImplTest {
         masterKey = new ConcurrentHashMap<>();
         masterKey.put(DEFAULT_TENANT_ID, GENERATED_MASTER_KEY);
         sdkClient = SdkClientFactory.createSdkClient(client, NamedXContentRegistry.EMPTY, Collections.emptyMap());
+        pluginSdkClient = PluginSdkClient.create(sdkClient, client, NamedXContentRegistry.EMPTY, Collections.emptyMap(), Runnable::run);
 
         doAnswer(invocation -> {
             ActionListener<GetResponse> listener = invocation.getArgument(1);
@@ -157,7 +159,7 @@ public class EncryptorImplTest {
         );
         when(clusterService.getClusterSettings()).thenReturn(clusterSettings);
 
-        encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
     }
 
     @Test
@@ -175,7 +177,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
@@ -205,7 +207,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
@@ -233,7 +235,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
@@ -259,7 +261,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
@@ -294,7 +296,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
         MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
@@ -325,7 +327,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertNotNull(encrypted);
@@ -337,7 +339,7 @@ public class EncryptorImplTest {
         exceptionRule.expect(RuntimeException.class);
         exceptionRule.expectMessage("test exception");
         doThrow(new RuntimeException("test exception")).when(mlIndicesHandler).initMLConfigIndex(any());
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
@@ -350,7 +352,7 @@ public class EncryptorImplTest {
             actionListener.onFailure(new RuntimeException("random test exception"));
             return null;
         }).when(mlIndicesHandler).initMLConfigIndex(any());
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
@@ -368,7 +370,7 @@ public class EncryptorImplTest {
             actionListener.onFailure(new RuntimeException("random test exception"));
             return null;
         }).when(client).get(any(), any());
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         MLTestHelper.encryptCredentials(List.of(masterKey.get(DEFAULT_TENANT_ID)), null, encryptor);
     }
 
@@ -400,7 +402,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         String decrypted = MLTestHelper.decryptCredentials(List.of(encrypted), null, encryptor);
@@ -424,7 +426,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
 
         List<String> plainTexts = List.of("test1", "test2", "test3");
@@ -502,7 +504,7 @@ public class EncryptorImplTest {
             return null;
         }).when(mlIndicesHandler).initMLConfigIndex(any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
@@ -523,7 +525,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         MLTestHelper.decryptCredentials(List.of("test"), null, encryptor);
     }
@@ -545,7 +547,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encryptor.getMasterKey(TENANT_ID));
         Assert.assertEquals("test", MLTestHelper.decryptCredentials(List.of(encrypted), TENANT_ID, encryptor));
@@ -578,7 +580,7 @@ public class EncryptorImplTest {
             return null;
         }).when(mlIndicesHandler).initMLConfigIndex(isA(ActionListener.class));
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         MLTestHelper.decryptCredentials(List.of("test"), TENANT_ID, encryptor);
     }
@@ -601,7 +603,7 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         // Initialize Encryptor and verify no master key exists initially
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
 
         // Encrypt using the specified tenant ID
@@ -640,7 +642,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).index(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
     }
 
@@ -710,7 +712,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // Old buggy code would try to access response.source().get(masterKeyId) and get null
         // This test ensures the new fix works — we access MASTER_KEY properly
@@ -753,7 +755,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         exceptionRule.expect(ResourceNotFoundException.class);
         exceptionRule.expectMessage(MASTER_KEY_NOT_READY_ERROR);
@@ -789,7 +791,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         exceptionRule.expect(ResourceNotFoundException.class);
         exceptionRule.expectMessage(MASTER_KEY_NOT_READY_ERROR);
@@ -825,7 +827,7 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         // Now run encryption; it should handle the version conflict by fetching the key, and then succeed.
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         // This will go through the PUT failure, then version conflict handling, and use the returned key.
         String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
         Assert.assertNotNull(encrypted);
@@ -855,7 +857,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // We expect an MLException (or a ResourceNotFoundException) to be thrown due to the failure in getting the key.
         exceptionRule.expect(MLException.class);
@@ -917,7 +919,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         for (int i = 0; i < 3; i++) {
             String encrypted = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
@@ -963,7 +965,7 @@ public class EncryptorImplTest {
     }
 
     void testEncryptionDecryption(String tenantId, String text, CountDownLatch threadLatch) {
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         Assert.assertNull(encryptor.getMasterKey(null));
         String encrypted = MLTestHelper.encryptCredentials(List.of(text), tenantId, encryptor);
         Assert.assertNotNull(encrypted);
@@ -988,7 +990,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // First encryption caches the key - should call DDB
         String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
@@ -1023,7 +1025,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // Initially no key should be cached
         Assert.assertNull(encryptor.getMasterKey(TENANT_ID));
@@ -1076,7 +1078,7 @@ public class EncryptorImplTest {
         }).when(client).get(any(), any());
 
         // Create encryptor with 1-second TTL for testing
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler, 1, SECONDS);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler, 1, SECONDS);
 
         // T1: First encryption with old key
         String encrypted1 = MLTestHelper.encryptCredentials(List.of("test"), TENANT_ID, encryptor);
@@ -1127,7 +1129,7 @@ public class EncryptorImplTest {
             return null;
         }).when(client).get(any(), any());
 
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // Encrypt for tenant1
         String encrypted1 = MLTestHelper.encryptCredentials(List.of("test1"), tenant1, encryptor);
@@ -1147,7 +1149,7 @@ public class EncryptorImplTest {
     @Test
     public void testCacheReturnsNullForExpiredKey() {
         // Verify that getMasterKey returns null for non-existent/expired keys
-        Encryptor encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        Encryptor encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         // Key should not exist in cache initially
         Assert.assertNull(encryptor.getMasterKey("nonexistent-tenant"));
@@ -1169,7 +1171,7 @@ public class EncryptorImplTest {
             ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(restoredKeyResponse);
             return null;
         }).when(client).get(any(), any());
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
 
         MLTestHelper.encryptCredentials(List.of("test"), null, encryptor);
         Assert.assertEquals(oldMasterKey, encryptor.getMasterKey(null));
@@ -1187,7 +1189,7 @@ public class EncryptorImplTest {
     @Test
     public void clusterChanged_ConfigIndexRestoredOverClosedIndex_ClearsCachedMasterKey() {
         // _close + _restore over the existing index keeps its index UUID; only the history UUID changes.
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
 
         encryptor.clusterChanged(configIndexChange("uuid-1", "history-1", "uuid-1", "history-restored"));
@@ -1197,7 +1199,7 @@ public class EncryptorImplTest {
 
     @Test
     public void clusterChanged_ConfigIndexDeleted_ClearsCachedMasterKey() {
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
 
         encryptor.clusterChanged(configIndexChange("uuid-1", null));
@@ -1207,7 +1209,7 @@ public class EncryptorImplTest {
 
     @Test
     public void clusterChanged_SameConfigIndex_KeepsCachedMasterKey() {
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         encryptor.setMasterKey(null, GENERATED_MASTER_KEY);
         encryptor.setMasterKey(TENANT_ID, GENERATED_MASTER_KEY);
 
@@ -1223,7 +1225,7 @@ public class EncryptorImplTest {
     public void clusterChanged_ConfigIndexCreatedWhileInitializing_KeepsFetchedMasterKey() throws IOException {
         // On a new cluster the first encrypt creates the config index, which itself changes its uuid (none -> new).
         // That must not discard the key the same request then reads.
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         doAnswer(invocation -> {
             encryptor.clusterChanged(configIndexChange(null, "uuid-created"));
             ((ActionListener<Boolean>) invocation.getArgument(0)).onResponse(true);
@@ -1244,7 +1246,7 @@ public class EncryptorImplTest {
         // A read that was sent to the old config index and completes after it was replaced returns the old key. It is
         // not cached, and the waiting request fails with the retryable "not ready" error.
         mockInitMLConfigIndexSucceeds();
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         String oldMasterKey = encryptor.generateMasterKey();
         GetResponse oldKeyResponse = prepareMLConfigResponseWithKey(null, oldMasterKey);
         GetResponse restoredKeyResponse = prepareMLConfigResponse(null);
@@ -1271,7 +1273,7 @@ public class EncryptorImplTest {
         // Another node created the config index; this node's request sees it and reads the key before this node's
         // listener sees the creation (none -> new). The key belongs to that index, so it must not be discarded.
         mockInitMLConfigIndexSucceeds();
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         GetResponse response = prepareMLConfigResponse(null);
         doAnswer(invocation -> {
             encryptor.clusterChanged(configIndexChange(null, "uuid-created"));
@@ -1287,7 +1289,7 @@ public class EncryptorImplTest {
     public void clusterChanged_ConfigIndexCreationAppliedDuringKeyCreation_KeepsCreatedMasterKey() throws IOException {
         // As above, on the path that creates the key because the new index has none yet.
         mockInitMLConfigIndexSucceeds();
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         GetResponse getResponse = prepareNotExistsGetResponse();
         doAnswer(invocation -> {
             ((ActionListener<GetResponse>) invocation.getArgument(1)).onResponse(getResponse);
@@ -1309,7 +1311,7 @@ public class EncryptorImplTest {
         // A second request waits for the first one's fetch. The index is replaced after the fetched key is cached but
         // before the second request reads it from the cache: it must get the retryable "not ready" error, not an NPE.
         mockInitMLConfigIndexSucceeds();
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         GetResponse response = prepareMLConfigResponse(null);
         AtomicReference<Exception> waitingRequestFailure = new AtomicReference<>();
         doAnswer(invocation -> {
@@ -1337,7 +1339,7 @@ public class EncryptorImplTest {
     @Test
     public void encrypt_RequestWaitingForTheKeyContinuesInItsOwnContext() throws IOException {
         mockInitMLConfigIndexSucceeds();
-        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, new PluginSdkClient(sdkClient), mlIndicesHandler);
+        EncryptorImpl encryptor = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         GetResponse response = prepareMLConfigResponse(null);
         AtomicReference<String> waitingRequestCaller = new AtomicReference<>();
         doAnswer(invocation -> {

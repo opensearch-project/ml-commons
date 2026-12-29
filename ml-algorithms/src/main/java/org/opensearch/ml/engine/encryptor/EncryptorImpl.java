@@ -102,21 +102,14 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
      * @param mlIndicesHandler creates the ML config index
      */
     public EncryptorImpl(ClusterService clusterService, Client client, PluginSdkClient pluginSdkClient, MLIndicesHandler mlIndicesHandler) {
-        this.masterKeyCacheTtlMinutes = ML_COMMONS_MASTER_KEY_CACHE_TTL_MINUTES.get(clusterService.getSettings());
-        this.tenantMasterKeys = CacheBuilder
-            .newBuilder()
-            .expireAfterWrite(masterKeyCacheTtlMinutes, TimeUnit.MINUTES)
-            .removalListener(new RemovalListener<String, String>() {
-                @Override
-                public void onRemoval(RemovalNotification<String, String> notification) {
-                    log.info("Master key cache entry removed - Tenant: {}, Cause: {}", notification.getKey(), notification.getCause());
-                }
-            })
-            .build();
-        this.clusterService = clusterService;
-        this.client = client;
-        this.sdkClient = pluginSdkClient.get();
-        this.mlIndicesHandler = mlIndicesHandler;
+        this(
+            clusterService,
+            client,
+            pluginSdkClient,
+            mlIndicesHandler,
+            ML_COMMONS_MASTER_KEY_CACHE_TTL_MINUTES.get(clusterService.getSettings()),
+            TimeUnit.MINUTES
+        );
     }
 
     // Package-private constructor for testing with custom TTL
@@ -129,6 +122,7 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         long cacheTtl,
         TimeUnit timeUnit
     ) {
+        this.masterKeyCacheTtlMinutes = timeUnit.toMinutes(cacheTtl);
         this.tenantMasterKeys = CacheBuilder
             .newBuilder()
             .expireAfterWrite(cacheTtl, timeUnit)

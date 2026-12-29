@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -220,14 +221,8 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
     public void testGetTask_ReadsTaskAsPluginSubjectAndAnswersAsCaller() throws IOException {
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.PREDICTION, new HashMap<>());
         threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
-        AtomicBoolean readAsSubject = new AtomicBoolean();
-        doAnswer(invocation -> {
-            readAsSubject
-                .set(TestPluginSubject.runsAsSubject(threadContext) && threadContext.getHeader(TestPluginSubject.CALLER_HEADER) == null);
-            ActionListener<GetResponse> listener = invocation.getArgument(2);
-            listener.onResponse(getResponse);
-            return null;
-        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
+        List<String> readsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", readsAsSubject);
         AtomicBoolean answeredAsCaller = new AtomicBoolean();
         ActionListener<MLCancelBatchJobResponse> listener = ActionListener
             .wrap(
@@ -237,7 +232,7 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
 
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, listener);
 
-        assertTrue("the task index must be read as the plugin subject", readAsSubject.get());
+        assertEquals("the task index must be read as the plugin subject", List.of("get"), readsAsSubject);
         assertTrue("the task must be handled in the caller's context", answeredAsCaller.get());
     }
 

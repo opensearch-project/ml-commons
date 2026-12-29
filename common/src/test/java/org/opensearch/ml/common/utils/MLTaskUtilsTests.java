@@ -24,11 +24,13 @@ import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.client.UpdateDataObjectResponse;
+import org.opensearch.transport.client.Client;
 
 @RunWith(MockitoJUnitRunner.class)
 public class MLTaskUtilsTests {
@@ -38,7 +40,8 @@ public class MLTaskUtilsTests {
     @Before
     public void setup() {
         this.sdkClient = mock(SdkClient.class);
-        this.pluginSdkClient = new PluginSdkClient(sdkClient);
+        // A mock SdkClient is not on the local cluster, so the holder returns it.
+        this.pluginSdkClient = PluginSdkClient.create(sdkClient, mock(Client.class), NamedXContentRegistry.EMPTY, Map.of(), Runnable::run);
     }
 
     @Test

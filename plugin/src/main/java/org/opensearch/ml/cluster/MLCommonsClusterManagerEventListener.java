@@ -33,7 +33,7 @@ public class MLCommonsClusterManagerEventListener implements LocalNodeClusterMan
 
     private final ClusterService clusterService;
     private Client client;
-    private final Client pluginClient;
+    private final PluginClient pluginClient;
     private final SdkClient sdkClient;
 
     private ThreadPool threadPool;

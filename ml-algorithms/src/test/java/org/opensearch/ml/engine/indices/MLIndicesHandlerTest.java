@@ -103,6 +103,11 @@ public class MLIndicesHandlerTest {
     ThreadContext threadContext;
     MLIndicesHandler indicesHandler;
 
+    // A handler with separate node and plugin clients, for the tests that check which client a call uses.
+    IndicesAdminClient nodeIndices;
+    IndicesAdminClient pluginIndices;
+    MLIndicesHandler splitClientHandler;
+
     @Before
     public void setUp() {
         MockitoAnnotations.openMocks(this);
@@ -128,6 +133,11 @@ public class MLIndicesHandlerTest {
         when(client.threadPool()).thenReturn(threadPool);
         when(threadPool.getThreadContext()).thenReturn(threadContext);
         indicesHandler = new MLIndicesHandler(clusterService, client, client, mlFeatureEnabledSetting);
+        Client nodeClient = mock(Client.class);
+        nodeIndices = mockIndicesAdmin(nodeClient);
+        Client pluginClient = mock(Client.class);
+        pluginIndices = mockIndicesAdmin(pluginClient);
+        splitClientHandler = new MLIndicesHandler(clusterService, nodeClient, pluginClient, mlFeatureEnabledSetting);
     }
 
     @Test
@@ -616,7 +626,7 @@ public class MLIndicesHandlerTest {
             return null;
         }).when(indicesAdminClient).create(any(), any());
 
-        // When isSystemIndex=true, should use initIndexWithoutThreadContext (plugin client)
+        // When isSystemIndex=true, should use initIndexWithoutThreadContext. The setup passes one client as both node and plugin client.
         indicesHandler.initIndexIfAbsent("test-index", "{}", null, 1, listener, true);
 
         verify(indicesAdminClient).create(isA(CreateIndexRequest.class), any());
@@ -689,29 +699,19 @@ public class MLIndicesHandlerTest {
 
     @Test
     public void testInitIndexIfAbsent_SystemIndexUsesPluginClient_OtherIndexUsesNodeClient() {
-        Client nodeClient = mock(Client.class);
-        IndicesAdminClient nodeIndices = mockIndicesAdmin(nodeClient);
-        Client pluginClient = mock(Client.class);
-        IndicesAdminClient pluginIndices = mockIndicesAdmin(pluginClient);
-        MLIndicesHandler handler = new MLIndicesHandler(clusterService, nodeClient, pluginClient, mlFeatureEnabledSetting);
         when(metadata.hasIndex(anyString())).thenReturn(false);
 
-        handler.initIndexIfAbsent(".plugins-ml-am-test-memory-sessions", "{}", null, 1, mock(ActionListener.class), true);
+        splitClientHandler.initIndexIfAbsent(".plugins-ml-am-test-memory-sessions", "{}", null, 1, mock(ActionListener.class), true);
         verify(pluginIndices).create(any(), any());
         verify(nodeIndices, never()).create(any(), any());
 
-        handler.initIndexIfAbsent("user-memory-sessions", "{}", null, 1, mock(ActionListener.class), false);
+        splitClientHandler.initIndexIfAbsent("user-memory-sessions", "{}", null, 1, mock(ActionListener.class), false);
         verify(nodeIndices).create(any(), any());
         verify(pluginIndices, times(1)).create(any(), any());
     }
 
     @Test
     public void initMLConnectorIndex_mappingUpdateUsesPluginClient() throws Exception {
-        Client nodeClient = mock(Client.class);
-        IndicesAdminClient nodeIndices = mockIndicesAdmin(nodeClient);
-        Client pluginClient = mock(Client.class);
-        IndicesAdminClient pluginIndices = mockIndicesAdmin(pluginClient);
-        MLIndicesHandler handler = new MLIndicesHandler(clusterService, nodeClient, pluginClient, mlFeatureEnabledSetting);
         mockIndexAtSchemaVersion(ML_CONNECTOR_INDEX, 5);
         resetMappingUpdated(ML_CONNECTOR_INDEX);
         doAnswer(invocation -> {
@@ -720,7 +720,7 @@ public class MLIndicesHandlerTest {
             return null;
         }).when(pluginIndices).putMapping(any(), any());
 
-        handler.initMLConnectorIndex(mock(ActionListener.class));
+        splitClientHandler.initMLConnectorIndex(mock(ActionListener.class));
 
         verify(pluginIndices).putMapping(any(), any());
         verify(pluginIndices).updateSettings(any(), any());
@@ -729,11 +729,6 @@ public class MLIndicesHandlerTest {
 
     @Test
     public void initMLConfigIndex_additiveMappingUsesPluginClient() throws Exception {
-        Client nodeClient = mock(Client.class);
-        IndicesAdminClient nodeIndices = mockIndicesAdmin(nodeClient);
-        Client pluginClient = mock(Client.class);
-        IndicesAdminClient pluginIndices = mockIndicesAdmin(pluginClient);
-        MLIndicesHandler handler = new MLIndicesHandler(clusterService, nodeClient, pluginClient, mlFeatureEnabledSetting);
         resetMappingUpdated(ML_CONFIG_INDEX);
         mockLegacyConfigIndexMapping();
         int[] putMappingCalls = { 0 };
@@ -747,7 +742,7 @@ public class MLIndicesHandlerTest {
             return null;
         }).when(pluginIndices).putMapping(any(), any());
 
-        handler.initMLConfigIndex(mock(ActionListener.class));
+        splitClientHandler.initMLConfigIndex(mock(ActionListener.class));
 
         verify(pluginIndices, times(2)).putMapping(any(), any());
         verify(pluginIndices).updateSettings(any(), any());

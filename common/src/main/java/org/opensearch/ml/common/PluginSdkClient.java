@@ -25,12 +25,7 @@ public final class PluginSdkClient {
 
     private final SdkClient sdkClient;
 
-    /**
-     * Wraps an SdkClient that already runs as the plugin subject.
-     *
-     * @param sdkClient the client for ML Commons system indices
-     */
-    public PluginSdkClient(SdkClient sdkClient) {
+    PluginSdkClient(SdkClient sdkClient) {
         this.sdkClient = Objects.requireNonNull(sdkClient, "sdkClient");
     }
 

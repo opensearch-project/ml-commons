@@ -57,6 +57,7 @@ import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.common.exception.MLLimitExceededException;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
@@ -64,15 +65,14 @@ import org.opensearch.ml.common.settings.SettingsChangeListener;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.jobs.MLJobParameter;
 import org.opensearch.ml.jobs.MLJobType;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.ml.utils.MLNodeUtils;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
-import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.client.UpdateDataObjectResponse;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.threadpool.ThreadPool;
-import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.Requests;
 
 import com.google.common.collect.ImmutableMap;
@@ -88,8 +88,8 @@ public class MLTaskManager implements SettingsChangeListener {
     public static int TASK_SEMAPHORE_TIMEOUT = 5000; // 5 seconds
     private final Map<String, MLTaskCache> taskCaches;
     private final List<Consumer<MLTask>> taskRemovedListeners = new CopyOnWriteArrayList<>();
-    private final Client client;
-    private final SdkClient sdkClient;
+    private final PluginClient pluginClient;
+    private final PluginSdkClient pluginSdkClient;
     private final ThreadPool threadPool;
     private final MLIndicesHandler mlIndicesHandler;
     private final Map<MLTaskType, AtomicInteger> runningTasksCount;
@@ -100,17 +100,21 @@ public class MLTaskManager implements SettingsChangeListener {
         .of(MLTaskState.COMPLETED, MLTaskState.COMPLETED_WITH_ERROR, MLTaskState.FAILED, MLTaskState.CANCELLED);
 
     /**
-     * Constructor to create ML task manager. The task manager reads and writes only the ML task and jobs indices, so both
-     * clients must run as the plugin subject.
+     * Constructor to create ML task manager.
      *
-     * @param client the client that runs actions as the plugin subject
-     * @param sdkClient the SdkClient that runs as the plugin subject
+     * @param pluginClient the client for the ML task and jobs indices
+     * @param pluginSdkClient the SdkClient for the ML task index
      * @param threadPool the thread pool that runs task updates
      * @param mlIndicesHandler ML indices handler
      */
-    public MLTaskManager(Client client, SdkClient sdkClient, ThreadPool threadPool, MLIndicesHandler mlIndicesHandler) {
-        this.client = client;
-        this.sdkClient = sdkClient;
+    public MLTaskManager(
+        PluginClient pluginClient,
+        PluginSdkClient pluginSdkClient,
+        ThreadPool threadPool,
+        MLIndicesHandler mlIndicesHandler
+    ) {
+        this.pluginClient = pluginClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.threadPool = threadPool;
         this.mlIndicesHandler = mlIndicesHandler;
         taskCaches = new ConcurrentHashMap<>();
@@ -162,8 +166,8 @@ public class MLTaskManager implements SettingsChangeListener {
                 listener.onResponse(exceedLimit);
             }, listener::onFailure);
 
-            client.admin().indices().refresh(Requests.refreshRequest(ML_TASK_INDEX), ActionListener.wrap(refreshResponse -> {
-                client.search(searchRequest, internalListener);
+            pluginClient.admin().indices().refresh(Requests.refreshRequest(ML_TASK_INDEX), ActionListener.wrap(refreshResponse -> {
+                pluginClient.search(searchRequest, internalListener);
             }, e -> {
                 log.error("Failed to refresh Task index during search MLTaskType for {}", mlTaskType, e);
                 internalListener.onFailure(e);
@@ -322,7 +326,8 @@ public class MLTaskManager implements SettingsChangeListener {
                 return;
             }
             try {
-                sdkClient
+                pluginSdkClient
+                    .get()
                     .putDataObjectAsync(
                         PutDataObjectRequest.builder().index(ML_TASK_INDEX).tenantId(mlTask.getTenantId()).dataObject(mlTask).build()
                     )
@@ -446,7 +451,7 @@ public class MLTaskManager implements SettingsChangeListener {
                 // Build the request
                 UpdateDataObjectRequest updateDataObjectRequest = requestBuilder.build();
 
-                sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
+                pluginSdkClient.get().updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
                     if (semaphore != null) {
                         semaphore.release();
                     }
@@ -494,7 +499,7 @@ public class MLTaskManager implements SettingsChangeListener {
                 updateRequest.retryOnConflict(3);
             }
 
-            client.update(updateRequest, listener);
+            pluginClient.update(updateRequest, listener);
         } catch (Exception e) {
             log.error("Failed to update ML task {}", taskId, e);
             listener.onFailure(e);
@@ -670,7 +675,7 @@ public class MLTaskManager implements SettingsChangeListener {
      */
     public void reconcileMemoryRetentionJob(int intervalHours) {
         GetRequest getRequest = new GetRequest(CommonValue.ML_JOBS_INDEX, MLJobType.MEMORY_RETENTION.name());
-        client.get(getRequest, ActionListener.wrap(getResponse -> {
+        pluginClient.get(getRequest, ActionListener.wrap(getResponse -> {
             if (getResponse == null || !getResponse.isExists()) {
                 // No persisted job yet; the CREATE path will seed it with the current interval.
                 return;
@@ -750,7 +755,7 @@ public class MLTaskManager implements SettingsChangeListener {
     private void indexJob(IndexRequest indexRequest, MLJobType jobType, Runnable successCallback) {
         mlIndicesHandler.initMLJobsIndex(ActionListener.wrap(success -> {
             if (success) {
-                client.index(indexRequest, ActionListener.wrap(r -> {
+                pluginClient.index(indexRequest, ActionListener.wrap(r -> {
                     log.info("Indexed {} successfully", jobType.name());
                     if (successCallback != null) {
                         successCallback.run();

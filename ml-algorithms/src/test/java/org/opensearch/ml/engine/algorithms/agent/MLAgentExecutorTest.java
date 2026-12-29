@@ -176,7 +176,8 @@ public class MLAgentExecutorTest {
         mlAgentExecutor = new MLAgentExecutor(
             client,
             sdkClient,
-            new PluginSdkClient(sdkClient),
+            // A mock SdkClient is not on the local cluster, so the holder returns it.
+            PluginSdkClient.create(sdkClient, client, NamedXContentRegistry.EMPTY, Map.of(), Runnable::run),
             settings,
             clusterService,
             xContentRegistry,

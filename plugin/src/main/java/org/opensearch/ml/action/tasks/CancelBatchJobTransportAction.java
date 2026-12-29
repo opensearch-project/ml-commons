@@ -77,8 +77,7 @@ import lombok.extern.log4j.Log4j2;
 public class CancelBatchJobTransportAction extends HandledTransportAction<ActionRequest, MLCancelBatchJobResponse> {
 
     Client client;
-    // Reads ML task documents as the plugin subject.
-    Client pluginClient;
+    PluginClient pluginClient;
     NamedXContentRegistry xContentRegistry;
 
     ClusterService clusterService;

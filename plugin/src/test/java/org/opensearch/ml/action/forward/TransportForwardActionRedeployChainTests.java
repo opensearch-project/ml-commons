@@ -55,6 +55,8 @@ import org.opensearch.ml.common.transport.forward.MLForwardRequest;
 import org.opensearch.ml.common.transport.forward.MLForwardResponse;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.tasks.Task;
@@ -104,7 +106,14 @@ public class TransportForwardActionRedeployChainTests extends OpenSearchTestCase
         // the task index update after completion is not under test; drop it
         ThreadPool taskManagerThreadPool = mock(ThreadPool.class);
         when(taskManagerThreadPool.executor(anyString())).thenReturn(mock(ExecutorService.class));
-        mlTaskManager = spy(new MLTaskManager(client, sdkClient, taskManagerThreadPool, mock(MLIndicesHandler.class)));
+        mlTaskManager = spy(
+            new MLTaskManager(
+                new PluginClient(client),
+                TestPluginSubject.pluginSdkClient(sdkClient, client),
+                taskManagerThreadPool,
+                mock(MLIndicesHandler.class)
+            )
+        );
         when(nodeHelper.getAllNodes()).thenReturn(new DiscoveryNode[0]);
         forwardAction = newAction(true);
     }

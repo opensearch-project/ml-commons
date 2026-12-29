@@ -28,6 +28,7 @@ index_permissions:
       - "indices:data/read*"
       - "indices:admin/create"
   # MLIndicesHandler creates and updates these as the plugin subject, but they are not registered as system indices yet.
+  # Remove this entry in the follow-up that registers them and moves the index insight sites to the plugin subject.
   - index_patterns:
       - ".plugins-ml-index-insight-config"
       - ".plugins-ml-index-insight-storage"

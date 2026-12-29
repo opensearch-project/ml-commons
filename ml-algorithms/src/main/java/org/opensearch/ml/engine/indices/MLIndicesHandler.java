@@ -360,7 +360,7 @@ public class MLIndicesHandler {
         Integer version,
         ActionListener<Boolean> listener
     ) {
-        log.info("Using initIndexWithoutThreadContext method to create index: {}", indexName);
+        log.info("Creating system index {} as the plugin subject", indexName);
         try {
             if (!MLIndicesHandler.doesMultiTenantIndexExist(clusterService, mlFeatureEnabledSetting.isMultiTenancyEnabled(), indexName)) {
                 ActionListener<CreateIndexResponse> actionListener = ActionListener.wrap(r -> {

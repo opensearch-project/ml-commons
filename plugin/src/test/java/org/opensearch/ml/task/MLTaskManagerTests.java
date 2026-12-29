@@ -9,7 +9,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -106,7 +105,10 @@ public class MLTaskManagerTests extends OpenSearchTestCase {
         }).when(executorService).execute(any(Runnable.class));
 
         this.mlIndicesHandler = mock(MLIndicesHandler.class);
-        this.mlTaskManager = spy(new MLTaskManager(client, sdkClient, threadPool, mlIndicesHandler));
+        PluginClient pluginClient = TestPluginSubject.pluginClientOverTypedMethods(client);
+        this.mlTaskManager = spy(
+            new MLTaskManager(pluginClient, TestPluginSubject.pluginSdkClient(pluginClient), threadPool, mlIndicesHandler)
+        );
         this.mlTask = MLTask
             .builder()
             .taskId("task id")
@@ -310,26 +312,12 @@ public class MLTaskManagerTests extends OpenSearchTestCase {
             return null;
         }).when(mlIndicesHandler).initMLTaskIndex(any(ActionListener.class));
         List<String> actionsAsSubject = new ArrayList<>();
-        doAnswer(invocation -> {
-            if (TestPluginSubject.runsAsSubject(threadContext)) {
-                actionsAsSubject.add("index");
-            }
-            ActionListener<IndexResponse> listener = invocation.getArgument(2);
-            listener.onResponse(indexResponse);
-            return null;
-        }).when(client).execute(eq(IndexAction.INSTANCE), any(), any());
-        doAnswer(invocation -> {
-            if (TestPluginSubject.runsAsSubject(threadContext)) {
-                actionsAsSubject.add("update");
-            }
-            ActionListener<UpdateResponse> listener = invocation.getArgument(2);
-            listener.onResponse(mock(UpdateResponse.class));
-            return null;
-        }).when(client).execute(eq(UpdateAction.INSTANCE), any(), any());
+        TestPluginSubject.answer(client, IndexAction.INSTANCE, indexResponse, "index", actionsAsSubject);
+        TestPluginSubject.answer(client, UpdateAction.INSTANCE, mock(UpdateResponse.class), "update", actionsAsSubject);
         PluginClient pluginClient = TestPluginSubject.pluginClient(client);
         MLTaskManager taskManager = new MLTaskManager(
             pluginClient,
-            SdkClientFactory.createSdkClient(pluginClient, NamedXContentRegistry.EMPTY, Collections.emptyMap()),
+            TestPluginSubject.pluginSdkClient(pluginClient),
             threadPool,
             mlIndicesHandler
         );
