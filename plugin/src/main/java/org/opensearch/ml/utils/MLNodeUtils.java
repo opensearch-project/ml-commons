@@ -56,8 +56,11 @@ public class MLNodeUtils {
     }
 
     public static <T> void parseField(XContentParser parser, Set<T> set, Function<String, T> function, Class<T> clazz) throws IOException {
+        String fieldName = parser.currentName();
+        if (fieldName == null) {
+            fieldName = "array";
+        }
         ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
-        String fieldName = parser.currentName() != null ? parser.currentName() : "array";
         XContentParser.Token token;
         while ((token = parser.nextToken()) != XContentParser.Token.END_ARRAY) {
             // Numbers and booleans have always been accepted and read as text, so keep accepting any scalar
