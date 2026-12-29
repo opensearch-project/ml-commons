@@ -124,7 +124,7 @@ public class TextDocsMLInput extends MLInput {
                 case TEXT_DOCS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        if (parser.currentToken() == null || parser.currentToken() == XContentParser.Token.VALUE_NULL) {
+                        if (parser.currentToken() == XContentParser.Token.VALUE_NULL) {
                             docs.add(null);
                         } else {
                             docs.add(StringUtils.arrayElementText(parser, TEXT_DOCS_FIELD));
