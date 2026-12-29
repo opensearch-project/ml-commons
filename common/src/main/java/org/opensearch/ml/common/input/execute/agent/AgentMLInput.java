@@ -157,7 +157,7 @@ public class AgentMLInput extends MLInput {
                     Map<String, String> parameters = StringUtils.getParameterMap(parameterObjs);
                     // Extract context_management from parameters. Read from the string map: a cast of the raw value
                     // threw ClassCastException for a non-string name.
-                    if (parameterObjs.containsKey(CONTEXT_MANAGEMENT_NAME_FIELD)) {
+                    if (parameters.containsKey(CONTEXT_MANAGEMENT_NAME_FIELD)) {
                         contextManagementName = parameters.get(CONTEXT_MANAGEMENT_NAME_FIELD);
                     }
                     inputDataset = new RemoteInferenceInputDataSet(parameters);

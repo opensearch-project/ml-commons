@@ -105,6 +105,11 @@ public class MLInputParseErrorTest {
         assertTrue(e.getMessage(), e.getMessage().contains("Unexpected character"));
     }
 
+    @Test
+    public void agentInput_TruncatedJson_IsBadRequest() {
+        assertThrows(IllegalArgumentException.class, () -> MLInput.parse(parser("{\"parameters\": {\"question\": \"q\""), "agent"));
+    }
+
     private XContentParser parser(String json) throws IOException {
         XContentParser parser = XContentType.JSON
             .xContent()
