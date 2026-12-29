@@ -2,11 +2,8 @@ cluster_permissions:
   - "indices:data/read*"
   - "indices:data/write/index*"
   - "cluster:admin/opensearch/ml/*"
-  # The security plugin checks these as cluster actions, so the grant on the plugin's own system indices does not cover them.
+  # The security plugin checks bulk as a cluster action, and indices:data/write/index* does not match it.
   - "indices:data/write/bulk"
-  - "indices:data/read/mget"
-  - "indices:data/read/scroll"
-  - "indices:data/read/scroll/clear"
 index_permissions:
   - index_patterns:
       - ".plugins-ml-agent"

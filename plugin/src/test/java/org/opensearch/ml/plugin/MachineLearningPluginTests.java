@@ -350,8 +350,8 @@ public class MachineLearningPluginTests {
         Map<String, Object> permissions = readAdditionalPermissions();
 
         List<String> clusterPermissions = (List<String>) permissions.get("cluster_permissions");
-        for (String action : List
-            .of("indices:data/write/bulk", "indices:data/read/mget", "indices:data/read/scroll", "indices:data/read/scroll/clear")) {
+        // indices:data/read* also grants mget, scroll and clear scroll, which the security plugin checks as cluster actions.
+        for (String action : List.of("indices:data/write/bulk", "indices:data/read*")) {
             assertTrue("missing cluster permission " + action, clusterPermissions.contains(action));
         }
         List<Map<String, List<String>>> indexPermissions = (List<Map<String, List<String>>>) permissions.get("index_permissions");
