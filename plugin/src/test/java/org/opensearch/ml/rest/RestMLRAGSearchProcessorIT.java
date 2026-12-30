@@ -314,7 +314,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         + "            \"action_type\": \"predict\",\n"
         + "            \"method\": \"POST\",\n"
         + "            \"url\": \"http://127.0.0.1:%d/v1/chat/completions\",\n"
-        + "            \"request_body\": \"{ \\\"messages\\\": ${parameters.messages} }\"\n"
+        + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": ${parameters.messages} }\"\n"
         + "        }\n"
         + "    ]\n"
         + "}";
@@ -513,6 +513,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
 
     private HttpServer mockLlm;
     private final List<List<Map<String, Object>>> llmRequests = new CopyOnWriteArrayList<>();
+    private final List<Object> llmModels = new CopyOnWriteArrayList<>();
 
     // "client" gets initialized by the test framework at the instance level
     // so we perform this per test case, not via @BeforeClass.
@@ -1322,8 +1323,65 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         assertEquals(1, llmRequests.size());
     }
 
+    public void testProcessorLevelLlmModel() throws Exception {
+        String modelId = setUpMockLlm();
+        createRagPipeline(Map.of("model_id", modelId, "llm_model", "processor-llm", "context_field_list", List.of("text")));
+
+        searchWithQaParameters(INDEX_NAME, Map.of("llm_question", "who is lincoln"));
+        searchWithQaParameters(INDEX_NAME, Map.of("llm_question", "who is lincoln", "llm_model", "request-llm"));
+
+        // The processor value is the default, and the request value overrides it.
+        assertEquals(List.of("processor-llm", "request-llm"), llmModels);
+    }
+
+    public void testMultipleContextFields() throws Exception {
+        String modelId = setUpMockLlm();
+        createRagPipeline(Map.of("model_id", modelId, "context_field_list", List.of("title", "text")));
+        String index = "rag_context_fields";
+        index(index, "{\"title\": \"title-value\", \"text\": \"text-value\", \"notes\": \"notes-value\"}");
+        makeRequest(client(), "POST", index + "/_refresh", null, "", null);
+
+        Map response = searchWithQaParameters(index, Map.of("llm_question", "who is lincoln", "llm_model", "mock-llm"));
+
+        // The unlisted field is in the search hit, so only context_field_list can keep it from the LLM.
+        assertTrue(response.get("hits").toString().contains("notes-value"));
+        assertEquals(1, llmRequests.size());
+        String messages = llmRequests.get(0).toString();
+        assertTrue(messages, messages.contains("title-value"));
+        assertTrue(messages, messages.contains("text-value"));
+        assertFalse(messages, messages.contains("notes-value"));
+    }
+
+    public void testCreatePipelineMissingContextFieldListFails() throws Exception {
+        // The config is checked before any model call, so no real model is needed.
+        assertRagConfigRejected(Map.of("model_id", "dummy"), "[context_field_list] required property is missing");
+        assertRagConfigRejected(
+            Map.of("model_id", "dummy", "context_field_list", List.of()),
+            "[context_field_list] required property can't be empty."
+        );
+    }
+
+    private void assertRagConfigRejected(Map<String, Object> config, String expectedError) {
+        ResponseException e = expectThrows(ResponseException.class, () -> createRagPipeline(config));
+        assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains(expectedError));
+    }
+
+    private Response createRagPipeline(Map<String, Object> config) throws Exception {
+        Map<String, Object> pipeline = Map.of("response_processors", List.of(Map.of("retrieval_augmented_generation", config)));
+        return makeRequest(client(), "PUT", "/_search/pipeline/pipeline_test", null, gson.toJson(pipeline), null);
+    }
+
+    private Map searchWithQaParameters(String index, Map<String, Object> qaParameters) throws Exception {
+        String request = gson.toJson(Map.of("ext", Map.of("generative_qa_parameters", qaParameters)));
+        return parseResponseToMap(
+            makeRequest(client(), "POST", "/" + index + "/_search", Map.of("search_pipeline", "pipeline_test"), request, null)
+        );
+    }
+
     // Starts a mock LLM that records each request and answers "answer 1", "answer 2", ..., and a RAG pipeline that uses it.
-    private void setUpMockLlm() throws Exception {
+    // Returns the ID of the model that calls the mock LLM.
+    private String setUpMockLlm() throws Exception {
         Assume
             .assumeFalse(
                 "Containerized node cannot reach the test-JVM loopback mock LLM",
@@ -1332,7 +1390,9 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         mockLlm = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         mockLlm.createContext("/", exchange -> {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            llmRequests.add((List<Map<String, Object>>) gson.fromJson(request, Map.class).get("messages"));
+            Map<String, Object> requestMap = gson.fromJson(request, Map.class);
+            llmModels.add(requestMap.get("model"));
+            llmRequests.add((List<Map<String, Object>>) requestMap.get("messages"));
             String answer = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"answer " + llmRequests.size() + "\"}}]}";
             byte[] body = answer.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
@@ -1353,6 +1413,7 @@ public class RestMLRAGSearchProcessorIT extends MLCommonsRestTestCase {
         pipelineParameters.context_field = "text";
         createSearchPipeline("pipeline_test", pipelineParameters);
         makeRequest(client(), "POST", INDEX_NAME + "/_refresh", null, "", null);
+        return pipelineParameters.modelId;
     }
 
     @After
