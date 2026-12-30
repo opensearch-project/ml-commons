@@ -8,9 +8,12 @@ package org.opensearch.ml.action.model_group;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -581,4 +584,25 @@ public class TransportUpdateModelGroupActionTests extends OpenSearchTestCase {
         return searchResponse;
     }
 
+    public void test_ModelsProtected_OnlyTheOwnerUpdatesAGroupThatIsNotAResource() {
+        protectOnlyModels();
+        when(modelAccessControlHelper.isGroupOwnerOrAdmin(any(), any())).thenReturn(false);
+
+        MLUpdateModelGroupRequest actionRequest = prepareRequest(null, AccessMode.RESTRICTED, true);
+        transportUpdateModelGroupAction.doExecute(task, actionRequest, actionListener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) captor.getValue()).status());
+        assertTrue(captor.getValue().getMessage().contains("is not the owner of ml-model-group"));
+        verify(client, never()).update(any(), any());
+    }
+
+    /** Protects ml-model and leaves ml-model-group unprotected, so a group is not a resource. */
+    private void protectOnlyModels() {
+        ResourceSharingClient rsc = mock(ResourceSharingClient.class);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        when(rsc.isFeatureEnabledForType(ML_MODEL_GROUP_RESOURCE_TYPE)).thenReturn(false);
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(rsc);
+    }
 }
