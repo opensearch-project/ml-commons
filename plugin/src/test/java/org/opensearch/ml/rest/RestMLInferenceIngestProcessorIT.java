@@ -11,15 +11,24 @@ import static org.opensearch.ml.utils.TestData.SENTENCE_TRANSFORMER_MODEL_URL;
 import static org.opensearch.ml.utils.TestHelper.makeRequest;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.message.BasicHeader;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Before;
 import org.opensearch.client.Request;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.model.MLModelConfig;
@@ -31,6 +40,8 @@ import org.opensearch.ml.utils.TestHelper;
 import com.google.common.collect.ImmutableList;
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 
 public class RestMLInferenceIngestProcessorIT extends MLCommonsRestTestCase {
     private final String OPENAI_KEY = System.getenv("OPENAI_KEY");
@@ -665,6 +676,200 @@ public class RestMLInferenceIngestProcessorIT extends MLCommonsRestTestCase {
         List embedding4 = JsonPath.parse(document).read("_source.book[1].chunk.text[1].context_embedding");
         Assert.assertEquals(768, embedding4.size());
         Assert.assertEquals(0.47907734, (Double) embedding4.get(0), 0.005);
+    }
+
+    // The tests below use a mock model in the test JVM, so they need no provider keys.
+
+    private static final String MOCK_REQUEST_BODY = "{ \\\"input\\\": \\\"${parameters.input}\\\" }";
+    private static final List<Double> MOCK_EMBEDDING = List.of(0.1, 0.2, 0.3, 0.4);
+
+    private HttpServer mockModelServer;
+    private final List<String> mockRequests = new CopyOnWriteArrayList<>();
+
+    private void startMockModelServer() throws IOException {
+        Assume
+            .assumeFalse("The docker cluster cannot reach the test JVM", "docker-cluster".equals(System.getProperty("tests.clustername")));
+        // Not getLoopbackAddress(): it can return ::1, which does not match the connector URL.
+        mockModelServer = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        mockModelServer.createContext("/", this::handleMockModelRequest);
+        mockModelServer.start();
+        updateClusterSettings(
+            "plugins.ml_commons.trusted_connector_endpoints_regex",
+            List.of(String.format(Locale.ROOT, "^http://127\\.0\\.0\\.1:%d/.*$", mockModelServer.getAddress().getPort()))
+        );
+        updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", true);
+    }
+
+    @After
+    public void stopMockModelServer() throws IOException {
+        if (mockModelServer != null) {
+            mockModelServer.stop(0);
+            updateClusterSettings("plugins.ml_commons.trusted_connector_endpoints_regex", null);
+            updateClusterSettings("plugins.ml_commons.connector.private_ip_enabled", null);
+        }
+    }
+
+    private void handleMockModelRequest(HttpExchange exchange) throws IOException {
+        mockRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        boolean error = exchange.getRequestURI().getPath().equals("/error500");
+        byte[] response = (error ? "{\"error\":\"mock failure\"}" : "{\"embedding\":[0.1,0.2,0.3,0.4]}").getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(error ? 500 : 200, response.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(response);
+        }
+    }
+
+    private String registerMockModel(String path) throws IOException, InterruptedException {
+        return registerMockModel(path, MOCK_REQUEST_BODY, "{}", true);
+    }
+
+    private String registerMockModel(String path, String requestBody, String parameters, boolean deploy) throws IOException,
+        InterruptedException {
+        // No retries, so the tests can count the model calls.
+        String connector = "{\n"
+            + "  \"name\": \"mock model connector\",\n"
+            + "  \"version\": 1,\n"
+            + "  \"protocol\": \"http\",\n"
+            + "  \"client_config\": { \"max_retry_times\": 0 },\n"
+            + "  \"parameters\": "
+            + parameters
+            + ",\n"
+            + "  \"credential\": { \"key\": \"test\" },\n"
+            + "  \"actions\": [ {\n"
+            + "    \"action_type\": \"predict\",\n"
+            + "    \"method\": \"POST\",\n"
+            + "    \"url\": \"http://127.0.0.1:"
+            + mockModelServer.getAddress().getPort()
+            + path
+            + "\",\n"
+            + "    \"headers\": { \"content-type\": \"application/json\" },\n"
+            + "    \"request_body\": \""
+            + requestBody
+            + "\"\n"
+            + "  } ]\n"
+            + "}";
+        return registerRemoteModel(connector, "mock_model_" + randomAlphaOfLength(5), deploy);
+    }
+
+    private String mlInferenceProcessor(String modelId, String inputField, String option) {
+        return "{ \"ml_inference\": { \"model_id\": \""
+            + modelId
+            + "\", \"input_map\": [ { \"input\": \""
+            + inputField
+            + "\" } ], \"output_map\": [ { \"diary_embedding\": \"embedding\" } ], "
+            + option
+            + " } }";
+    }
+
+    /** Creates a pipeline, and an index with the same name that uses it. */
+    private void createPipelineAndIndex(String name, String processors) throws Exception {
+        createPipelineProcessor("{ \"processors\": [ " + processors + " ] }", name);
+        createIndex(name, "{ \"settings\": { \"index\": { \"default_pipeline\": \"" + name + "\" } } }");
+    }
+
+    private void assertIngestFails(String index, int status, String message) {
+        ResponseException failure = expectThrows(
+            ResponseException.class,
+            () -> uploadDocument(index, "1", "{ \"diary\": \"happy first day\" }")
+        );
+        Assert.assertEquals(status, failure.getResponse().getStatusLine().getStatusCode());
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains(message));
+        ResponseException notFound = expectThrows(ResponseException.class, () -> getDocument(index, "1"));
+        Assert.assertEquals(404, notFound.getResponse().getStatusLine().getStatusCode());
+    }
+
+    public void testOverrideTrue_ReplacesExistingField() throws Exception {
+        startMockModelServer();
+        String index = "override_true";
+        createPipelineAndIndex(index, mlInferenceProcessor(registerMockModel("/embedding"), "diary", "\"override\": true"));
+        uploadDocument(index, "1", "{ \"diary\": \"happy first day\", \"diary_embedding\": \"stale\" }");
+
+        Assert.assertEquals(Map.of("diary", "happy first day", "diary_embedding", MOCK_EMBEDDING), getDocument(index, "1").get("_source"));
+        Assert.assertEquals(1, mockRequests.size());
+    }
+
+    public void testOverrideFalse_SkipsInferenceEntirely() throws Exception {
+        startMockModelServer();
+        String index = "override_false";
+        createPipelineAndIndex(index, mlInferenceProcessor(registerMockModel("/embedding"), "diary", "\"override\": false"));
+        uploadDocument(index, "1", "{ \"diary\": \"happy first day\", \"diary_embedding\": \"stale\" }");
+
+        Assert.assertEquals(Map.of("diary", "happy first day", "diary_embedding", "stale"), getDocument(index, "1").get("_source"));
+        Assert.assertEquals(0, mockRequests.size());
+    }
+
+    public void testIgnoreFailureTrue_ContinuesOnModelError() throws Exception {
+        startMockModelServer();
+        String index = "ignore_failure_true";
+        createPipelineAndIndex(
+            index,
+            mlInferenceProcessor(registerMockModel("/error500"), "diary", "\"ignore_failure\": true")
+                + ", { \"set\": { \"field\": \"next_processor\", \"value\": \"ran\" } }"
+        );
+        uploadDocument(index, "1", "{ \"diary\": \"happy first day\" }");
+
+        Assert.assertEquals(Map.of("diary", "happy first day", "next_processor", "ran"), getDocument(index, "1").get("_source"));
+        Assert.assertEquals(1, mockRequests.size());
+    }
+
+    public void testIgnoreFailureFalse_FailsIngestOnModelError() throws Exception {
+        startMockModelServer();
+        String index = "ignore_failure_false";
+        createPipelineAndIndex(index, mlInferenceProcessor(registerMockModel("/error500"), "diary", "\"ignore_failure\": false"));
+
+        assertIngestFails(index, 500, "mock failure");
+        Assert.assertEquals(1, mockRequests.size());
+    }
+
+    public void testIgnoreMissing_SkipsMissingInputField() throws Exception {
+        startMockModelServer();
+        // The connector's default value is sent when the document does not have the field.
+        String modelId = registerMockModel("/embedding", MOCK_REQUEST_BODY, "{ \"input\": \"fallback\" }", true);
+        createPipelineAndIndex("ignore_missing_true", mlInferenceProcessor(modelId, "absent_field", "\"ignore_missing\": true"));
+        uploadDocument("ignore_missing_true", "1", "{ \"diary\": \"happy first day\" }");
+
+        Assert
+            .assertEquals(
+                Map.of("diary", "happy first day", "diary_embedding", MOCK_EMBEDDING),
+                getDocument("ignore_missing_true", "1").get("_source")
+            );
+        Assert.assertEquals(1, mockRequests.size());
+        Assert.assertEquals(Map.of("input", "fallback"), gson.fromJson(mockRequests.get(0), Map.class));
+
+        createPipelineAndIndex("ignore_missing_false", mlInferenceProcessor(modelId, "absent_field", "\"ignore_missing\": false"));
+        assertIngestFails("ignore_missing_false", 400, "Cannot find field name defined from input map: absent_field");
+        Assert.assertEquals(1, mockRequests.size());
+    }
+
+    public void testRemoteModelWithoutInputOutputMap() throws Exception {
+        startMockModelServer();
+        String index = "no_maps";
+        String requestBody = "{ \\\"input\\\": \\\"${parameters.input}\\\", \\\"weather\\\": \\\"${parameters.weather}\\\" }";
+        String modelId = registerMockModel("/embedding", requestBody, "{}", true);
+        createPipelineAndIndex(index, "{ \"ml_inference\": { \"model_id\": \"" + modelId + "\" } }");
+        uploadDocument(index, "1", "{ \"input\": \"sunny day\", \"weather\": \"rainy\" }");
+
+        Assert.assertEquals(1, mockRequests.size());
+        Assert.assertEquals(Map.of("input", "sunny day", "weather", "rainy"), gson.fromJson(mockRequests.get(0), Map.class));
+        Assert
+            .assertEquals(
+                Map.of("input", "sunny day", "weather", "rainy", "inference_results", Map.of("embedding", MOCK_EMBEDDING)),
+                getDocument(index, "1").get("_source")
+            );
+    }
+
+    public void testUndeployedModelFailsIngest() throws Exception {
+        startMockModelServer();
+        String index = "undeployed_model";
+        String modelId = registerMockModel("/embedding", MOCK_REQUEST_BODY, "{}", false);
+        // By default the first predict call deploys a remote model. Turn that off for this model only.
+        String disableAutoDeploy = "{ \"deploy_setting\": { \"is_auto_deploy_enabled\": false } }";
+        TestHelper.makeRequest(client(), "PUT", "/_plugins/_ml/models/" + modelId, null, disableAutoDeploy, null);
+        createPipelineAndIndex(index, mlInferenceProcessor(modelId, "diary", "\"ignore_failure\": false"));
+
+        assertIngestFails(index, 400, "Auto deployment disabled for this model, please deploy model first");
+        Assert.assertEquals(0, mockRequests.size());
     }
 
     protected void createPipelineProcessor(String requestBody, final String pipelineName) throws Exception {
