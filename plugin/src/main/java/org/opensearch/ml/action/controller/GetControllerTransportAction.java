@@ -85,7 +85,7 @@ public class GetControllerTransportAction extends HandledTransportAction<ActionR
 
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             if (!mlFeatureEnabledSetting.isControllerEnabled()) {
-                throw new IllegalStateException(CONTROLLER_DISABLED_ERR_MSG);
+                throw new OpenSearchStatusException(CONTROLLER_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
             }
             ActionListener<MLControllerGetResponse> wrappedListener = ActionListener.runBefore(actionListener, context::restore);
             client.get(getRequest, ActionListener.wrap(r -> {

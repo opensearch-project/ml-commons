@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.controller.MLControllerGetAction;
 import org.opensearch.ml.common.transport.controller.MLControllerGetRequest;
@@ -64,7 +66,7 @@ public class RestMLGetControllerAction extends BaseRestHandler {
     @VisibleForTesting
     MLControllerGetRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isControllerEnabled()) {
-            throw new IllegalStateException(CONTROLLER_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(CONTROLLER_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
 
         String modelId = getParameterId(request, PARAMETER_MODEL_ID);
