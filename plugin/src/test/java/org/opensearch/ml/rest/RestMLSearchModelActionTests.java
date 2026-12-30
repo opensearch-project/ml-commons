@@ -131,6 +131,36 @@ public class RestMLSearchModelActionTests extends OpenSearchTestCase {
         assertEquals("/_plugins/_ml/models/_search", postRoute.getPath());
     }
 
+    public void testPrepareRequest_resolvesTermsLookupAsTheCallerFirst() throws Exception {
+        doAnswer(invocation -> {
+            org.opensearch.action.get.GetRequest get = invocation.getArgument(0);
+            ActionListener<org.opensearch.action.get.GetResponse> l = invocation.getArgument(1);
+            org.opensearch.core.common.bytes.BytesReference bytes = org.opensearch.core.common.bytes.BytesReference
+                .bytes(XContentFactory.jsonBuilder().map(java.util.Map.of("algos", java.util.List.of("REMOTE"))));
+            l
+                .onResponse(
+                    new org.opensearch.action.get.GetResponse(
+                        new org.opensearch.index.get.GetResult(get.index(), get.id(), 0, 1, 1, true, bytes, null, null)
+                    )
+                );
+            return null;
+        }).when(client).get(any(org.opensearch.action.get.GetRequest.class), any());
+        String body =
+            "{\"query\":{\"bool\":{\"filter\":[{\"terms\":{\"algorithm\":{\"index\":\"my-index\",\"id\":\"1\",\"path\":\"algos\"}}}]}}}";
+        RestRequest request = new org.opensearch.test.rest.FakeRestRequest.Builder(TestHelper.xContentRegistry())
+            .withContent(new org.opensearch.core.common.bytes.BytesArray(body), org.opensearch.common.xcontent.XContentType.JSON)
+            .build();
+
+        restMLSearchModelAction.handleRequest(request, channel, client);
+
+        verify(client, times(1)).get(any(org.opensearch.action.get.GetRequest.class), any());
+        ArgumentCaptor<MLSearchActionRequest> argumentCaptor = ArgumentCaptor.forClass(MLSearchActionRequest.class);
+        verify(client, times(1)).execute(eq(MLModelSearchAction.INSTANCE), argumentCaptor.capture(), any());
+        String source = argumentCaptor.getValue().source().toString();
+        assertFalse(source, source.contains("my-index"));
+        assertTrue(source, source.contains("REMOTE"));
+    }
+
     public void testPrepareRequest() throws Exception {
         RestRequest request = getSearchAllRestRequest();
         restMLSearchModelAction.handleRequest(request, channel, client);

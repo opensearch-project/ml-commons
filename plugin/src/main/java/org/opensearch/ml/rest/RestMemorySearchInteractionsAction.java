@@ -25,10 +25,12 @@ import java.util.List;
 
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.conversation.ActionConstants;
 import org.opensearch.ml.memory.action.conversation.SearchInteractionsAction;
 import org.opensearch.ml.memory.action.conversation.SearchInteractionsRequest;
+import org.opensearch.ml.utils.MLSearchLookupResolver;
 import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestChannel;
@@ -66,7 +68,18 @@ public class RestMemorySearchInteractionsAction extends BaseRestHandler {
         searchSourceBuilder.seqNoAndPrimaryTerm(true).version(true);
         SearchRequest searchRequest = new SearchRequest().source(searchSourceBuilder);
         SearchInteractionsRequest siRequest = new SearchInteractionsRequest(conversationId, searchRequest);
-        return channel -> client.execute(SearchInteractionsAction.INSTANCE, siRequest, search(channel));
+        return channel -> MLSearchLookupResolver
+            .resolve(
+                client,
+                request.getXContentRegistry(),
+                false,
+                searchSourceBuilder,
+                ActionListener
+                    .wrap(
+                        resolved -> client.execute(SearchInteractionsAction.INSTANCE, siRequest, search(channel)),
+                        e -> AbstractMLSearchAction.sendFailure(channel, e)
+                    )
+            );
     }
 
     protected RestResponseListener<SearchResponse> search(RestChannel channel) {

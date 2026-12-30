@@ -26,6 +26,7 @@ import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLDeleteMemoriesByQueryAction;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLDeleteMemoriesByQueryRequest;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLDeleteMemoriesByQueryResponse;
+import org.opensearch.ml.common.utils.MLSearchRequestValidator;
 import org.opensearch.ml.helper.MemoryContainerHelper;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.tasks.Task;
@@ -115,6 +116,13 @@ public class TransportDeleteMemoriesByQueryAction extends
                             RestStatus.BAD_REQUEST
                         )
                     );
+                return;
+            }
+            // The query runs with the plugin's privileges, so it gets the same query rules as memory search.
+            try {
+                MLSearchRequestValidator.validateQuery(query);
+            } catch (OpenSearchStatusException e) {
+                actionListener.onFailure(e);
                 return;
             }
 

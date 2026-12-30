@@ -16,6 +16,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -37,6 +38,8 @@ import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.index.query.MatchAllQueryBuilder;
+import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
@@ -1350,6 +1353,59 @@ public class TransportSearchMemoriesActionTests extends OpenSearchTestCase {
             .memoryType(MemoryType.LONG_TERM)
             .build();
         MLSearchMemoriesRequest request = MLSearchMemoriesRequest.builder().mlSearchMemoriesInput(input).tenantId(null).build();
+        assertSearchRejected(request, "[global]");
+    }
+
+    @Test
+    public void testDoExecute_AcceptsNeuralQueryOnTheContainerEmbeddingModel() {
+        QueryBuilder neural = new JsonQuery(
+            "neural",
+            Map.of("memory_embedding", Map.of("query_text", "coffee", "model_id", "embedding-model-123", "k", 5))
+        );
+        mockAccessibleContainer();
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> l = invocation.getArgument(2);
+            l.onResponse(mock(SearchResponse.class));
+            return null;
+        }).when(memoryContainerHelper).searchData(any(), any(), any());
+        ActionListener<SearchResponse> listener = mock(ActionListener.class);
+
+        transportSearchMemoriesAction.doExecute(task, memorySearch(new SearchSourceBuilder().query(neural)), listener);
+
+        verify(memoryContainerHelper).searchData(any(), any(), any());
+        verify(listener, never()).onFailure(any());
+    }
+
+    @Test
+    public void testDoExecute_RejectsNeuralQueryOnAnotherModel() {
+        QueryBuilder neural = new JsonQuery(
+            "neural",
+            Map.of("memory_embedding", Map.of("query_text", "coffee", "model_id", "victim-model"))
+        );
+        assertSearchRejected(memorySearch(new SearchSourceBuilder().query(neural)), "[embedding-model-123]");
+    }
+
+    private MLSearchMemoriesRequest memorySearch(SearchSourceBuilder source) {
+        MLSearchMemoriesInput input = MLSearchMemoriesInput
+            .builder()
+            .memoryContainerId("container-123")
+            .searchSourceBuilder(source)
+            .memoryType(MemoryType.LONG_TERM)
+            .build();
+        return MLSearchMemoriesRequest.builder().mlSearchMemoriesInput(input).tenantId(null).build();
+    }
+
+    private void mockAccessibleContainer() {
+        doAnswer(invocation -> {
+            ActionListener<MLMemoryContainer> l = invocation.getArgument(2);
+            l.onResponse(mockContainer);
+            return null;
+        }).when(memoryContainerHelper).getMemoryContainer(eq("container-123"), any(), any());
+        when(memoryContainerHelper.checkMemoryContainerAccess(any(), eq(mockContainer))).thenReturn(true);
+    }
+
+    private void assertSearchRejected(MLSearchMemoriesRequest request, String expected) {
+        mockAccessibleContainer();
         ActionListener<SearchResponse> listener = mock(ActionListener.class);
 
         transportSearchMemoriesAction.doExecute(task, request, listener);
@@ -1358,7 +1414,28 @@ public class TransportSearchMemoriesActionTests extends OpenSearchTestCase {
         verify(listener).onFailure(captor.capture());
         assertTrue(captor.getValue() instanceof OpenSearchStatusException);
         assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) captor.getValue()).status());
-        verify(memoryContainerHelper, never()).getMemoryContainer(any(), any(), any());
+        assertTrue(captor.getValue().getMessage(), captor.getValue().getMessage().contains(expected));
         verify(memoryContainerHelper, never()).searchData(any(), any(), any());
+    }
+
+    /** A query with a given name and body, standing in for the neural-search query types. */
+    private static class JsonQuery extends MatchAllQueryBuilder {
+        private final String name;
+        private final Map<String, Object> body;
+
+        JsonQuery(String name, Map<String, Object> body) {
+            this.name = name;
+            this.body = body;
+        }
+
+        @Override
+        public String getWriteableName() {
+            return name;
+        }
+
+        @Override
+        protected void doXContent(XContentBuilder builder, Params params) throws IOException {
+            builder.field(name, body);
+        }
     }
 }
