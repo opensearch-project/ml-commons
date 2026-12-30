@@ -51,6 +51,63 @@ public class CohereRerankPreProcessFunctionTest {
     }
 
     @Test
+    public void process_BlankQuery() {
+        exceptionRule.expect(IllegalArgumentException.class);
+        exceptionRule.expectMessage("The rerank query text is empty or blank.");
+        TextSimilarityInputDataSet dataSet = TextSimilarityInputDataSet.builder().queryText(" ").textDocs(Arrays.asList("hello")).build();
+        function.apply(MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(dataSet).build());
+    }
+
+    @Test
+    public void process_AllDocumentsEmpty() {
+        exceptionRule.expect(IllegalArgumentException.class);
+        exceptionRule
+            .expectMessage(
+                "All documents to rerank are empty or blank. In a rerank search pipeline, check that the document_fields are in each"
+                    + " hit's _source or requested with stored_fields."
+            );
+        TextSimilarityInputDataSet dataSet = TextSimilarityInputDataSet
+            .builder()
+            .queryText("test")
+            .textDocs(Arrays.asList("", " "))
+            .build();
+        function.apply(MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(dataSet).build());
+    }
+
+    @Test
+    public void process_SingleBlankDocument() {
+        exceptionRule.expect(IllegalArgumentException.class);
+        exceptionRule.expectMessage("All documents to rerank are empty or blank.");
+        TextSimilarityInputDataSet dataSet = TextSimilarityInputDataSet.builder().queryText("test").textDocs(Arrays.asList(" ")).build();
+        function.apply(MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(dataSet).build());
+    }
+
+    @Test
+    public void process_NullAndBlankDocuments() {
+        exceptionRule.expect(IllegalArgumentException.class);
+        exceptionRule.expectMessage("All documents to rerank are empty or blank.");
+        TextSimilarityInputDataSet dataSet = TextSimilarityInputDataSet
+            .builder()
+            .queryText("test")
+            .textDocs(Arrays.asList(null, ""))
+            .build();
+        function.apply(MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(dataSet).build());
+    }
+
+    @Test
+    public void process_SomeDocumentsEmpty() {
+        TextSimilarityInputDataSet dataSet = TextSimilarityInputDataSet
+            .builder()
+            .queryText("test")
+            .textDocs(Arrays.asList("hello", ""))
+            .build();
+        RemoteInferenceInputDataSet result = function
+            .apply(MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(dataSet).build());
+        assertEquals("[\"hello\",\"\"]", result.getParameters().get("documents"));
+        assertEquals("2", result.getParameters().get("top_n"));
+    }
+
+    @Test
     public void process_CorrectInput() {
         MLInput mlInput = MLInput.builder().algorithm(FunctionName.TEXT_SIMILARITY).inputDataset(textSimilarityInputDataSet).build();
         RemoteInferenceInputDataSet dataSet = function.apply(mlInput);
