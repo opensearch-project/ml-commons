@@ -23,6 +23,7 @@ public class RestMLMissingIndexNotFoundIT extends MLCommonsRestTestCase {
         assertNotFound("POST", "/_plugins/_ml/models/missing/_undeploy", null, "Failed to find model");
         assertNotFound("PUT", "/_plugins/_ml/models/missing", "{\"name\": \"x\"}", "Failed to find model");
         assertNotFound("POST", "/_plugins/_ml/tasks/missing/_cancel", null, "Fail to find task");
+        assertNotFound("POST", "/_plugins/_ml/models/missing/upload_chunk/0", "abc", "Failed to find model");
     }
 
     private void assertNotFound(String method, String uri, String body, String message) {
