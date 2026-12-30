@@ -1337,7 +1337,10 @@ public class TransportCreateMemoryContainerActionTests extends OpenSearchTestCas
             ActionListener listener = invocation.getArgument(1);
             org.opensearch.ingest.PipelineConfiguration pipelineConfig = new org.opensearch.ingest.PipelineConfiguration(
                 "test-pipeline",
-                new BytesArray("{}"),
+                new BytesArray(
+                    "{\"processors\":[{\"text_embedding\":{\"model_id\":\"test-embedding-model\","
+                        + "\"field_map\":{\"memory\":\"memory_embedding\"}}}]}"
+                ),
                 org.opensearch.common.xcontent.XContentType.JSON
             );
             org.opensearch.action.ingest.GetPipelineResponse getPipelineResponse = new org.opensearch.action.ingest.GetPipelineResponse(
@@ -1737,7 +1740,8 @@ public class TransportCreateMemoryContainerActionTests extends OpenSearchTestCas
         GetPipelineResponse getPipelineResponse = mock(GetPipelineResponse.class);
 
         // Create real PipelineConfiguration (final class, can't be mocked)
-        String pipelineJson = "{" + "\"processors\": [" + "  {\"text_embedding\": {\"model_id\": \"test-embedding-model\"}}" + "]" + "}";
+        String pipelineJson = "{\"processors\":[{\"text_embedding\":{\"model_id\":\"test-embedding-model\","
+            + "\"field_map\":{\"memory\":\"memory_embedding\"}}}]}";
         org.opensearch.ingest.PipelineConfiguration pipelineConfig = new org.opensearch.ingest.PipelineConfiguration(
             indexName + "-embedding",
             new BytesArray(pipelineJson),

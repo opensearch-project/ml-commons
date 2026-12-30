@@ -1588,7 +1588,9 @@ public class TransportUpdateMemoryContainerActionTests extends OpenSearchTestCas
             ActionListener<org.opensearch.action.ingest.GetPipelineResponse> pipelineListener = invocation.getArgument(1);
 
             // Create real PipelineConfiguration with correct JSON
-            String pipelineJson = "{\"processors\":[{\"text_embedding\":{\"model_id\":\"" + embeddingModelId + "\",\"field_map\":{}}}]}";
+            String pipelineJson = "{\"processors\":[{\"text_embedding\":{\"model_id\":\""
+                + embeddingModelId
+                + "\",\"field_map\":{\"memory\":\"memory_embedding\"}}}]}";
             org.opensearch.ingest.PipelineConfiguration realPipelineConfig = new org.opensearch.ingest.PipelineConfiguration(
                 ".plugins-ml-am-shared-prefix-memory-long-term-embedding",
                 new org.opensearch.core.common.bytes.BytesArray(pipelineJson),
