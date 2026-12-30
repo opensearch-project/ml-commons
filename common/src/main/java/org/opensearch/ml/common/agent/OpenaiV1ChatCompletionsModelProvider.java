@@ -60,7 +60,7 @@ import org.opensearch.ml.common.utils.ToolUtils;
  *
  * Reasoning effort, read from the agent's model_parameters:
  * - Set: sent as given, without temperature and top_p.
- * - Not set, gpt-6-luna: sent as "none", because the model rejects function tools with any other effort.
+ * - Not set, gpt-6-luna or gpt-6-sol: sent as "none", because they reject function tools with any other effort.
  * - Not set, any other model: not sent.
  */
 // todo: refactor the processing so providers have to only provide the constants
@@ -132,7 +132,7 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
     // Models that default to a reasoning effort with which Chat Completions rejects function tools, and that accept
     // "none". Not every reasoning model accepts "none" (gpt-6.2-sol rejects it), so this can't apply to all of them.
     // The optional suffix matches dated snapshots.
-    private static final Pattern NO_REASONING_BY_DEFAULT_MODELS = Pattern.compile("gpt-6-luna(-\\d{4}-\\d{2}-\\d{2})?");
+    private static final Pattern NO_REASONING_BY_DEFAULT_MODELS = Pattern.compile("gpt-6-(luna|sol)(-\\d{4}-\\d{2}-\\d{2})?");
 
     @Override
     public Connector createConnector(String modelId, Map<String, String> credential, Map<String, String> modelParameters) {

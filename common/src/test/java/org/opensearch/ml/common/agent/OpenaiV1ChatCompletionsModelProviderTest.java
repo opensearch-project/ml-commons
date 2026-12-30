@@ -1459,9 +1459,9 @@ public class OpenaiV1ChatCompletionsModelProviderTest {
     }
 
     @Test
-    public void testCreateConnector_Gpt6LunaDefaultsReasoningEffortToNone() {
-        // gpt-6-luna rejects function tools in Chat Completions unless reasoning_effort is "none"
-        for (String modelId : List.of("gpt-6-luna", "gpt-6-luna-2026-10-01")) {
+    public void testCreateConnector_Gpt6LunaAndSolDefaultReasoningEffortToNone() {
+        // These models reject function tools in Chat Completions unless reasoning_effort is "none"
+        for (String modelId : List.of("gpt-6-luna", "gpt-6-luna-2026-10-01", "gpt-6-sol", "gpt-6-sol-2026-10-01")) {
             Map<String, Object> request = buildToolRequest(modelId, null, Map.of());
 
             assertEquals(modelId, "none", request.get("reasoning_effort"));
@@ -1516,7 +1516,7 @@ public class OpenaiV1ChatCompletionsModelProviderTest {
     @Test
     public void testCreateConnector_OtherModelsGetNoDefaultReasoningEffort() {
         // Some of these reject reasoning_effort "none", so the default must not reach them
-        for (String modelId : List.of("gpt-4o", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna-mini", "my-gpt-6-luna")) {
+        for (String modelId : List.of("gpt-4o", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna-mini", "my-gpt-6-luna", "gpt-6-sol-mini")) {
             Map<String, Object> request = buildToolRequest(modelId, null, Map.of());
 
             assertFalse(modelId, request.containsKey("reasoning_effort"));
