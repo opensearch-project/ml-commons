@@ -45,6 +45,7 @@ import org.opensearch.ml.helper.MemoryContainerHelper;
 import org.opensearch.ml.helper.MemoryContainerModelValidator;
 import org.opensearch.ml.helper.MemoryContainerPipelineHelper;
 import org.opensearch.ml.helper.MemoryContainerSharedIndexValidator;
+import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.helper.StrategyMergeHelper;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.utils.RestActionUtils;
@@ -66,6 +67,7 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
     final NamedXContentRegistry xContentRegistry;
     final ConnectorAccessControlHelper connectorAccessControlHelper;
     final MLFeatureEnabledSetting mlFeatureEnabledSetting;
+    final ModelAccessControlHelper modelAccessControlHelper;
     final MLModelManager mlModelManager;
     final MemoryContainerHelper memoryContainerHelper;
     final MLIndicesHandler mlIndicesHandler;
@@ -81,7 +83,8 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         MLModelManager mlModelManager,
         MemoryContainerHelper memoryContainerHelper,
-        MLIndicesHandler mlIndicesHandler
+        MLIndicesHandler mlIndicesHandler,
+        ModelAccessControlHelper modelAccessControlHelper
     ) {
         super(MLUpdateMemoryContainerAction.NAME, transportService, actionFilters, MLUpdateMemoryContainerRequest::new);
         this.client = client;
@@ -92,6 +95,7 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
         this.mlModelManager = mlModelManager;
         this.memoryContainerHelper = memoryContainerHelper;
         this.mlIndicesHandler = mlIndicesHandler;
+        this.modelAccessControlHelper = modelAccessControlHelper;
     }
 
     @Override
@@ -139,88 +143,137 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
                 return;
             }
 
-            // Prepare the update
-            Map<String, Object> updateFields = new HashMap<>();
-            if (newName != null) {
-                updateFields.put(NAME_FIELD, newName);
-            }
-            if (newDescription != null) {
-                updateFields.put(DESCRIPTION_FIELD, newDescription);
-            }
-            if (allowedBackendRoles != null) {
-                updateFields.put(BACKEND_ROLES_FIELD, allowedBackendRoles);
-            }
+            // A model set by this update is later run for anyone using the container, so the caller must be allowed
+            // to run it. Models already on the container are not rechecked here, so resending the current config
+            // keeps working; they are rechecked when strategies are first added (validateAndCreateIndices).
+            List<String> newModelIds = MemoryContainerModelValidator.newModelIds(container.getConfiguration(), updateConfiguration);
+            MemoryContainerModelValidator
+                .validateModelAccess(
+                    newModelIds,
+                    user,
+                    container.getTenantId(),
+                    mlModelManager,
+                    modelAccessControlHelper,
+                    mlFeatureEnabledSetting,
+                    client,
+                    sdkClient,
+                    ActionListener
+                        .wrap(
+                            modelsAllowed -> MemoryContainerModelValidator
+                                .validateLlmModels(
+                                    updateConfiguration == null
+                                        ? List.of()
+                                        : MemoryContainerModelValidator.strategyLlmIds(updateConfiguration.getStrategies()),
+                                    mlModelManager,
+                                    client,
+                                    ActionListener.wrap(strategyLlmsValid -> {
 
-            // Handle configuration updates
-            if (updateConfiguration != null) {
-                try {
-                    MemoryConfiguration currentConfig = container.getConfiguration();
+                                        // Prepare the update
+                                        Map<String, Object> updateFields = new HashMap<>();
+                                        if (newName != null) {
+                                            updateFields.put(NAME_FIELD, newName);
+                                        }
+                                        if (newDescription != null) {
+                                            updateFields.put(DESCRIPTION_FIELD, newDescription);
+                                        }
+                                        if (allowedBackendRoles != null) {
+                                            updateFields.put(BACKEND_ROLES_FIELD, allowedBackendRoles);
+                                        }
 
-                    // Validate embedding update (prevent changing existing embedding configuration)
-                    validateEmbeddingUpdate(currentConfig, updateConfiguration);
+                                        // Handle configuration updates
+                                        if (updateConfiguration != null) {
+                                            try {
+                                                MemoryConfiguration currentConfig = container.getConfiguration();
 
-                    // Capture original state BEFORE any updates (to detect transition)
-                    boolean hadNoStrategies = currentConfig.getStrategies() == null || currentConfig.getStrategies().isEmpty();
+                                                // Validate embedding update (prevent changing existing embedding configuration)
+                                                validateEmbeddingUpdate(currentConfig, updateConfiguration);
 
-                    // Merge strategies if provided
-                    final MemoryConfiguration finalUpdateConfig;
-                    if (updateConfiguration.getStrategies() != null && !updateConfiguration.getStrategies().isEmpty()) {
-                        List<MemoryStrategy> mergedStrategies = StrategyMergeHelper
-                            .mergeStrategies(currentConfig.getStrategies(), updateConfiguration.getStrategies());
-                        // Create a new configuration with merged strategies for update
-                        // IMPORTANT: Preserve embedding fields AND retention_policy from the update request,
-                        // otherwise a combined strategy + retention update would silently drop the retention change.
-                        finalUpdateConfig = MemoryConfiguration
-                            .builder()
-                            .llmId(updateConfiguration.getLlmId())
-                            .maxInferSize(updateConfiguration.getMaxInferSize())
-                            .strategies(mergedStrategies)
-                            .embeddingModelId(updateConfiguration.getEmbeddingModelId())
-                            .embeddingModelType(updateConfiguration.getEmbeddingModelType())
-                            .dimension(updateConfiguration.getDimension())
-                            .retentionPolicy(updateConfiguration.getRetentionPolicy())
-                            .build();
-                        // retentionPolicyExplicitlyNull is a transient field outside the @Builder constructor,
-                        // so it must be copied explicitly to preserve an explicit "retention_policy": null wipe.
-                        finalUpdateConfig.setRetentionPolicyExplicitlyNull(updateConfiguration.isRetentionPolicyExplicitlyNull());
-                    } else {
-                        finalUpdateConfig = updateConfiguration;
-                    }
+                                                // Capture original state BEFORE any updates (to detect transition)
+                                                boolean hadNoStrategies = currentConfig.getStrategies() == null
+                                                    || currentConfig.getStrategies().isEmpty();
 
-                    // Update current configuration with non-null values from finalUpdateConfig
-                    currentConfig.update(finalUpdateConfig);
+                                                // Merge strategies if provided
+                                                final MemoryConfiguration finalUpdateConfig;
+                                                if (updateConfiguration.getStrategies() != null
+                                                    && !updateConfiguration.getStrategies().isEmpty()) {
+                                                    List<MemoryStrategy> mergedStrategies = StrategyMergeHelper
+                                                        .mergeStrategies(
+                                                            currentConfig.getStrategies(),
+                                                            updateConfiguration.getStrategies()
+                                                        );
+                                                    // Create a new configuration with merged strategies for update
+                                                    // IMPORTANT: Preserve embedding fields AND retention_policy from the update request,
+                                                    // otherwise a combined strategy + retention update would silently drop the retention
+                                                    // change.
+                                                    finalUpdateConfig = MemoryConfiguration
+                                                        .builder()
+                                                        .llmId(updateConfiguration.getLlmId())
+                                                        .maxInferSize(updateConfiguration.getMaxInferSize())
+                                                        .strategies(mergedStrategies)
+                                                        .embeddingModelId(updateConfiguration.getEmbeddingModelId())
+                                                        .embeddingModelType(updateConfiguration.getEmbeddingModelType())
+                                                        .dimension(updateConfiguration.getDimension())
+                                                        .retentionPolicy(updateConfiguration.getRetentionPolicy())
+                                                        .build();
+                                                    // retentionPolicyExplicitlyNull is a transient field outside the @Builder constructor,
+                                                    // so it must be copied explicitly to preserve an explicit "retention_policy": null
+                                                    // wipe.
+                                                    finalUpdateConfig
+                                                        .setRetentionPolicyExplicitlyNull(
+                                                            updateConfiguration.isRetentionPolicyExplicitlyNull()
+                                                        );
+                                                } else {
+                                                    finalUpdateConfig = updateConfiguration;
+                                                }
 
-                    // Validate the merged configuration satisfies all input constraints
-                    currentConfig.validate();
+                                                // Update current configuration with non-null values from finalUpdateConfig
+                                                currentConfig.update(finalUpdateConfig);
 
-                    // Validate the merged configuration has required AI models for strategies
-                    MemoryConfiguration.validateStrategiesRequireModels(currentConfig);
+                                                // Validate the merged configuration satisfies all input constraints
+                                                currentConfig.validate();
 
-                    // Detect no-strategies → has-strategies transition (hadNoStrategies captured before update)
-                    boolean nowHasStrategies = currentConfig.getStrategies() != null && !currentConfig.getStrategies().isEmpty();
+                                                // Validate the merged configuration has required AI models for strategies
+                                                MemoryConfiguration.validateStrategiesRequireModels(currentConfig);
 
-                    if (hadNoStrategies && nowHasStrategies) {
-                        // Transition detected - must create long-term and history indices
-                        validateAndCreateIndices(container, currentConfig, updateFields, memoryContainerId, actionListener);
-                        return; // Early return - validateAndCreateIndices will call performUpdate
-                    }
+                                                // Detect no-strategies → has-strategies transition (hadNoStrategies captured before update)
+                                                boolean nowHasStrategies = currentConfig.getStrategies() != null
+                                                    && !currentConfig.getStrategies().isEmpty();
 
-                    // No transition - proceed with normal update
-                    updateFields.put(MEMORY_STORAGE_CONFIG_FIELD, currentConfig);
+                                                if (hadNoStrategies && nowHasStrategies) {
+                                                    // Transition detected - must create long-term and history indices
+                                                    validateAndCreateIndices(
+                                                        container,
+                                                        currentConfig,
+                                                        updateFields,
+                                                        memoryContainerId,
+                                                        user,
+                                                        actionListener
+                                                    );
+                                                    return; // Early return - validateAndCreateIndices will call performUpdate
+                                                }
 
-                    // Emit warning if sessions retention is set on a container with disableSession=true
-                    emitDisableSessionRetentionWarning(currentConfig);
-                } catch (Exception e) {
-                    log.error("Failed to update configuration for container {}", memoryContainerId, e);
-                    // Validation failures (IllegalArgumentException -> 400) and status-carrying exceptions
-                    // (e.g. a 404 strategy-not-found) must reach the client with their real status, not a blanket 500.
-                    actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
-                    return;
-                }
-            }
+                                                // No transition - proceed with normal update
+                                                updateFields.put(MEMORY_STORAGE_CONFIG_FIELD, currentConfig);
 
-            updateFields.put(LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
-            performUpdate(ML_MEMORY_CONTAINER_INDEX, memoryContainerId, updateFields, actionListener);
+                                                // Emit warning if sessions retention is set on a container with disableSession=true
+                                                emitDisableSessionRetentionWarning(currentConfig);
+                                            } catch (Exception e) {
+                                                log.error("Failed to update configuration for container {}", memoryContainerId, e);
+                                                // Validation failures (IllegalArgumentException -> 400) and status-carrying exceptions
+                                                // (e.g. a 404 strategy-not-found) must reach the client with their real status, not a
+                                                // blanket 500.
+                                                actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
+                                                return;
+                                            }
+                                        }
+
+                                        updateFields.put(LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+                                        performUpdate(ML_MEMORY_CONTAINER_INDEX, memoryContainerId, updateFields, actionListener);
+                                    }, e -> actionListener.onFailure(RestActionUtils.wrapAsStatusException(e)))
+                                ),
+                            e -> actionListener.onFailure(RestActionUtils.wrapAsStatusException(e))
+                        )
+                );
         }, e -> {
             log.error("Failed to get memory container for update", e);
             // Preserve the original status (e.g. 404 when the container doesn't exist, 403 on access denial).
@@ -320,8 +373,16 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
         MemoryConfiguration config,
         Map<String, Object> updateFields,
         String memoryContainerId,
+        User user,
         ActionListener<UpdateResponse> listener
     ) {
+        // Settings stored before pipeline settings were rejected are applied now, so check them again.
+        try {
+            MemoryContainerModelValidator.validateIndexSettings(config);
+        } catch (IllegalArgumentException e) {
+            listener.onFailure(RestActionUtils.wrapAsStatusException(e));
+            return;
+        }
         // Validate LLM model using helper
         MemoryContainerModelValidator.validateLlmModel(config.getLlmId(), mlModelManager, client, ActionListener.wrap(llmValid -> {
             // LLM validated, now validate embedding model
@@ -332,8 +393,30 @@ public class TransportUpdateMemoryContainerAction extends HandledTransportAction
                     mlModelManager,
                     client,
                     ActionListener.wrap(embeddingValid -> {
-                        // Both models validated, proceed to shared index validation and creation
-                        validateSharedIndexAndCreateIndices(container, config, updateFields, memoryContainerId, listener);
+                        // The models become active now (pipeline, long-term index, fact extraction), including
+                        // ones set before access checks existed, so check every model the merged config names.
+                        MemoryContainerModelValidator
+                            .validateModelAccess(
+                                MemoryContainerModelValidator.modelIds(config),
+                                user,
+                                container.getTenantId(),
+                                mlModelManager,
+                                modelAccessControlHelper,
+                                mlFeatureEnabledSetting,
+                                client,
+                                sdkClient,
+                                ActionListener
+                                    .wrap(
+                                        allowed -> validateSharedIndexAndCreateIndices(
+                                            container,
+                                            config,
+                                            updateFields,
+                                            memoryContainerId,
+                                            listener
+                                        ),
+                                        e -> listener.onFailure(RestActionUtils.wrapAsStatusException(e))
+                                    )
+                            );
                     }, listener::onFailure)
                 );
         }, listener::onFailure));

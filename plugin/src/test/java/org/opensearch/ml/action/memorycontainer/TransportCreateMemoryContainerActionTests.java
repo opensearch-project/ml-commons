@@ -147,6 +147,14 @@ public class TransportCreateMemoryContainerActionTests extends OpenSearchTestCas
     private IndexResponse indexResponse;
     private PutDataObjectResponse putDataObjectResponse;
 
+    @org.mockito.Mock
+    private org.opensearch.ml.helper.ModelAccessControlHelper modelAccessControlHelper;
+    private boolean modelAccessAllowed = true;
+    // Model groups the caller is denied; the default model stub puts model <id> in group "group-<id>".
+    private final java.util.Set<String> deniedModelGroups = new java.util.HashSet<>();
+    // When set, the model group check fails with this exception (how resource sharing reports a denial).
+    private Exception modelAccessFailure;
+
     @Before
     public void setup() {
         MockitoAnnotations.openMocks(this);
@@ -250,8 +258,56 @@ public class TransportCreateMemoryContainerActionTests extends OpenSearchTestCas
             connectorAccessControlHelper,
             mlFeatureEnabledSetting,
             mlModelManager,
-            clusterService
+            clusterService,
+            modelAccessControlHelper
         );
+        // Default: any model ID resolves to a remote model, so tests that only change model IDs reach the access
+        // check. Tests that need another model stub getModel for that ID, which takes precedence.
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel> l = inv.getArgument(1);
+            l
+                .onResponse(
+                    org.opensearch.ml.common.MLModel
+                        .builder()
+                        .modelId(inv.getArgument(0))
+                        .modelGroupId("group-" + inv.getArgument(0))
+                        .name("m")
+                        .algorithm(org.opensearch.ml.common.FunctionName.REMOTE)
+                        .build()
+                );
+            return null;
+        })
+            .when(mlModelManager)
+            .getModel(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>>any()
+            );
+        // Container models are read with the tenant overload, then access-checked; delegate the read to the
+        // two-argument stubs below and allow access unless a test says otherwise.
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            mlModelManager
+                .getModel(
+                    (String) inv.getArgument(0),
+                    (org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>) inv.getArgument(2)
+                );
+            return null;
+        })
+            .when(mlModelManager)
+            .getModel(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.nullable(String.class),
+                org.mockito.ArgumentMatchers.<org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>>any()
+            );
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            org.opensearch.core.action.ActionListener<Boolean> l = inv.getArgument(7);
+            if (modelAccessFailure != null) {
+                l.onFailure(modelAccessFailure);
+            } else {
+                l.onResponse(modelAccessAllowed && !deniedModelGroups.contains((String) inv.getArgument(3)));
+            }
+            return null;
+        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+
     }
 
     public void testConstructor() {
@@ -595,6 +651,168 @@ public class TransportCreateMemoryContainerActionTests extends OpenSearchTestCas
         assertNotNull(exception);
         assertTrue(exception instanceof IllegalArgumentException);
         assertTrue(exception.getMessage().contains("LLM model with ID test-llm-model not found"));
+    }
+
+    public void testDoExecuteRejectsModelTheCallerCannotUse() throws InterruptedException {
+        mockSuccessfulModelValidation();
+        modelAccessAllowed = false;
+
+        action.doExecute(task, request, actionListener);
+
+        verify(actionListener).onFailure(exceptionCaptor.capture());
+        Exception exception = exceptionCaptor.getValue();
+        assertTrue(exception instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) exception).status());
+        assertTrue(exception.getMessage(), exception.getMessage().contains("User doesn't have privilege to use model"));
+        verify(mlIndicesHandler, org.mockito.Mockito.never()).initMemoryContainerIndex(any());
+    }
+
+    private MLCreateMemoryContainerRequest requestWith(MemoryConfiguration config) {
+        return new MLCreateMemoryContainerRequest(
+            MLCreateMemoryContainerInput.builder().name("c").configuration(config).tenantId(TENANT_ID).build()
+        );
+    }
+
+    private MemoryConfiguration.MemoryConfigurationBuilder configWith(
+        String llmId,
+        String embeddingModelId,
+        List<MemoryStrategy> strategies
+    ) {
+        return MemoryConfiguration
+            .builder()
+            .indexPrefix("access-test")
+            .embeddingModelType(FunctionName.TEXT_EMBEDDING)
+            .embeddingModelId(embeddingModelId)
+            .llmId(llmId)
+            .dimension(768)
+            .strategies(strategies);
+    }
+
+    private static List<MemoryStrategy> semanticStrategy(Map<String, Object> strategyConfig) {
+        return new ArrayList<>(
+            List
+                .of(
+                    MemoryStrategy
+                        .builder()
+                        .id("s1")
+                        .enabled(true)
+                        .type(MemoryStrategyType.SEMANTIC)
+                        .namespace(List.of(SESSION_ID_FIELD))
+                        .strategyConfig(strategyConfig)
+                        .build()
+                )
+        );
+    }
+
+    private Exception failureOf(MLCreateMemoryContainerRequest req) {
+        action.doExecute(task, req, actionListener);
+        verify(actionListener).onFailure(exceptionCaptor.capture());
+        return exceptionCaptor.getValue();
+    }
+
+    public void testDoExecuteRejectsEmbeddingModelOnlyWhenLlmIsAllowed() throws InterruptedException {
+        deniedModelGroups.add("group-victim-embed");
+
+        Exception e = failureOf(requestWith(configWith("own-llm", "victim-embed", semanticStrategy(null)).build()));
+
+        assertTrue(e instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) e).status());
+        assertTrue(e.getMessage(), e.getMessage().contains("[victim-embed]"));
+        verify(modelAccessControlHelper)
+            .validateModelGroupAccess(
+                any(),
+                any(),
+                eq(TENANT_ID),
+                eq("group-own-llm"),
+                eq(org.opensearch.ml.common.transport.prediction.MLPredictionTaskAction.NAME),
+                any(),
+                any(),
+                any()
+            );
+    }
+
+    public void testDoExecuteRejectsStrategyLlmOverrideTheCallerCannotUse() throws InterruptedException {
+        deniedModelGroups.add("group-victim-llm");
+
+        Exception e = failureOf(requestWith(configWith("own-llm", "own-embed", semanticStrategy(Map.of("llm_id", "victim-llm"))).build()));
+
+        assertTrue(e instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) e).status());
+        assertTrue(e.getMessage(), e.getMessage().contains("[victim-llm]"));
+    }
+
+    public void testDoExecuteAllowsHiddenModelWithoutGroupCheck() throws InterruptedException {
+        mockSharedIndexValidation();
+        deniedModelGroups.add("group-hidden-embed");
+        doAnswer(invocation -> {
+            ActionListener<MLModel> l = invocation.getArgument(1);
+            l
+                .onResponse(
+                    MLModel
+                        .builder()
+                        .modelId("hidden-embed")
+                        .modelGroupId("group-hidden-embed")
+                        .name("h")
+                        .algorithm(FunctionName.TEXT_EMBEDDING)
+                        .isHidden(true)
+                        .build()
+                );
+            return null;
+        }).when(mlModelManager).getModel(eq("hidden-embed"), any());
+
+        action.doExecute(task, requestWith(configWith("own-llm", "hidden-embed", semanticStrategy(null)).build()), actionListener);
+
+        verify(modelAccessControlHelper, org.mockito.Mockito.never())
+            .validateModelGroupAccess(any(), any(), any(), eq("group-hidden-embed"), any(), any(), any(), any());
+        // The hidden model passed: the other model was still checked, and nothing was refused for access.
+        verify(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), eq("group-own-llm"), any(), any(), any(), any());
+        verify(actionListener, org.mockito.Mockito.never()).onFailure(org.mockito.ArgumentMatchers.isA(OpenSearchStatusException.class));
+    }
+
+    public void testDoExecuteMapsMissingModelGroupTo404() throws InterruptedException {
+        modelAccessFailure = new org.opensearch.ml.common.exception.MLResourceNotFoundException("Fail to find model group");
+
+        Exception e = failureOf(requestWith(configWith("own-llm", "own-embed", semanticStrategy(null)).build()));
+
+        assertTrue(e instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.NOT_FOUND, ((OpenSearchStatusException) e).status());
+    }
+
+    public void testDoExecuteMapsOtherGroupCheckFailuresTo403() throws InterruptedException {
+        modelAccessFailure = new IllegalStateException("Backend roles shouldn't be null");
+
+        Exception e = failureOf(requestWith(configWith("own-llm", "own-embed", semanticStrategy(null)).build()));
+
+        assertTrue(e instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) e).status());
+        assertTrue(e.getMessage(), e.getMessage().contains("[own-llm]"));
+    }
+
+    public void testDoExecuteRejectsModelFromAnotherTenant() throws InterruptedException {
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<MLModel> l = invocation.getArgument(1);
+            l.onResponse(MLModel.builder().modelId("other-tenant-llm").name("o").algorithm(FunctionName.REMOTE).tenantId("other-tenant").build());
+            return null;
+        }).when(mlModelManager).getModel(eq("other-tenant-llm"), any());
+
+        action.doExecute(task, requestWith(configWith("other-tenant-llm", "own-embed", semanticStrategy(null)).build()), actionListener);
+
+        verify(actionListener).onFailure(exceptionCaptor.capture());
+        verify(modelAccessControlHelper, org.mockito.Mockito.never())
+            .validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    public void testDoExecuteRejectsPipelineInIndexSettings() throws InterruptedException {
+        Map<String, Map<String, Object>> indexSettings = new HashMap<>();
+        indexSettings.put("long_term_memory_index", Map.of("index", Map.of("default_pipeline", "someone-elses-pipeline")));
+        MemoryConfiguration config = configWith("own-llm", "own-embed", semanticStrategy(null)).indexSettings(indexSettings).build();
+
+        Exception e = failureOf(requestWith(config));
+
+        assertTrue(e.getMessage(), e.getMessage().contains("index.default_pipeline"));
+        verify(modelAccessControlHelper, org.mockito.Mockito.never())
+            .validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     public void testDoExecuteWithIndexInitializationFailure() throws InterruptedException {
