@@ -36,6 +36,7 @@ import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.model.MLModelFormat;
@@ -356,6 +357,22 @@ public class RestMLPredictionActionTests {
             new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND)
         );
         assertEquals(RestStatus.NOT_FOUND, response.status());
+    }
+
+    @Test
+    public void testUncachedModel_ModelIndexMissing_IsNotFound() throws Exception {
+        // As the SDK client reports a missing model index before any model has been registered
+        RestResponse response = predictUncached(
+            "/_plugins/_ml/models/m1/_predict",
+            "{\"text_docs\": [\"a\"]}",
+            new OpenSearchStatusException(
+                "Failed to get data object from index .plugins-ml-model",
+                RestStatus.INTERNAL_SERVER_ERROR,
+                new IndexNotFoundException(".plugins-ml-model")
+            )
+        );
+        assertEquals(RestStatus.NOT_FOUND, response.status());
+        assertTrue(response.content().utf8ToString().contains("Failed to find model"));
     }
 
     /**

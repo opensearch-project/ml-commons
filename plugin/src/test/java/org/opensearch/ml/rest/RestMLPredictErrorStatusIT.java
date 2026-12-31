@@ -43,6 +43,14 @@ public class RestMLPredictErrorStatusIT extends MLCommonsRestTestCase {
         assertStatus(404, "POST", "/_plugins/_ml/models/missing-model-id/_predict", "{\"parameters\": {}}");
     }
 
+    public void testPredictWithoutModelIndexIsNotFound() throws IOException {
+        // Start without the model index, as on a new cluster where no model has been registered yet
+        TestHelper.makeRequest(adminClient(), "DELETE", "/.plugins-ml-model?ignore_unavailable=true", null, "", null);
+
+        ResponseException e = assertStatus(404, "POST", "/_plugins/_ml/models/missing-model-id/_predict", "{\"parameters\": {}}");
+        assertTrue(e.getMessage(), e.getMessage().contains("Failed to find model"));
+    }
+
     private ResponseException assertStatus(int status, String method, String uri, String body) {
         ResponseException e = assertThrows(ResponseException.class, () -> TestHelper.makeRequest(client(), method, uri, null, body, null));
         assertEquals(method + " " + uri, status, e.getResponse().getStatusLine().getStatusCode());
