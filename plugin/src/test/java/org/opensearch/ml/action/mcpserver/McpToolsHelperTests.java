@@ -908,6 +908,68 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
         assertNull(McpToolsHelper.validateArguments("t", null, null, Map.of()));
     }
 
+    @Test
+    public void test_callTool_selfReferencingSchema_runsUnvalidatedInsteadOfOverflowing() {
+        // Reported in review: "a": {"$ref": "#/properties/a"} recursed until StackOverflowError and took the node down.
+        Tool mockTool = mockToolWithOutput("ran");
+        Map<String, Object> attributes = Map
+            .of("input_schema", "{\"type\":\"object\",\"properties\":{\"a\":{\"$ref\":\"#/properties/a\"}}}");
+        McpSchema.CallToolResult result = callToolWithSchema(mockTool, attributes, Map.of("a", "x"));
+        assertFalse(result.isError());
+        assertEquals("ran", ((McpSchema.TextContent) result.content().get(0)).text());
+        // Caught before compiling, so validation doesn't recurse on every call.
+        McpSchema.JsonSchema schema = McpToolsHelper.toObjectSchema((String) attributes.get("input_schema"));
+        assertNull(McpToolsHelper.compileArgumentSchema("MockTool", schema));
+    }
+
+    private static String loopIn(String schema) throws Exception {
+        return McpToolsHelper.findSameInstanceRefLoop(tools.jackson.databind.json.JsonMapper.shared().readTree(schema));
+    }
+
+    @Test
+    public void test_findSameInstanceRefLoop_detectsLoops() throws Exception {
+        assertEquals("#/properties/a", loopIn("{\"properties\":{\"a\":{\"$ref\":\"#/properties/a\"}}}"));
+        assertNotNull(loopIn("{\"allOf\":[{\"$ref\":\"#\"}]}"));
+        assertNotNull(loopIn("{\"$defs\":{\"x\":{\"$ref\":\"#/$defs/y\"},\"y\":{\"anyOf\":[{\"$ref\":\"#/$defs/x\"}]}}}"));
+        assertNotNull(loopIn("{\"$defs\":{\"a/b\":{\"not\":{\"$ref\":\"#/$defs/a~1b\"}}}}"));
+        assertNotNull(loopIn("{\"$defs\":{\"a~b\":{\"if\":{\"$ref\":\"#/$defs/a~0b\"}}}}"));
+        assertNotNull(loopIn("{\"$defs\":{\"a b\":{\"then\":{\"$ref\":\"#/$defs/a%20b\"}}}}"));
+        assertNotNull(loopIn("{\"$defs\":{\"a+b\":{\"else\":{\"$ref\":\"#/$defs/a+b\"}}}}"));
+        assertNotNull(loopIn("{\"$defs\":{\"x\":{\"dependentSchemas\":{\"k\":{\"$ref\":\"#/$defs/x\"}}}}}"));
+        assertNotNull(loopIn("{\"properties\":{\"a\":{\"$dynamicRef\":\"#/properties/a\"}}}"));
+    }
+
+    @Test
+    public void test_findSameInstanceRefLoop_strayPercent_isNotAnError() throws Exception {
+        assertNull(loopIn("{\"properties\":{\"x\":{\"$ref\":\"#/properties/50%\"}}}"));
+    }
+
+    @Test
+    public void test_findSameInstanceRefLoop_longChainWithoutLoop_isNotALoop() throws Exception {
+        StringBuilder defs = new StringBuilder();
+        for (int i = 0; i < 70; i++) {
+            defs.append(i == 0 ? "" : ",").append("\"d").append(i).append("\":{\"$ref\":\"#/$defs/d").append(i + 1).append("\"}");
+        }
+        assertNull(loopIn("{\"$defs\":{" + defs + ",\"d70\":{\"type\":\"string\"}}}"));
+    }
+
+    @Test
+    public void test_findSameInstanceRefLoop_allowsRecursionIntoArguments() throws Exception {
+        assertNull(loopIn("{\"type\":\"object\",\"properties\":{\"children\":{\"type\":\"array\",\"items\":{\"$ref\":\"#\"}}}}"));
+        assertNull(loopIn("{\"properties\":{\"n\":{\"$ref\":\"#/$defs/count\"}},\"$defs\":{\"count\":{\"type\":\"integer\"}}}"));
+        assertNull(loopIn("{\"properties\":{\"x\":{\"$ref\":\"#/$defs/missing\"}}}"));
+    }
+
+    @Test
+    public void test_validateArguments_stackOverflow_isCaught() throws Exception {
+        // Backstop: a schema that recurses in a way the loop check misses must not end the node.
+        String loop = "{\"type\":\"object\",\"properties\":{\"a\":{\"$ref\":\"#/properties/a\"}}}";
+        Schema compiled = com.networknt.schema.SchemaRegistry
+            .withDefaultDialect(com.networknt.schema.SpecificationVersion.DRAFT_2020_12)
+            .getSchema(tools.jackson.databind.json.JsonMapper.shared().readTree(loop));
+        assertNull(McpToolsHelper.validateArguments("t", compiled, McpToolsHelper.toObjectSchema(loop), Map.of("a", "x")));
+    }
+
     // ==================== HELPER METHODS ====================
 
     private McpSchema.CallToolResult callMockTool(Object toolOutput) {

@@ -219,7 +219,8 @@ public class McpToolsHelper {
             return schema;
         }
         Map<String, Object> converted = new java.util.LinkedHashMap<>();
-        properties.forEach((name, value) -> converted.put(name, value instanceof Boolean b ? (b ? Map.of() : Map.of("not", Map.of())) : value));
+        properties
+            .forEach((name, value) -> converted.put(name, value instanceof Boolean b ? (b ? Map.of() : Map.of("not", Map.of())) : value));
         return new McpSchema.JsonSchema(
             schema.type(),
             converted,
@@ -283,11 +284,128 @@ public class McpToolsHelper {
     static Schema compileArgumentSchema(String toolName, McpSchema.JsonSchema inputSchema) {
         try {
             JsonNode schemaNode = JsonMapper.shared().readTree(JSON_MAPPER.writeValueAsString(inputSchema));
+            String loop = findSameInstanceRefLoop(schemaNode);
+            if (loop != null) {
+                log.warn("Not validating arguments of tool {}: its input schema refers back to itself at {}", toolName, loop);
+                return null;
+            }
             return SCHEMA_REGISTRY.getSchema(schemaNode);
-        } catch (Exception e) {
-            log.warn("Not validating arguments of tool {}: its input schema can't be compiled: {}", toolName, e.getMessage());
+        } catch (Exception | StackOverflowError e) {
+            log.warn("Not validating arguments of tool {}: its input schema can't be compiled: {}", toolName, e.toString());
             return null;
         }
+    }
+
+    // Keywords whose subschemas apply to the same instance, so following them doesn't move into the arguments.
+    private static final List<String> REF_KEYWORDS = List.of("$ref", "$dynamicRef");
+    private static final Set<String> SAME_INSTANCE_ARRAY_KEYWORDS = Set.of("allOf", "anyOf", "oneOf");
+    private static final Set<String> SAME_INSTANCE_SCHEMA_KEYWORDS = Set.of("not", "if", "then", "else");
+
+    /**
+     * Finds a chain of local $ref (and allOf/anyOf/oneOf/not/if/then/else/dependentSchemas) that returns to a schema
+     * already on the chain without moving into the arguments, such as "a": {"$ref": "#/properties/a"}. Validating
+     * against such a schema recurses until the stack overflows. Returns the JSON Pointer of a schema on the loop, or
+     * null. Recursive schemas that step into the arguments (e.g. "items": {"$ref": "#"}) are not loops.
+     */
+    static String findSameInstanceRefLoop(JsonNode root) {
+        Map<String, JsonNode> schemas = new HashMap<>();
+        collectSchemas(root, "", schemas);
+        Map<String, Integer> state = new HashMap<>();
+        for (String pointer : schemas.keySet()) {
+            String loop = visit(pointer, schemas, state);
+            if (loop != null) {
+                return loop.isEmpty() ? "#" : "#" + loop;
+            }
+        }
+        return null;
+    }
+
+    private static void collectSchemas(JsonNode node, String pointer, Map<String, JsonNode> schemas) {
+        if (node instanceof ObjectNode object) {
+            schemas.put(pointer, object);
+            for (Map.Entry<String, JsonNode> entry : object.properties()) {
+                collectSchemas(entry.getValue(), pointer + "/" + escapePointer(entry.getKey()), schemas);
+            }
+        } else if (node != null && node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                collectSchemas(node.get(i), pointer + "/" + i, schemas);
+            }
+        }
+    }
+
+    // state: 1 = on the current chain, 2 = finished without a loop
+    private static String visit(String pointer, Map<String, JsonNode> schemas, Map<String, Integer> state) {
+        Integer seen = state.get(pointer);
+        if (seen != null) {
+            return seen == 1 ? pointer : null;
+        }
+        JsonNode schema = schemas.get(pointer);
+        if (schema == null) {
+            return null;
+        }
+        state.put(pointer, 1);
+        for (String next : sameInstanceSuccessors(schema, pointer)) {
+            String loop = visit(next, schemas, state);
+            if (loop != null) {
+                return loop;
+            }
+        }
+        state.put(pointer, 2);
+        return null;
+    }
+
+    private static List<String> sameInstanceSuccessors(JsonNode schema, String pointer) {
+        List<String> next = new ArrayList<>();
+        // $dynamicRef acts like $ref when no $dynamicAnchor matches. $anchor and $id based refs are not followed;
+        // validateArguments catches StackOverflowError for those.
+        for (String keyword : REF_KEYWORDS) {
+            JsonNode ref = schema.get(keyword);
+            if (ref != null && ref.isString()) {
+                String target = ref.asString();
+                if (target.equals("#")) {
+                    next.add("");
+                } else if (target.startsWith("#/")) {
+                    next.add(decodePointer(target.substring(1)));
+                }
+            }
+        }
+        for (String keyword : SAME_INSTANCE_ARRAY_KEYWORDS) {
+            JsonNode items = schema.get(keyword);
+            if (items != null && items.isArray()) {
+                for (int i = 0; i < items.size(); i++) {
+                    next.add(pointer + "/" + keyword + "/" + i);
+                }
+            }
+        }
+        for (String keyword : SAME_INSTANCE_SCHEMA_KEYWORDS) {
+            if (schema.get(keyword) instanceof ObjectNode) {
+                next.add(pointer + "/" + keyword);
+            }
+        }
+        if (schema.get("dependentSchemas") instanceof ObjectNode dependent) {
+            for (Map.Entry<String, JsonNode> entry : dependent.properties()) {
+                next.add(pointer + "/dependentSchemas/" + escapePointer(entry.getKey()));
+            }
+        }
+        return next;
+    }
+
+    private static String escapePointer(String token) {
+        return token.replace("~", "~0").replace("/", "~1");
+    }
+
+    private static String decodePointer(String pointer) {
+        String decoded;
+        try {
+            decoded = java.net.URLDecoder.decode(pointer.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            decoded = pointer; // a stray % is not an escape
+        }
+        StringBuilder out = new StringBuilder();
+        for (String token : decoded.substring(1).split("/", -1)) {
+            out.append('/').append(escapePointer(token.replace("~1", "/").replace("~0", "~")));
+        }
+        return out.toString();
     }
 
     // Prefixes the JSON Pointer of the failing argument, e.g. "/size: string found, integer expected". Errors on the
@@ -342,8 +460,9 @@ public class McpToolsHelper {
             return errors.size() > MAX_REPORTED_ARGUMENT_ERRORS
                 ? message + " (and " + (errors.size() - MAX_REPORTED_ARGUMENT_ERRORS) + " more)"
                 : message;
-        } catch (Exception e) {
-            log.warn("Skipping argument validation for tool {}: {}", toolName, e.getMessage());
+        } catch (Exception | StackOverflowError e) {
+            // A StackOverflowError would otherwise end the node; a schema that recurses this way is not checked.
+            log.warn("Skipping argument validation for tool {}: {}", toolName, e.toString());
             return null;
         }
     }
