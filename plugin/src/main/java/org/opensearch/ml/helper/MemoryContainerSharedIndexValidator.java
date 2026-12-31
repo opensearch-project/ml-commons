@@ -85,14 +85,21 @@ public final class MemoryContainerSharedIndexValidator {
 
         log.debug("Validating shared index compatibility for: {}", longTermIndexName);
 
-        // Step 1: Check if index exists
-        client.admin().indices().getMappings(new GetMappingsRequest().indices(longTermIndexName), ActionListener.wrap(mappingResponse -> {
-            // Index exists - proceed with validation
-            validateExistingIndex(requestedConfig, longTermIndexName, mappingResponse, client, listener);
-        }, error -> {
-            // Handle errors during mapping retrieval
-            handleMappingError(longTermIndexName, error, listener);
-        }));
+        // The index and its pipeline are read in the context that owns them: as the plugin for system indices,
+        // which the caller usually has no direct access to, and as the caller for the caller's own indices.
+        MemoryContainerPipelineHelper.runInMemoryIndexContext(requestedConfig, client, listener, l -> {
+            // Step 1: Check if index exists
+            client
+                .admin()
+                .indices()
+                .getMappings(new GetMappingsRequest().indices(longTermIndexName), ActionListener.wrap(mappingResponse -> {
+                    // Index exists - proceed with validation
+                    validateExistingIndex(requestedConfig, longTermIndexName, mappingResponse, client, l);
+                }, error -> {
+                    // Handle errors during mapping retrieval
+                    handleMappingError(longTermIndexName, error, l);
+                }));
+        });
     }
 
     /**
@@ -224,7 +231,17 @@ public final class MemoryContainerSharedIndexValidator {
             }
 
             // Step 6: Compare configurations
-            compareConfigurations(requestedConfig, longTermIndexName, existingModelId, existingConfig, listener);
+            compareConfigurations(requestedConfig, longTermIndexName, existingModelId, existingConfig, ActionListener.wrap(result -> {
+                // A system index's pipeline runs as the plugin on every write, so it must be exactly the one we
+                // would create. Pipelines of indices the caller owns run as the caller and are left as they were.
+                if (requestedConfig.isUseSystemIndex()
+                    && !MemoryContainerPipelineHelper.matchesExpectedPipeline(pipelineSource, requestedConfig)) {
+                    log.error("Pipeline '{}' does not match the expected embedding pipeline: {}", pipelineName, pipelineSource);
+                    listener.onFailure(MemoryContainerPipelineHelper.pipelineMismatch(pipelineName));
+                    return;
+                }
+                listener.onResponse(result);
+            }, listener::onFailure));
         }, error -> { handlePipelineError(pipelineName, error, listener); }));
     }
 
@@ -284,7 +301,7 @@ public final class MemoryContainerSharedIndexValidator {
      */
     private static void handleMappingError(String indexName, Exception error, ActionListener<ValidationResult> listener) {
         // Index doesn't exist - safe to create
-        if (error instanceof IndexNotFoundException) {
+        if (org.opensearch.ExceptionsHelper.unwrapCause(error) instanceof IndexNotFoundException) {
             log.debug("Long-term memory index '{}' does not exist, proceeding with creation", indexName);
             listener.onResponse(ValidationResult.builder().indexExists(false).compatible(true).build());
             return;
@@ -300,13 +317,7 @@ public final class MemoryContainerSharedIndexValidator {
                 error
             );
 
-        listener
-            .onFailure(
-                new org.opensearch.OpenSearchStatusException(
-                    "Internal server error",
-                    org.opensearch.core.rest.RestStatus.INTERNAL_SERVER_ERROR
-                )
-            );
+        listener.onFailure(MemoryContainerPipelineHelper.callerFacingFailure(error));
     }
 
     /**
@@ -315,12 +326,6 @@ public final class MemoryContainerSharedIndexValidator {
     private static void handlePipelineError(String pipelineName, Exception error, ActionListener<ValidationResult> listener) {
         log.error("Failed to retrieve pipeline '{}' for validation", pipelineName, error);
 
-        listener
-            .onFailure(
-                new org.opensearch.OpenSearchStatusException(
-                    "Internal server error",
-                    org.opensearch.core.rest.RestStatus.INTERNAL_SERVER_ERROR
-                )
-            );
+        listener.onFailure(MemoryContainerPipelineHelper.callerFacingFailure(error));
     }
 }
