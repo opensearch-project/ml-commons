@@ -49,6 +49,7 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
@@ -991,12 +992,9 @@ public class TransportAddMemoriesActionTests {
     }
 
     @Test
-    public void testDoExecute_UserProvidedSessionId_SessionWriteFailure_AbortsBeforeWorkingMemory() {
+    public void testDoExecute_UserProvidedSessionId_RefreshFailure_StillWritesWorkingMemory() {
         MLAddMemoriesRequest request = userProvidedSessionRequest();
         when(memoryContainerHelper.checkMemoryAccess(isNull(), eq("owner-1"))).thenReturn(true);
-
-        // The backing-session write fails. The add must abort here rather than writing working memory that the
-        // retention orphan sweep would later evict as orphaned.
         doAnswer(invocation -> {
             ActionListener<UpdateResponse> listener = invocation.getArgument(2);
             listener.onFailure(new RuntimeException("session index write rejected"));
@@ -1005,8 +1003,44 @@ public class TransportAddMemoriesActionTests {
 
         transportAddMemoriesAction.doExecute(task, request, actionListener);
 
-        // The working-memory write is never reached.
+        verify(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        verify(actionListener).onResponse(any(MLAddMemoriesResponse.class));
+    }
+
+    @Test
+    public void testDoExecute_UserProvidedSessionId_SessionDeletedBeforeRefresh_AbortsBeforeWorkingMemory() {
+        MLAddMemoriesRequest request = userProvidedSessionRequest();
+        when(memoryContainerHelper.checkMemoryAccess(isNull(), eq("owner-1"))).thenReturn(true);
+        // The session was deleted between the get and the refresh, so working memory written now would be orphaned.
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(2);
+            listener.onFailure(new DocumentMissingException(new ShardId("session-index", "index_uuid", 0), "existing-session-123"));
+            return null;
+        }).when(memoryContainerHelper).updateData(any(MemoryConfiguration.class), any(UpdateRequest.class), any());
+
+        transportAddMemoriesAction.doExecute(task, request, actionListener);
+
         verify(memoryContainerHelper, never()).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+        verify(actionListener).onFailure(any());
+    }
+
+    @Test
+    public void testDoExecute_UserProvidedSessionId_SessionCreateFailure_AbortsBeforeWorkingMemory() {
+        MLAddMemoriesRequest request = userProvidedSessionRequest();
+        mockSessionLookup(false);
+
+        // The backing-session create fails. The add must abort here rather than writing working memory that the
+        // retention orphan sweep would later evict as orphaned.
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(2);
+            listener.onFailure(new RuntimeException("session index write rejected"));
+            return null;
+        }).when(memoryContainerHelper).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
+
+        transportAddMemoriesAction.doExecute(task, request, actionListener);
+
+        // Only the session create is sent; the working-memory write is never reached.
+        verify(memoryContainerHelper, times(1)).indexData(any(MemoryConfiguration.class), any(IndexRequest.class), any());
         verify(actionListener, never()).onResponse(any(MLAddMemoriesResponse.class));
         verify(actionListener)
             .onFailure(

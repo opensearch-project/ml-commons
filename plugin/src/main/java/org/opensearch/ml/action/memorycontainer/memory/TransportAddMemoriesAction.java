@@ -244,7 +244,8 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
      * Ensures the backing session doc for a client-supplied session_id exists, then writes the working memory. A new
      * session is created; an existing session has last_updated_time refreshed only if the caller may access it (the
      * same owner check the session get/update paths use), because the write runs in the internal context. A failed
-     * session write fails the call, so no working memory is left for the retention orphan sweep to evict.
+     * get or create fails the call, so no working memory is left for the retention orphan sweep to evict. So does a
+     * refresh that finds the session deleted since the get; any other refresh failure is only logged.
      */
     private void upsertSessionThenProcess(
         MLAddMemoriesInput input,
@@ -298,7 +299,14 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
                     .retryOnConflict(3);
                 memoryContainerHelper.updateData(configuration, bumpRequest, ActionListener.wrap(r -> {
                     processAndIndexMemory(input, container, user, actionListener, true);
-                }, fail));
+                }, e -> {
+                    if (ExceptionsHelper.status(ExceptionsHelper.unwrapCause(e)) == RestStatus.NOT_FOUND) {
+                        fail.accept(e);
+                    } else {
+                        log.warn("Failed to refresh last_updated_time of session [{}]", sessionId, e);
+                        processAndIndexMemory(input, container, user, actionListener, true);
+                    }
+                }));
             } else {
                 // Another user's session: leave it untouched.
                 processAndIndexMemory(input, container, user, actionListener, true);
