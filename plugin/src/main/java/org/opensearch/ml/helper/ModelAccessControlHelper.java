@@ -10,6 +10,7 @@ import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedTok
 import static org.opensearch.ml.common.CommonValue.BACKEND_ROLES_FIELD;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_RESOURCE_TYPE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_RESOURCE_TYPE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED;
 
 import java.util.Collections;
@@ -91,6 +92,115 @@ public class ModelAccessControlHelper {
             ExistsQueryBuilder.class,
             RangeQueryBuilder.class
         );
+
+    /**
+     * Authorizes an action on an existing model.
+     * <p>
+     * When {@code ml-model} is a protected resource type, the model's own sharing record is the only authority; a
+     * share of its model group grants nothing on it. Clusters that have not protected models use the model-group
+     * check, which is the behavior without resource sharing. Creating a model is not covered here: registration
+     * authorizes the destination group instead.
+     */
+    public void validateModelAccess(
+        User user,
+        String modelId,
+        String modelGroupId,
+        String action,
+        Client client,
+        ActionListener<Boolean> listener
+    ) {
+        if (shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
+            verifyResourceAccess(user, modelId, ML_MODEL_RESOURCE_TYPE, action, listener);
+            return;
+        }
+        validateModelGroupAccess(user, modelGroupId, action, client, listener);
+    }
+
+    /**
+     * SdkClient-aware variant of {@link #validateModelAccess(User, String, String, String, Client, ActionListener)}.
+     * Its extra parameters serve the model-group check only.
+     */
+    public void validateModelAccess(
+        User user,
+        MLFeatureEnabledSetting mlFeatureEnabledSetting,
+        String tenantId,
+        String modelId,
+        String modelGroupId,
+        String action,
+        Client client,
+        SdkClient sdkClient,
+        ActionListener<Boolean> listener
+    ) {
+        if (shouldUseResourceAuthz(ML_MODEL_RESOURCE_TYPE)) {
+            verifyResourceAccess(user, modelId, ML_MODEL_RESOURCE_TYPE, action, listener);
+            return;
+        }
+        validateModelGroupAccess(user, mlFeatureEnabledSetting, tenantId, modelGroupId, action, client, sdkClient, listener);
+    }
+
+    /**
+     * Single place that turns a resource-sharing verdict into either {@code true} or a 403, so the message and the
+     * fail-closed behavior are identical for every resource type and call site.
+     */
+    private void verifyResourceAccess(User user, String resourceId, String resourceType, String action, ActionListener<Boolean> listener) {
+        var resourceSharingClient = ResourceSharingClientAccessor.getInstance().getResourceSharingClient();
+        resourceSharingClient.verifyAccess(resourceId, resourceType, action, ActionListener.wrap(isAuthorized -> {
+            if (!isAuthorized) {
+                listener
+                    .onFailure(
+                        new OpenSearchStatusException(
+                            "User "
+                                + (user == null ? "" : user.getName())
+                                + " is not authorized to perform action "
+                                + action
+                                + " on "
+                                + resourceType
+                                + " id: "
+                                + resourceId,
+                            RestStatus.FORBIDDEN
+                        )
+                    );
+                return;
+            }
+            listener.onResponse(true);
+        }, listener::onFailure));
+    }
+
+    /**
+     * Allows the owner of a model group, or an admin, to act on it while {@code ml-model} is protected and the group is
+     * not a resource. A group that records no owner is open to every caller.
+     *
+     * @param listener {@code true} when allowed, else a 403
+     */
+    public void validateGroupOwner(User user, String modelGroupId, Client client, ActionListener<Boolean> listener) {
+        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
+            ActionListener<Boolean> restoring = ActionListener.runBefore(listener, context::restore);
+            client.get(new GetRequest(ML_MODEL_GROUP_INDEX).id(modelGroupId), ActionListener.wrap(response -> {
+                if (response == null || !response.isExists()) {
+                    restoring.onFailure(new MLResourceNotFoundException("Fail to find model group"));
+                    return;
+                }
+                MLModelGroup group;
+                try (
+                    XContentParser parser = MLNodeUtils
+                        .createXContentParserFromRegistry(NamedXContentRegistry.EMPTY, response.getSourceAsBytesRef())
+                ) {
+                    ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
+                    group = MLModelGroup.parse(parser);
+                }
+                if (isGroupOwnerOrAdmin(user, group)) {
+                    restoring.onResponse(true);
+                    return;
+                }
+                restoring.onFailure(notGroupOwner(user, modelGroupId));
+            },
+                e -> restoring
+                    .onFailure(e instanceof IndexNotFoundException ? new MLResourceNotFoundException("Fail to find model group") : e)
+            ));
+        } catch (Exception e) {
+            listener.onFailure(e);
+        }
+    }
 
     // TODO Eventually remove this when all usages of it have been migrated to the SdkClient version
     public void validateModelGroupAccess(User user, String modelGroupId, String action, Client client, ActionListener<Boolean> listener) {
@@ -307,6 +417,19 @@ public class ModelAccessControlHelper {
 
     public boolean isSecurityEnabledAndModelAccessControlEnabled(User user) {
         return user != null && modelAccessControlEnabled;
+    }
+
+    /** Whether {@code user} owns {@code group} or is an admin; a group that records no owner is open to every caller. */
+    public boolean isGroupOwnerOrAdmin(User user, MLModelGroup group) {
+        return group.getOwner() == null || isAdmin(user) || isOwner(group.getOwner(), user);
+    }
+
+    /** The 403 for a caller who is neither the owner of the group nor an admin. */
+    public static OpenSearchStatusException notGroupOwner(User user, String modelGroupId) {
+        return new OpenSearchStatusException(
+            "User " + (user == null ? "" : user.getName()) + " is not the owner of ml-model-group id: " + modelGroupId,
+            RestStatus.FORBIDDEN
+        );
     }
 
     public boolean isAdmin(User user) {
