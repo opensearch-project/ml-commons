@@ -49,7 +49,7 @@ public class MLIndexTest {
     @SuppressWarnings("unchecked")
     public void testAuthConfigMappings() {
         assertEquals(Integer.valueOf(6), MLIndex.CONNECTOR.getVersion());
-        assertEquals(Integer.valueOf(15), MLIndex.MODEL.getVersion());
+        assertEquals(Integer.valueOf(16), MLIndex.MODEL.getVersion());
 
         Map<String, Object> connectorProperties = (Map<String, Object>) XContentHelper
             .convertToMap(XContentType.JSON.xContent(), MLIndex.CONNECTOR.getMapping(), true)
