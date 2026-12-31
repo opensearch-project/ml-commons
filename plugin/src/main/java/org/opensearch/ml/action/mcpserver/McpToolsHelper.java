@@ -163,6 +163,13 @@ public class McpToolsHelper {
         if (parsed == null) {
             return toObjectSchema(DEFAULT_INPUT_SCHEMA);
         }
+        requireSubschemas("properties", parsed.properties());
+        requireSubschemas("$defs", parsed.defs());
+        requireSubschemas("definitions", parsed.definitions());
+        if (parsed.required() != null && parsed.required().contains(null)) {
+            throw new IllegalArgumentException("Invalid tool input schema: \"required\" must list property names, got null");
+        }
+        parsed = withObjectProperties(parsed);
         if (parsed.type() != null) {
             if (!OBJECT_TYPE.equals(parsed.type())) {
                 throw new IllegalArgumentException("Tool input schema must have type \"object\", got \"" + parsed.type() + "\"");
@@ -177,6 +184,66 @@ public class McpToolsHelper {
             parsed.defs(),
             parsed.definitions()
         );
+    }
+
+    /**
+     * Each value under properties, $defs or definitions must itself be a schema: an object, or true/false. A value like
+     * "q": "string" is not, and SDK clients reject the whole tools/list response because of it.
+     */
+    private static void requireSubschemas(String keyword, Map<String, Object> subschemas) {
+        if (subschemas == null) {
+            return;
+        }
+        for (Map.Entry<String, Object> entry : subschemas.entrySet()) {
+            Object value = entry.getValue();
+            if (!(value instanceof Map) && !(value instanceof Boolean)) {
+                throw new IllegalArgumentException(
+                    "Invalid tool input schema: \""
+                        + keyword
+                        + "."
+                        + entry.getKey()
+                        + "\" must be a schema object, got "
+                        + describeJson(value)
+                );
+            }
+        }
+    }
+
+    /**
+     * JSON Schema allows true and false as property schemas, but some SDK clients (for example the TypeScript SDK)
+     * require every property to be an object. Advertise true as {} and false as {"not":{}}, which mean the same.
+     */
+    private static McpSchema.JsonSchema withObjectProperties(McpSchema.JsonSchema schema) {
+        Map<String, Object> properties = schema.properties();
+        if (properties == null || properties.values().stream().noneMatch(Boolean.class::isInstance)) {
+            return schema;
+        }
+        Map<String, Object> converted = new java.util.LinkedHashMap<>();
+        properties.forEach((name, value) -> converted.put(name, value instanceof Boolean b ? (b ? Map.of() : Map.of("not", Map.of())) : value));
+        return new McpSchema.JsonSchema(
+            schema.type(),
+            converted,
+            schema.required(),
+            schema.additionalProperties(),
+            schema.defs(),
+            schema.definitions()
+        );
+    }
+
+    private static String describeJson(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof String) {
+            return "a string";
+        }
+        if (value instanceof Number) {
+            return "a number";
+        }
+        if (value instanceof List) {
+            return "an array";
+        }
+        return value.getClass().getSimpleName();
     }
 
     /**
