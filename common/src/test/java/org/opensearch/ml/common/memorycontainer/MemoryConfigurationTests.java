@@ -232,6 +232,46 @@ public class MemoryConfigurationTests {
     }
 
     @Test
+    public void testUpdate_MaxInferSizeWithoutLlmId() {
+        // An update request that only changes max_infer_size keeps the container's llm_id
+        MemoryConfiguration config = MemoryConfiguration.builder().llmId("llm-id").maxInferSize(5).build();
+        MemoryConfiguration updateContent = MemoryConfiguration.builder().maxInferSize(3).build();
+        assertEquals(Integer.valueOf(3), updateContent.getMaxInferSize());
+
+        config.update(updateContent);
+        assertEquals("llm-id", config.getLlmId());
+        assertEquals(Integer.valueOf(3), config.getMaxInferSize());
+    }
+
+    @Test
+    public void testParse_MaxInferSizeWithoutLlmId() throws Exception {
+        String json = "{\"max_infer_size\": 3}";
+        XContentParser parser = org.opensearch.common.xcontent.XContentType.JSON
+            .xContent()
+            .createParser(
+                org.opensearch.core.xcontent.NamedXContentRegistry.EMPTY,
+                org.opensearch.common.xcontent.LoggingDeprecationHandler.INSTANCE,
+                json
+            );
+        parser.nextToken();
+        assertEquals(Integer.valueOf(3), MemoryConfiguration.parse(parser).getMaxInferSize());
+    }
+
+    @Test
+    public void testMaxInferSize_Negative_IsRejected() {
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> MemoryConfiguration.builder().llmId("llm-id").maxInferSize(-1).build()
+        );
+        assertEquals(MemoryContainerConstants.MAX_INFER_SIZE_NEGATIVE_ERROR, e.getMessage());
+    }
+
+    @Test
+    public void testMaxInferSize_Zero_IsAccepted() {
+        assertEquals(Integer.valueOf(0), MemoryConfiguration.builder().llmId("llm-id").maxInferSize(0).build().getMaxInferSize());
+    }
+
+    @Test
     public void testUpdate_UpdateEmbeddingModelId() {
         MemoryConfiguration config = MemoryConfiguration.builder().build();
 

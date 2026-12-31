@@ -22,6 +22,7 @@ import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MAX_INFER_SIZE_DEFAULT_VALUE;
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MAX_INFER_SIZE_FIELD;
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MAX_INFER_SIZE_LIMIT_ERROR;
+import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MAX_INFER_SIZE_NEGATIVE_ERROR;
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MEMORY_INDEX_PREFIX_FIELD;
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.PARAMETERS_FIELD;
 import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.RETENTION_POLICY_FIELD;
@@ -121,7 +122,9 @@ public class MemoryConfiguration implements ToXContentObject, Writeable {
         this.embeddingModelId = embeddingModelId;
         this.llmId = llmId;
         this.dimension = dimension;
-        this.maxInferSize = (llmId != null) ? (maxInferSize != null ? maxInferSize : MAX_INFER_SIZE_DEFAULT_VALUE) : null;
+        // Keep a given max_infer_size even without llm_id: an update request often sets it on its own, and the
+        // container's existing llm_id applies. Only the default depends on an LLM being configured.
+        this.maxInferSize = maxInferSize != null ? maxInferSize : (llmId != null ? MAX_INFER_SIZE_DEFAULT_VALUE : null);
         this.strategies = new ArrayList<>();
         if (strategies != null && !strategies.isEmpty()) {
             this.strategies.addAll(strategies);
@@ -267,8 +270,8 @@ public class MemoryConfiguration implements ToXContentObject, Writeable {
             builder.field(DIMENSION_FIELD, dimension);
         }
 
-        // Output maxInferSize when LLM model is configured
-        if (llmId != null && maxInferSize != null) {
+        // Defaults only when an LLM model is configured, but a given value is kept either way
+        if (maxInferSize != null) {
             builder.field(MAX_INFER_SIZE_FIELD, maxInferSize);
         }
 
@@ -560,6 +563,9 @@ public class MemoryConfiguration implements ToXContentObject, Writeable {
     private static void validateMaxInferSize(Integer maxInferSize) {
         if (maxInferSize != null && maxInferSize > 10) {
             throw new IllegalArgumentException(MAX_INFER_SIZE_LIMIT_ERROR);
+        }
+        if (maxInferSize != null && maxInferSize < 0) {
+            throw new IllegalArgumentException(MAX_INFER_SIZE_NEGATIVE_ERROR);
         }
     }
 
