@@ -16,12 +16,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.opensearch.ml.common.utils.MLSearchRequestValidator.AggregationPolicy.QUERY_SCOPED;
 import static org.opensearch.ml.common.utils.MLSearchRequestValidator.AggregationPolicy.REJECT;
+import static org.opensearch.ml.common.utils.MLSearchRequestValidator.AggregationPolicy.UNFILTERED;
 import static org.opensearch.ml.common.utils.MLSearchRequestValidator.CONNECTOR_PROTECTED_FIELDS;
 import static org.opensearch.ml.common.utils.MLSearchRequestValidator.MODEL_PROTECTED_FIELDS;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.lucene.search.join.ScoreMode;
 import org.junit.Test;
@@ -40,13 +42,15 @@ import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.InnerHitBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
+import org.opensearch.index.query.MoreLikeThisQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.TemplateQueryBuilder;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
 import org.opensearch.index.query.functionscore.ScoreFunctionBuilders;
+import org.opensearch.indices.TermsLookup;
 import org.opensearch.script.Script;
-import org.opensearch.script.ScriptType;
 import org.opensearch.search.SearchExtBuilder;
 import org.opensearch.search.SearchModule;
 import org.opensearch.search.aggregations.AggregationBuilders;
@@ -55,6 +59,7 @@ import org.opensearch.search.aggregations.bucket.composite.CompositeAggregationB
 import org.opensearch.search.aggregations.bucket.composite.TermsValuesSourceBuilder;
 import org.opensearch.search.aggregations.bucket.filter.FiltersAggregator;
 import org.opensearch.search.aggregations.bucket.histogram.DateHistogramInterval;
+import org.opensearch.search.aggregations.support.MultiValuesSourceFieldConfig;
 import org.opensearch.search.builder.PointInTimeBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.collapse.CollapseBuilder;
@@ -407,18 +412,7 @@ public class MLSearchRequestValidatorTests {
     }
 
     @Test
-    public void scriptParamsAndAggregationNamesAreNotTreatedAsQueryFeatures() {
-        // A script parameter named like a rejected query feature is data, not a wrapper/inner_hits query.
-        SearchSourceBuilder scriptParam = new SearchSourceBuilder()
-            .query(
-                QueryBuilders
-                    .scriptScoreQuery(
-                        QueryBuilders.matchAllQuery(),
-                        new Script(ScriptType.INLINE, "painless", "_score * params.wrapper", Map.of("wrapper", 1))
-                    )
-            );
-        MLSearchRequestValidator.validate(scriptParam, QUERY_SCOPED, List.of());
-
+    public void fieldValuesAndAggregationNamesAreNotTreatedAsQueryFeatures() {
         // An aggregation named like a rejected query feature is accepted (its type is allowlisted).
         SearchSourceBuilder aggName = new SearchSourceBuilder()
             .size(0)
@@ -447,24 +441,13 @@ public class MLSearchRequestValidatorTests {
             .innerHit(new InnerHitBuilder().setExplain(true));
         QueryBuilder wrapper = QueryBuilders.wrapperQuery("{\"match_all\":{}}");
 
-        SearchSourceBuilder scriptScore = new SearchSourceBuilder()
-            .query(QueryBuilders.scriptScoreQuery(QueryBuilders.boolQuery().filter(nestedInnerHits), new Script("1")));
-        assertTrue(rejectionMessage(scriptScore, REJECT).contains("[inner_hits]"));
-
-        SearchSourceBuilder boosting = new SearchSourceBuilder()
+        SearchSourceBuilder positive = new SearchSourceBuilder()
             .query(QueryBuilders.boostingQuery(QueryBuilders.boolQuery().must(wrapper), QueryBuilders.matchAllQuery()));
-        assertTrue(rejectionMessage(boosting, REJECT).contains("[wrapper]"));
+        assertTrue(rejectionMessage(positive, REJECT).contains("[wrapper]"));
 
-        SearchSourceBuilder functionFilter = new SearchSourceBuilder()
-            .query(
-                QueryBuilders
-                    .functionScoreQuery(
-                        QueryBuilders.matchAllQuery(),
-                        new FunctionScoreQueryBuilder.FilterFunctionBuilder[] {
-                            new FunctionScoreQueryBuilder.FilterFunctionBuilder(wrapper, ScoreFunctionBuilders.weightFactorFunction(1f)) }
-                    )
-            );
-        assertTrue(rejectionMessage(functionFilter, REJECT).contains("[wrapper]"));
+        SearchSourceBuilder negative = new SearchSourceBuilder()
+            .query(QueryBuilders.boostingQuery(QueryBuilders.matchAllQuery(), QueryBuilders.boolQuery().filter(nestedInnerHits)));
+        assertTrue(rejectionMessage(negative, REJECT).contains("[inner_hits]"));
     }
 
     @Test(timeout = 10000)
@@ -472,14 +455,14 @@ public class MLSearchRequestValidatorTests {
         QueryBuilder query = QueryBuilders.matchAllQuery();
         for (int i = 0; i < 200; i++) {
             query = i % 2 == 0
-                ? QueryBuilders.scriptScoreQuery(query, new Script("1"))
+                ? QueryBuilders.constantScoreQuery(query)
                 : QueryBuilders.boostingQuery(query, QueryBuilders.matchAllQuery());
         }
         MLSearchRequestValidator.validate(new SearchSourceBuilder().query(query), REJECT, List.of());
 
         QueryBuilder withWrapper = QueryBuilders.wrapperQuery("{\"match_all\":{}}");
         for (int i = 0; i < 200; i++) {
-            withWrapper = QueryBuilders.scriptScoreQuery(withWrapper, new Script("1"));
+            withWrapper = QueryBuilders.boostingQuery(withWrapper, QueryBuilders.matchAllQuery());
         }
         assertTrue(rejectionMessage(new SearchSourceBuilder().query(withWrapper), REJECT).contains("[wrapper]"));
     }
@@ -577,10 +560,451 @@ public class MLSearchRequestValidatorTests {
         assertTrue(e.getCause() instanceof IOException);
     }
 
+    @Test
+    public void allowlistedQueryTypesAreAccepted() {
+        QueryBuilder term = QueryBuilders.termQuery("name", "a");
+        QueryBuilder query = QueryBuilders
+            .boolQuery()
+            .must(QueryBuilders.matchQuery("name", "a"))
+            .must(QueryBuilders.matchPhraseQuery("name", "a b"))
+            .must(QueryBuilders.matchPhrasePrefixQuery("name", "a b"))
+            .must(QueryBuilders.matchBoolPrefixQuery("name", "a b"))
+            .must(QueryBuilders.multiMatchQuery("a", "name", "description"))
+            .should(term)
+            .should(QueryBuilders.termsQuery("name", "a", "b"))
+            .should(QueryBuilders.idsQuery().addIds("id1"))
+            .should(QueryBuilders.existsQuery("name"))
+            .should(QueryBuilders.rangeQuery("created_time").gte(1))
+            .filter(QueryBuilders.prefixQuery("name", "a"))
+            .filter(QueryBuilders.wildcardQuery("name", "a*"))
+            .filter(QueryBuilders.regexpQuery("name", "a.*"))
+            .filter(QueryBuilders.fuzzyQuery("name", "a"))
+            .filter(QueryBuilders.queryStringQuery("name:a"))
+            .filter(QueryBuilders.simpleQueryStringQuery("a"))
+            .filter(QueryBuilders.constantScoreQuery(term))
+            .filter(QueryBuilders.disMaxQuery().add(term))
+            .filter(QueryBuilders.boostingQuery(term, QueryBuilders.matchAllQuery()))
+            .filter(QueryBuilders.nestedQuery("owner", term, ScoreMode.None))
+            .mustNot(new MatchNoneQueryBuilder());
+        MLSearchRequestValidator.validate(new SearchSourceBuilder().query(query), QUERY_SCOPED, List.of());
+        MLSearchRequestValidator.validate(source().postFilter(query).addRescorer(new QueryRescorerBuilder(query)), REJECT, List.of());
+    }
+
+    @Test
+    public void queryTypesOutsideTheAllowlistAreRejected() {
+        Map<String, QueryBuilder> rejected = Map
+            .ofEntries(
+                Map
+                    .entry(
+                        "more_like_this",
+                        QueryBuilders
+                            .moreLikeThisQuery(
+                                new String[] { "name" },
+                                null,
+                                new MoreLikeThisQueryBuilder.Item[] { new MoreLikeThisQueryBuilder.Item(".plugins-ml-connector", "id1") }
+                            )
+                    ),
+                Map
+                    .entry(
+                        "geo_shape",
+                        QueryBuilders.geoShapeQuery("loc", "id1").indexedShapeIndex(".plugins-ml-connector").indexedShapePath("name")
+                    ),
+                Map.entry("script", QueryBuilders.scriptQuery(new Script("true"))),
+                Map.entry("script_score", QueryBuilders.scriptScoreQuery(QueryBuilders.matchAllQuery(), new Script("1"))),
+                // Query types from other plugins, identified by name.
+                Map.entry("neural", new NamedQuery("neural")),
+                Map.entry("neural_sparse", new NamedQuery("neural_sparse")),
+                Map.entry("hybrid", new NamedQuery("hybrid")),
+                Map.entry("agentic", new NamedQuery("agentic")),
+                Map.entry("term_stat", new NamedQuery("term_stat")),
+                Map.entry("match_explorer", new NamedQuery("match_explorer")),
+                Map.entry("sltr", new NamedQuery("sltr")),
+                Map.entry("validating_ltr_query", new NamedQuery("validating_ltr_query"))
+            );
+        for (Map.Entry<String, QueryBuilder> entry : rejected.entrySet()) {
+            String expected = "[" + entry.getKey() + "]";
+            QueryBuilder query = entry.getValue();
+            assertTrue(expected, rejectionMessage(new SearchSourceBuilder().query(query), QUERY_SCOPED).contains(expected));
+            assertTrue(
+                expected,
+                rejectionMessage(new SearchSourceBuilder().query(QueryBuilders.boolQuery().filter(query)), QUERY_SCOPED).contains(expected)
+            );
+        }
+    }
+
+    @Test
+    public void termsLookupIsRejectedWhereverAQueryCanAppear() {
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        List<SearchSourceBuilder> sources = List
+            .of(
+                new SearchSourceBuilder().query(lookup),
+                new SearchSourceBuilder().query(QueryBuilders.boolQuery().filter(lookup)),
+                new SearchSourceBuilder().query(QueryBuilders.nestedQuery("owner", lookup, ScoreMode.None)),
+                new SearchSourceBuilder().query(QueryBuilders.constantScoreQuery(lookup)),
+                source().postFilter(lookup),
+                source().addRescorer(new QueryRescorerBuilder(lookup)),
+                source().highlighter(new HighlightBuilder().field("name").highlightQuery(lookup)),
+                source().aggregation(AggregationBuilders.filter("f", lookup))
+            );
+        for (SearchSourceBuilder source : sources) {
+            assertTrue(source.toString(), rejectionMessage(source, QUERY_SCOPED).contains("[terms lookup]"));
+        }
+    }
+
+    @Test
+    public void standaloneQueryIsValidated() {
+        MLSearchRequestValidator.validateQuery(null);
+        MLSearchRequestValidator.validateQuery(QueryBuilders.termQuery("namespace.user_id", "alice"));
+
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> MLSearchRequestValidator.validateQuery(QueryBuilders.boolQuery().filter(lookup))
+        );
+        assertEquals(RestStatus.BAD_REQUEST, e.status());
+        assertTrue(e.getMessage().contains("[terms lookup]"));
+    }
+
+    @Test
+    public void functionScoreIsAcceptedWithoutScripts() {
+        QueryBuilder query = QueryBuilders
+            .functionScoreQuery(
+                QueryBuilders.matchQuery("name", "a"),
+                new FunctionScoreQueryBuilder.FilterFunctionBuilder[] {
+                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(
+                        QueryBuilders.termQuery("algorithm", "REMOTE"),
+                        ScoreFunctionBuilders.weightFactorFunction(2f)
+                    ),
+                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(ScoreFunctionBuilders.fieldValueFactorFunction("created_time")) }
+            );
+        MLSearchRequestValidator.validate(new SearchSourceBuilder().query(query), QUERY_SCOPED, List.of());
+    }
+
+    @Test
+    public void functionScoreScriptsAndFilterFunctionQueriesAreChecked() {
+        SearchSourceBuilder script = new SearchSourceBuilder()
+            .query(QueryBuilders.functionScoreQuery(ScoreFunctionBuilders.scriptFunction(new Script("1"))));
+        assertTrue(rejectionMessage(script, QUERY_SCOPED).contains("[script_score function]"));
+
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        SearchSourceBuilder filterLookup = new SearchSourceBuilder()
+            .query(
+                QueryBuilders
+                    .functionScoreQuery(
+                        QueryBuilders.matchAllQuery(),
+                        new FunctionScoreQueryBuilder.FilterFunctionBuilder[] {
+                            new FunctionScoreQueryBuilder.FilterFunctionBuilder(lookup, ScoreFunctionBuilders.weightFactorFunction(1f)) }
+                    )
+            );
+        assertTrue(rejectionMessage(filterLookup, QUERY_SCOPED).contains("[terms lookup]"));
+
+        SearchSourceBuilder innerWrapper = new SearchSourceBuilder()
+            .query(QueryBuilders.functionScoreQuery(QueryBuilders.wrapperQuery("{\"match_all\":{}}")));
+        assertTrue(rejectionMessage(innerWrapper, QUERY_SCOPED).contains("[wrapper]"));
+    }
+
+    @Test
+    public void knnIsAcceptedWithoutInnerFilter() {
+        QueryBuilder knn = new JsonQuery("knn", Map.of("memory_embedding", Map.of("vector", List.of(0.1, 0.2), "k", 5)));
+        MLSearchRequestValidator.validate(new SearchSourceBuilder().query(QueryBuilders.boolQuery().must(knn)), QUERY_SCOPED, List.of());
+
+        QueryBuilder knnFilter = new JsonQuery(
+            "knn",
+            Map.of("memory_embedding", Map.of("vector", List.of(0.1), "k", 5, "filter", Map.of("match_all", Map.of())))
+        );
+        assertTrue(rejectionMessage(new SearchSourceBuilder().query(knnFilter), QUERY_SCOPED).contains("[filter] inside [knn]"));
+    }
+
+    @Test
+    public void modelQueriesNeedTheEmbeddingModel() {
+        QueryBuilder neural = new JsonQuery(
+            "neural",
+            Map.of("memory_embedding", Map.of("query_text", "hi", "model_id", "embed-1", "k", 5))
+        );
+        QueryBuilder sparse = new JsonQuery("neural_sparse", Map.of("memory_embedding", Map.of("query_text", "hi", "model_id", "embed-1")));
+        QueryBuilder otherModel = new JsonQuery("neural", Map.of("memory_embedding", Map.of("query_text", "hi", "model_id", "victim")));
+        QueryBuilder noModel = new JsonQuery("neural", Map.of("memory_embedding", Map.of("query_text", "hi")));
+        QueryBuilder withFilter = new JsonQuery(
+            "neural",
+            Map.of("memory_embedding", Map.of("query_text", "hi", "model_id", "embed-1", "filter", Map.of("match_all", Map.of())))
+        );
+
+        // Without an embedding model, model queries are rejected like any other type.
+        assertTrue(rejectionMessage(new SearchSourceBuilder().query(neural), QUERY_SCOPED).contains("[neural]"));
+
+        ActionListener<Object> listener = mock(ActionListener.class);
+        assertTrue(validateWithModel(QueryBuilders.boolQuery().must(neural).filter(QueryBuilders.termQuery("owner_id", "a")), listener));
+        assertTrue(validateWithModel(sparse, listener));
+        verify(listener, never()).onFailure(any());
+
+        assertModelRejection(otherModel, "must set [model_id] to the embedding model [embed-1]");
+        assertModelRejection(noModel, "must set [model_id] to the embedding model [embed-1]");
+        assertModelRejection(withFilter, "[filter] inside [neural]");
+    }
+
+    private static boolean validateWithModel(QueryBuilder query, ActionListener<?> listener) {
+        return MLSearchRequestValidator.validate(new SearchSourceBuilder().query(query), QUERY_SCOPED, "embed-1", listener);
+    }
+
+    private static void assertModelRejection(QueryBuilder query, String expected) {
+        ActionListener<Object> listener = mock(ActionListener.class);
+        assertFalse(validateWithModel(query, listener));
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(captor.capture());
+        assertTrue(captor.getValue().getMessage(), captor.getValue().getMessage().contains(expected));
+    }
+
+    @Test
+    public void unfilteredPolicyAcceptsFeaturesThatReadBeyondTheQuery() {
+        SearchSourceBuilder source = source()
+            .explain(true)
+            .profile(true)
+            .aggregation(
+                AggregationBuilders.global("all").subAggregation(AggregationBuilders.topHits("latest").size(3).sort("create_time"))
+            )
+            .aggregation(AggregationBuilders.terms("states").field("state").minDocCount(0))
+            .aggregation(AggregationBuilders.percentiles("p").field("create_time"))
+            .aggregation(
+                AggregationBuilders
+                    .dateHistogram("per_day")
+                    .field("create_time")
+                    .calendarInterval(DateHistogramInterval.DAY)
+                    .subAggregation(PipelineAggregatorBuilders.cumulativeSum("running", "_count"))
+            );
+        SearchRequest request = new SearchRequest().source(source);
+        MLSearchRequestValidator.validate(request, UNFILTERED, List.of());
+        // scroll is rejected under every policy: these APIs do not return a scroll id.
+        assertThrows(
+            OpenSearchStatusException.class,
+            () -> MLSearchRequestValidator
+                .validate(new SearchRequest().source(source()).scroll(TimeValue.timeValueMinutes(1)), UNFILTERED, List.of())
+        );
+
+        // The same request is still rejected where the API filters documents.
+        assertThrows(OpenSearchStatusException.class, () -> MLSearchRequestValidator.validate(request, QUERY_SCOPED, List.of()));
+    }
+
+    @Test
+    public void unfilteredPolicyRejectsSliceAndTopHitsWhereFieldsAreHidden() {
+        // slice only works with scroll or a point in time, and both are rejected.
+        assertTrue(rejectionMessage(source().slice(new SliceBuilder(0, 2)), UNFILTERED).contains("[slice]"));
+
+        // top_hits fetches _source without the API's exclusions, so it must not run where fields are hidden.
+        SearchSourceBuilder topHits = source().aggregation(AggregationBuilders.topHits("t").size(1));
+        MLSearchRequestValidator.validate(topHits, UNFILTERED, List.of());
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> MLSearchRequestValidator.validate(topHits, UNFILTERED, List.of("credential"))
+        );
+        assertTrue(e.getMessage(), e.getMessage().contains("[top_hits]"));
+    }
+
+    /**
+     * Pins the top-level keys SearchSourceBuilder parses. The runtime check rejects any key it does not allow, so a
+     * key that core adds later would only surface as a 400 for callers; this test makes it fail the build instead,
+     * so the new key is reviewed and either allowed or listed here as rejected.
+     */
+    @Test
+    public void searchSourceBuilderKeysAreKnown() throws Exception {
+        Set<String> parsed = new java.util.TreeSet<>();
+        for (java.lang.reflect.Field field : SearchSourceBuilder.class.getFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) && field.getType() == org.opensearch.core.ParseField.class) {
+                parsed.add(((org.opensearch.core.ParseField) field.get(null)).getPreferredName());
+            }
+        }
+        Set<String> rejected = Set
+            .of(
+                "explain",
+                "profile",
+                "slice",
+                "script_fields",
+                "indices_boost",
+                "stats",
+                "ext",
+                "suggest",
+                "pit",
+                "search_pipeline",
+                "derived",
+                "verbose_pipeline",
+                "aggs"
+            );
+        // Declared on SearchSourceBuilder but parsed inside script_fields, not at the top level.
+        Set<String> nested = Set.of("script", "ignore_failure");
+        Set<String> unknown = new java.util.TreeSet<>(parsed);
+        unknown.removeAll(MLSearchRequestValidator.ALLOWED_SEARCH_SOURCE_FIELDS);
+        unknown.removeAll(rejected);
+        unknown.removeAll(nested);
+        assertTrue("SearchSourceBuilder has new top-level keys to review: " + unknown, unknown.isEmpty());
+        Set<String> stale = new java.util.TreeSet<>(rejected);
+        stale.removeAll(parsed);
+        assertTrue("Listed as rejected but not a SearchSourceBuilder key: " + stale, stale.isEmpty());
+    }
+
+    @Test
+    public void queriesInTopHitsSortsAreChecked() {
+        QueryBuilder wrapper = QueryBuilders.wrapperQuery("{\"match_all\":{}}");
+        SearchSourceBuilder nestedSort = source()
+            .aggregation(
+                AggregationBuilders
+                    .topHits("t")
+                    .sort(SortBuilders.fieldSort("user.name.keyword").setNestedSort(new NestedSortBuilder("user").setFilter(wrapper)))
+            );
+        assertTrue(rejectionMessage(nestedSort, UNFILTERED).contains("[wrapper]"));
+
+        @SuppressWarnings("deprecation")
+        SearchSourceBuilder legacy = source()
+            .aggregation(
+                AggregationBuilders
+                    .global("g")
+                    .subAggregation(
+                        AggregationBuilders
+                            .topHits("t")
+                            .sort(SortBuilders.fieldSort("user.name").setNestedPath("user").setNestedFilter(wrapper))
+                    )
+            );
+        assertTrue(rejectionMessage(legacy, UNFILTERED).contains("[wrapper]"));
+    }
+
+    @Test
+    public void queriesTwoLevelsUnderCompoundQueriesAreRejected() {
+        QueryBuilder mlt = QueryBuilders
+            .moreLikeThisQuery(
+                new String[] { "name" },
+                null,
+                new MoreLikeThisQueryBuilder.Item[] { new MoreLikeThisQueryBuilder.Item(".plugins-ml-config", "master_key") }
+            );
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        QueryBuilder neural = new JsonQuery("neural", Map.of("memory_embedding", Map.of("query_text", "hi", "model_id", "victim")));
+        Map<String, QueryBuilder> cases = Map
+            .of(
+                "[more_like_this]",
+                QueryBuilders.nestedQuery("owner", QueryBuilders.boolQuery().filter(mlt), ScoreMode.None),
+                "[terms lookup]",
+                QueryBuilders.constantScoreQuery(QueryBuilders.boolQuery().filter(lookup)),
+                "[neural]",
+                QueryBuilders.disMaxQuery().add(QueryBuilders.boolQuery().should(neural))
+            );
+        for (Map.Entry<String, QueryBuilder> entry : cases.entrySet()) {
+            String message = rejectionMessage(new SearchSourceBuilder().query(entry.getValue()), QUERY_SCOPED);
+            assertTrue(message, message.contains(entry.getKey()));
+        }
+    }
+
+    @Test
+    public void onlyAllowlistedScoreFunctionsAreAccepted() {
+        MLSearchRequestValidator
+            .validate(
+                new SearchSourceBuilder()
+                    .query(
+                        QueryBuilders
+                            .functionScoreQuery(
+                                new FunctionScoreQueryBuilder.FilterFunctionBuilder[] {
+                                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(ScoreFunctionBuilders.randomFunction()),
+                                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(
+                                        ScoreFunctionBuilders.gaussDecayFunction("created_time", 0, 10)
+                                    ),
+                                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(
+                                        ScoreFunctionBuilders.linearDecayFunction("created_time", 0, 10)
+                                    ),
+                                    new FunctionScoreQueryBuilder.FilterFunctionBuilder(
+                                        ScoreFunctionBuilders.exponentialDecayFunction("created_time", 0, 10)
+                                    ) }
+                            )
+                    ),
+                QUERY_SCOPED,
+                List.of()
+            );
+    }
+
+    @Test
+    public void topHitsHighlightIsRejected() {
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        SearchSourceBuilder source = source()
+            .aggregation(AggregationBuilders.topHits("t").highlighter(new HighlightBuilder().field("name").highlightQuery(lookup)));
+        assertTrue(rejectionMessage(source, UNFILTERED).contains("[highlight] is not supported in [top_hits]"));
+    }
+
+    @Test
+    public void weightedAvgIsRejectedBecauseItsFieldsTakeScripts() {
+        SearchSourceBuilder source = source()
+            .aggregation(
+                AggregationBuilders
+                    .weightedAvg("w")
+                    .value(new MultiValuesSourceFieldConfig.Builder().setScript(new Script("1")).build())
+                    .weight(new MultiValuesSourceFieldConfig.Builder().setFieldName("create_time").build())
+            );
+        assertTrue(rejectionMessage(source, UNFILTERED).contains("[weighted_avg]"));
+    }
+
+    @Test
+    public void unfilteredPolicyStillRejectsScriptsPipelinesAndLookups() {
+        assertTrue(
+            rejectionMessage(source().aggregation(AggregationBuilders.topHits("t").scriptField("s", new Script("1"))), UNFILTERED)
+                .contains("scripts are not supported in [top_hits]")
+        );
+        assertTrue(
+            rejectionMessage(
+                source()
+                    .aggregation(
+                        AggregationBuilders
+                            .topHits("t")
+                            .sort(SortBuilders.scriptSort(new Script("1"), ScriptSortBuilder.ScriptSortType.NUMBER))
+                    ),
+                UNFILTERED
+            ).contains("[top_hits] supports only field and score sorts")
+        );
+        assertTrue(
+            rejectionMessage(source().aggregation(AggregationBuilders.scriptedMetric("m").mapScript(new Script("1"))), UNFILTERED)
+                .contains("[scripted_metric]")
+        );
+        assertTrue(
+            rejectionMessage(source().aggregation(AggregationBuilders.terms("t").script(new Script("1"))), UNFILTERED).contains("scripts")
+        );
+        assertTrue(
+            rejectionMessage(
+                source()
+                    .aggregation(
+                        AggregationBuilders
+                            .terms("t")
+                            .field("state")
+                            .subAggregation(PipelineAggregatorBuilders.bucketScript("b", Map.of("c", "_count"), new Script("1")))
+                    ),
+                UNFILTERED
+            ).contains("pipeline aggregations are not supported")
+        );
+        assertTrue(rejectionMessage(source().searchPipelineSource(Map.of()), UNFILTERED).contains("[search_pipeline]"));
+        assertTrue(rejectionMessage(source().pointInTimeBuilder(new PointInTimeBuilder("pit")), UNFILTERED).contains("[pit]"));
+        assertTrue(rejectionMessage(source().suggest(new SuggestBuilder()), UNFILTERED).contains("[suggest]"));
+        assertTrue(rejectionMessage(source().scriptField("s", new Script("1")), UNFILTERED).contains("[script_fields]"));
+        QueryBuilder lookup = QueryBuilders.termsLookupQuery("name", new TermsLookup(".plugins-ml-config", "master_key", "master_key"));
+        assertTrue(rejectionMessage(new SearchSourceBuilder().query(lookup), UNFILTERED).contains("[terms lookup]"));
+    }
+
     private static class FailingSearchExt extends TestSearchExt {
         @Override
         public XContentBuilder toXContent(XContentBuilder builder, Params params) throws IOException {
             throw new IOException("cannot serialize");
+        }
+    }
+
+    /** A query with a given name and body, standing in for query types from other plugins such as k-NN and neural search. */
+    private static class JsonQuery extends MatchAllQueryBuilder {
+        private final String name;
+        private final Map<String, Object> body;
+
+        JsonQuery(String name, Map<String, Object> body) {
+            this.name = name;
+            this.body = body;
+        }
+
+        @Override
+        public String getWriteableName() {
+            return name;
+        }
+
+        @Override
+        protected void doXContent(XContentBuilder builder, Params params) throws IOException {
+            builder.field(name, body);
         }
     }
 

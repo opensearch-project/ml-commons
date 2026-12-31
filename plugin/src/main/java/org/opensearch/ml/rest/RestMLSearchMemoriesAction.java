@@ -17,12 +17,14 @@ import java.io.IOException;
 import java.util.List;
 
 import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.memorycontainer.MemoryType;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLSearchMemoriesAction;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLSearchMemoriesInput;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLSearchMemoriesRequest;
+import org.opensearch.ml.utils.MLSearchLookupResolver;
 import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.action.RestToXContentListener;
@@ -65,7 +67,21 @@ public class RestMLSearchMemoriesAction extends BaseRestHandler {
         }
 
         MLSearchMemoriesRequest mlSearchMemoriesRequest = getRequest(request);
-        return channel -> client.execute(MLSearchMemoriesAction.INSTANCE, mlSearchMemoriesRequest, new RestToXContentListener<>(channel));
+        return channel -> MLSearchLookupResolver
+            .resolve(
+                client,
+                request.getXContentRegistry(),
+                mlFeatureEnabledSetting.isMultiTenancyEnabled(),
+                mlSearchMemoriesRequest.getMlSearchMemoriesInput() == null
+                    ? null
+                    : mlSearchMemoriesRequest.getMlSearchMemoriesInput().getSearchSourceBuilder(),
+                ActionListener
+                    .wrap(
+                        resolved -> client
+                            .execute(MLSearchMemoriesAction.INSTANCE, mlSearchMemoriesRequest, new RestToXContentListener<>(channel)),
+                        e -> AbstractMLSearchAction.sendFailure(channel, e)
+                    )
+            );
     }
 
     /**

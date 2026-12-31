@@ -42,6 +42,7 @@ import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.index.reindex.DeleteByQueryRequest;
+import org.opensearch.indices.TermsLookup;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
 import org.opensearch.ml.common.memorycontainer.MemoryStrategy;
@@ -286,6 +287,31 @@ public class TransportDeleteMemoriesByQueryActionTests extends OpenSearchTestCas
         assertTrue(capturedError.getMessage().contains("match_all"));
 
         // Verify that deleteDataByQuery was never called
+        verify(memoryContainerHelper, never()).deleteDataByQuery(any(), any(), any());
+    }
+
+    @Test
+    public void testDoExecute_RejectsQueryOutsideTheAllowlist() {
+        String memoryContainerId = "container-123";
+        QueryBuilder lookup = QueryBuilders
+            .boolQuery()
+            .filter(QueryBuilders.termsLookupQuery("owner_id", new TermsLookup(".plugins-ml-config", "master_key", "master_key")));
+        MLDeleteMemoriesByQueryRequest request = new MLDeleteMemoriesByQueryRequest(memoryContainerId, MemoryType.WORKING, lookup);
+
+        doAnswer(invocation -> {
+            ActionListener<MLMemoryContainer> listener = invocation.getArgument(1);
+            listener.onResponse(mockContainer);
+            return null;
+        }).when(memoryContainerHelper).getMemoryContainer(eq(memoryContainerId), any());
+        when(memoryContainerHelper.checkMemoryContainerAccess(any(), eq(mockContainer))).thenReturn(true);
+
+        transportAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<Exception> errorCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener, times(1)).onFailure(errorCaptor.capture());
+        assertTrue(errorCaptor.getValue() instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) errorCaptor.getValue()).status());
+        assertTrue(errorCaptor.getValue().getMessage().contains("[terms lookup]"));
         verify(memoryContainerHelper, never()).deleteDataByQuery(any(), any(), any());
     }
 

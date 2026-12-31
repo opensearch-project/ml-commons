@@ -17,6 +17,7 @@ import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLSearchMemoriesBaseInput;
+import org.opensearch.ml.common.utils.MLSearchRequestValidator;
 import org.opensearch.ml.helper.MemoryContainerHelper;
 
 /**
@@ -47,6 +48,12 @@ public class MemorySearchValidationUtils {
         }
         if (StringUtils.isBlank(input.getMemoryContainerId())) {
             actionListener.onFailure(new IllegalArgumentException("Memory container ID is required"));
+            return false;
+        }
+        try {
+            MLSearchRequestValidator.validateQuery(input.getFilter());
+        } catch (OpenSearchStatusException e) {
+            actionListener.onFailure(e);
             return false;
         }
         return true;

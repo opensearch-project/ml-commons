@@ -14,12 +14,14 @@ import static org.opensearch.ml.utils.RestActionUtils.getParameterId;
 import java.io.IOException;
 import java.util.List;
 
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.ml.common.memorycontainer.MemoryType;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLDeleteMemoriesByQueryAction;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLDeleteMemoriesByQueryRequest;
+import org.opensearch.ml.utils.MLSearchLookupResolver;
 import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.action.RestToXContentListener;
@@ -63,11 +65,25 @@ public class RestMLDeleteMemoriesByQueryAction extends BaseRestHandler {
             }
         }
 
-        // Create the delete by query request
-        MLDeleteMemoriesByQueryRequest deleteRequest = new MLDeleteMemoriesByQueryRequest(memoryContainerId, memoryType, query);
-
-        // Execute the action and return response using RestToXContentListener
-        return channel -> client.execute(MLDeleteMemoriesByQueryAction.INSTANCE, deleteRequest, new RestToXContentListener<>(channel));
+        // Resolve terms lookups with the caller's own permissions before the plugin runs the query.
+        final QueryBuilder callerQuery = query;
+        return channel -> MLSearchLookupResolver
+            .resolve(
+                client,
+                request.getXContentRegistry(),
+                mlFeatureEnabledSetting.isMultiTenancyEnabled(),
+                callerQuery,
+                ActionListener
+                    .wrap(
+                        resolved -> client
+                            .execute(
+                                MLDeleteMemoriesByQueryAction.INSTANCE,
+                                new MLDeleteMemoriesByQueryRequest(memoryContainerId, memoryType, resolved),
+                                new RestToXContentListener<>(channel)
+                            ),
+                        e -> AbstractMLSearchAction.sendFailure(channel, e)
+                    )
+            );
     }
 
     private QueryBuilder parseQuery(XContentParser parser) throws IOException {

@@ -153,7 +153,7 @@ public class RestMLSearchMemoriesActionTests extends OpenSearchTestCase {
         assertNotNull(capturedRequest);
         
         // Verify that multi-tenancy setting was checked
-        verify(mlFeatureEnabledSetting, times(1)).isMultiTenancyEnabled();
+        verify(mlFeatureEnabledSetting, org.mockito.Mockito.atLeastOnce()).isMultiTenancyEnabled();
     }
 
     private RestRequest getRestRequest(RestRequest.Method method) {

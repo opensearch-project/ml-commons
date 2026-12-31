@@ -94,6 +94,44 @@ public class RestMLSemanticSearchMemoriesActionTests extends OpenSearchTestCase 
         assertEquals(0.7f, input.getMinScore(), 0.001);
     }
 
+    public void testPrepareRequestResolvesFilterLookupAsTheCallerFirst() throws Exception {
+        org.opensearch.threadpool.TestThreadPool threadPool = new org.opensearch.threadpool.TestThreadPool(getTestName());
+        NodeClient client = org.mockito.Mockito.spy(new NodeClient(org.opensearch.common.settings.Settings.EMPTY, threadPool));
+        org.mockito.Mockito.doNothing().when(client).execute(eq(MLSemanticSearchMemoriesAction.INSTANCE), any(), any());
+        org.mockito.Mockito.doAnswer(invocation -> {
+            org.opensearch.action.get.GetRequest get = invocation.getArgument(0);
+            org.opensearch.core.action.ActionListener<org.opensearch.action.get.GetResponse> l = invocation.getArgument(1);
+            var bytes = org.opensearch.core.common.bytes.BytesReference
+                .bytes(org.opensearch.common.xcontent.XContentFactory.jsonBuilder().map(Map.of("ids", List.of("o1"))));
+            l
+                .onResponse(
+                    new org.opensearch.action.get.GetResponse(
+                        new org.opensearch.index.get.GetResult(get.index(), get.id(), 0, 1, 1, true, bytes, null, null)
+                    )
+                );
+            return null;
+        }).when(client).get(any(org.opensearch.action.get.GetRequest.class), any());
+        String body =
+            "{\"query\": \"test\", \"filter\": {\"terms\": {\"owner_id\": {\"index\": \"my-index\", \"id\": \"1\", \"path\": \"ids\"}}}}";
+        RestRequest request = new FakeRestRequest.Builder(org.opensearch.ml.utils.TestHelper.xContentRegistry())
+            .withMethod(RestRequest.Method.POST)
+            .withPath(SEMANTIC_SEARCH_MEMORIES_PATH)
+            .withParams(new HashMap<>(Map.of(PARAMETER_MEMORY_CONTAINER_ID, "test-container-id")))
+            .withContent(new BytesArray(body), MediaType.fromMediaType("application/json"))
+            .build();
+
+        action.handleRequest(request, channel, client);
+
+        verify(client, times(1)).get(any(org.opensearch.action.get.GetRequest.class), any());
+        ArgumentCaptor<MLSemanticSearchMemoriesRequest> captor = ArgumentCaptor.forClass(MLSemanticSearchMemoriesRequest.class);
+        verify(client, times(1)).execute(eq(MLSemanticSearchMemoriesAction.INSTANCE), captor.capture(), any());
+        String filter = captor.getValue().getMlSemanticSearchMemoriesInput().getFilter().toString();
+        assertFalse(filter, filter.contains("my-index"));
+        assertTrue(filter, filter.contains("o1"));
+        threadPool.shutdown();
+        client.close();
+    }
+
     public void testPrepareRequestDefaultK() throws Exception {
         RestRequest request = buildRequest("{\"query\": \"test\"}");
         action.handleRequest(request, channel, client);

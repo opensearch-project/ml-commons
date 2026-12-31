@@ -79,10 +79,6 @@ public class TransportSearchMemoriesAction extends HandledTransportAction<MLSear
             return;
         }
 
-        if (!MLSearchRequestValidator.validate(input.getSearchSourceBuilder(), AggregationPolicy.QUERY_SCOPED, actionListener)) {
-            return;
-        }
-
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;
         }
@@ -99,6 +95,14 @@ public class TransportSearchMemoriesAction extends HandledTransportAction<MLSear
                             RestStatus.FORBIDDEN
                         )
                     );
+                return;
+            }
+
+            // Validated once the container is known: a neural query may only run the container's own embedding model.
+            MemoryConfiguration memoryConfig = container.getConfiguration();
+            String embeddingModelId = memoryConfig == null ? null : memoryConfig.getEmbeddingModelId();
+            if (!MLSearchRequestValidator
+                .validate(input.getSearchSourceBuilder(), AggregationPolicy.QUERY_SCOPED, embeddingModelId, actionListener)) {
                 return;
             }
 

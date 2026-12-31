@@ -24,6 +24,8 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.indices.TermsLookup;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
@@ -272,5 +274,24 @@ public class TransportSemanticSearchMemoriesActionTests extends OpenSearchTestCa
             l.onResponse(container);
             return null;
         }).when(memoryContainerHelper).getMemoryContainer(eq(containerId), any(), any());
+    }
+
+    @Test
+    public void testDoExecute_RejectsFilterWithTermsLookup() {
+        MLSemanticSearchMemoriesInput input = MLSemanticSearchMemoriesInput
+            .builder()
+            .memoryContainerId("c1")
+            .query("test")
+            .filter(QueryBuilders.termsLookupQuery("owner_id", new TermsLookup(".plugins-ml-am-default-memory-working", "m1", "owner_id")))
+            .build();
+        MLSemanticSearchMemoriesRequest request = MLSemanticSearchMemoriesRequest.builder().mlSemanticSearchMemoriesInput(input).build();
+        action.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertTrue(captor.getValue() instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) captor.getValue()).status());
+        assertTrue(captor.getValue().getMessage().contains("[terms lookup]"));
+        verify(memoryContainerHelper, never()).searchData(any(), any(), any());
     }
 }

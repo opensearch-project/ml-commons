@@ -16,10 +16,12 @@ import java.util.List;
 import org.opensearch.action.ActionType;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.search.MLSearchActionRequest;
+import org.opensearch.ml.utils.MLSearchLookupResolver;
 import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestChannel;
@@ -64,7 +66,24 @@ public abstract class AbstractMLSearchAction<T extends ToXContentObject> extends
             .searchRequest(searchRequest)
             .tenantId(tenantId)
             .build();
-        return channel -> client.execute(actionType, mlSearchActionRequest, search(channel));
+        return channel -> MLSearchLookupResolver
+            .resolve(
+                client,
+                request.getXContentRegistry(),
+                mlFeatureEnabledSetting.isMultiTenancyEnabled(),
+                searchSourceBuilder,
+                ActionListener
+                    .wrap(resolved -> client.execute(actionType, mlSearchActionRequest, search(channel)), e -> sendFailure(channel, e))
+            );
+    }
+
+    static void sendFailure(RestChannel channel, Exception e) {
+        try {
+            channel.sendResponse(new BytesRestResponse(channel, e));
+        } catch (Exception inner) {
+            inner.addSuppressed(e);
+            channel.sendResponse(new BytesRestResponse(RestStatus.INTERNAL_SERVER_ERROR, inner.getMessage()));
+        }
     }
 
     protected RestResponseListener<SearchResponse> search(RestChannel channel) {
