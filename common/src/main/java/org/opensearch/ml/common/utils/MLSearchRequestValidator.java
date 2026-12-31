@@ -108,6 +108,12 @@ import org.opensearch.search.sort.SortBuilder;
  * on the allowlist because their output describes the rewritten query, and a multi-term query (for
  * example {@code prefix} or {@code wildcard}) is rewritten using terms from the whole index, not only
  * from the documents the API's filter selects.
+ *
+ * <p>This check is deliberately broader than the shared common-utils {@code SearchSourceCheck}: it accepts the
+ * aggregations Dashboards uses, {@code highlight}, {@code rescore}, {@code collapse}, {@code knn}, and {@code neural}
+ * with the API's own embedding model. It keeps the same rules: an allowlist on the serialized top-level keys, no
+ * lookups, no scripts and no request-level search pipeline. Moving these APIs onto the shared check as it is would
+ * reject requests that callers send today.
  */
 public final class MLSearchRequestValidator {
 
@@ -172,7 +178,7 @@ public final class MLSearchRequestValidator {
      * the query matched or scored documents, which only reveals documents the caller can already read in full
      * when the API applies no per-document access filter.
      */
-    static final Set<String> UNFILTERED_EXTRA_SEARCH_SOURCE_FIELDS = Set.of("explain", "profile", "slice");
+    static final Set<String> UNFILTERED_EXTRA_SEARCH_SOURCE_FIELDS = Set.of("explain", "profile");
 
     /**
      * Aggregation types allowed under {@link AggregationPolicy#UNFILTERED}, on top of
@@ -227,8 +233,8 @@ public final class MLSearchRequestValidator {
          * For an API that applies no per-document access filter, such as task search without multi-tenancy:
          * every document in the index is already visible to the caller. Allows the
          * {@link #QUERY_SCOPED} aggregations plus {@link #UNFILTERED_EXTRA_AGGREGATION_TYPES} and
-         * {@link #UNFILTERED_PIPELINE_AGGREGATION_TYPES}, none of which takes a script here, and also accepts {@code explain},
-         * {@code profile} and {@code slice}. Query rules are unchanged.
+         * {@link #UNFILTERED_PIPELINE_AGGREGATION_TYPES}, none of which takes a script here, and also accepts {@code explain}
+         * and {@code profile}. Query rules are unchanged.
          */
         UNFILTERED
     }
@@ -796,7 +802,7 @@ public final class MLSearchRequestValidator {
                 throw badAggregation("[terms] aggregation requires min_doc_count >= 1");
             }
             if (aggregation instanceof TopHitsAggregationBuilder topHits) {
-                validateTopHits(topHits);
+                validateTopHits(topHits, protectedFields);
             }
             if (aggregation instanceof ValuesSourceAggregationBuilder<?> valuesSource) {
                 validateValuesSource(type, valuesSource.field(), valuesSource.script() != null, protectedFields);
@@ -813,9 +819,10 @@ public final class MLSearchRequestValidator {
 
     /**
      * A {@code top_hits} aggregation runs its own fetch, so it gets the request's script, sort and highlight limits.
-     * Queries in its sorts are checked by {@link #validateQueryFeatures}.
+     * Queries in its sorts are checked by {@link #validateQueryFeatures}. Its fetch does not apply the {@code _source}
+     * exclusions the API sets on the request, so it is rejected on an API that hides fields.
      */
-    private static void validateTopHits(TopHitsAggregationBuilder topHits) {
+    private static void validateTopHits(TopHitsAggregationBuilder topHits, Collection<String> protectedFields) {
         if (topHits.scriptFields() != null && !topHits.scriptFields().isEmpty()) {
             throw badAggregation("scripts are not supported in [top_hits] aggregation");
         }
@@ -831,6 +838,9 @@ public final class MLSearchRequestValidator {
         }
         if (topHits.explain()) {
             throw badAggregation("[explain] is not supported in [top_hits] aggregation");
+        }
+        if (!protectedFields.isEmpty()) {
+            throw badAggregation("[top_hits] aggregation is not supported on this API");
         }
     }
 

@@ -23,6 +23,7 @@ import static org.opensearch.ml.common.utils.MLSearchRequestValidator.MODEL_PROT
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.lucene.search.join.ScoreMode;
 import org.junit.Test;
@@ -781,6 +782,62 @@ public class MLSearchRequestValidatorTests {
 
         // The same request is still rejected where the API filters documents.
         assertThrows(OpenSearchStatusException.class, () -> MLSearchRequestValidator.validate(request, QUERY_SCOPED, List.of()));
+    }
+
+    @Test
+    public void unfilteredPolicyRejectsSliceAndTopHitsWhereFieldsAreHidden() {
+        // slice only works with scroll or a point in time, and both are rejected.
+        assertTrue(rejectionMessage(source().slice(new SliceBuilder(0, 2)), UNFILTERED).contains("[slice]"));
+
+        // top_hits fetches _source without the API's exclusions, so it must not run where fields are hidden.
+        SearchSourceBuilder topHits = source().aggregation(AggregationBuilders.topHits("t").size(1));
+        MLSearchRequestValidator.validate(topHits, UNFILTERED, List.of());
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> MLSearchRequestValidator.validate(topHits, UNFILTERED, List.of("credential"))
+        );
+        assertTrue(e.getMessage(), e.getMessage().contains("[top_hits]"));
+    }
+
+    /**
+     * Pins the top-level keys SearchSourceBuilder parses. The runtime check rejects any key it does not allow, so a
+     * key that core adds later would only surface as a 400 for callers; this test makes it fail the build instead,
+     * so the new key is reviewed and either allowed or listed here as rejected.
+     */
+    @Test
+    public void searchSourceBuilderKeysAreKnown() throws Exception {
+        Set<String> parsed = new java.util.TreeSet<>();
+        for (java.lang.reflect.Field field : SearchSourceBuilder.class.getFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) && field.getType() == org.opensearch.core.ParseField.class) {
+                parsed.add(((org.opensearch.core.ParseField) field.get(null)).getPreferredName());
+            }
+        }
+        Set<String> rejected = Set
+            .of(
+                "explain",
+                "profile",
+                "slice",
+                "script_fields",
+                "indices_boost",
+                "stats",
+                "ext",
+                "suggest",
+                "pit",
+                "search_pipeline",
+                "derived",
+                "verbose_pipeline",
+                "aggs"
+            );
+        // Declared on SearchSourceBuilder but parsed inside script_fields, not at the top level.
+        Set<String> nested = Set.of("script", "ignore_failure");
+        Set<String> unknown = new java.util.TreeSet<>(parsed);
+        unknown.removeAll(MLSearchRequestValidator.ALLOWED_SEARCH_SOURCE_FIELDS);
+        unknown.removeAll(rejected);
+        unknown.removeAll(nested);
+        assertTrue("SearchSourceBuilder has new top-level keys to review: " + unknown, unknown.isEmpty());
+        Set<String> stale = new java.util.TreeSet<>(rejected);
+        stale.removeAll(parsed);
+        assertTrue("Listed as rejected but not a SearchSourceBuilder key: " + stale, stale.isEmpty());
     }
 
     @Test
