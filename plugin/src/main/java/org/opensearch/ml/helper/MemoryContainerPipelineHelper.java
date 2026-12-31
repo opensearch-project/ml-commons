@@ -94,14 +94,38 @@ public final class MemoryContainerPipelineHelper {
     private static final java.util.Set<String> ALLOWED_PIPELINE_KEYS = java.util.Set.of("description", "version", "processors");
 
     /**
-     * Returns whether an existing pipeline is exactly the one memory containers create for {@code config}: the
-     * expected processors and nothing else that runs (such as a pipeline-level {@code on_failure}). For a
-     * system-index container the pipeline runs as the plugin on every write, so nothing else may be attached.
+     * Processor options an existing pipeline may carry. Core and neural-search reject unknown options when the
+     * pipeline is stored, so this lists everything else that can appear; none of these runs a script, another
+     * processor or another model. {@code if} and {@code on_failure} run something else, and {@code ignore_failure}
+     * changes what a write does, so they are left out, as is any option added later until it has been reviewed.
+     */
+    private static final java.util.Set<String> ALLOWED_PROCESSOR_OPTIONS = java.util.Set
+        .of("model_id", "field_map", "tag", "description", "batch_size", "skip_existing", "prune_type", "prune_ratio");
+
+    /**
+     * Returns whether an existing pipeline is the one memory containers create for {@code config}: a single
+     * processor of the expected type with the configured {@code model_id} and {@code field_map}, and only options from
+     * {@link #ALLOWED_PROCESSOR_OPTIONS}. The other options are not compared, so a pipeline created by an earlier or
+     * later release still matches when the definition memory containers create gains or drops one of them. For a
+     * system-index container the pipeline runs as the plugin on every write.
      */
     public static boolean matchesExpectedPipeline(Map<String, Object> pipelineSource, MemoryConfiguration config) {
-        return pipelineSource != null
-            && ALLOWED_PIPELINE_KEYS.containsAll(pipelineSource.keySet())
-            && expectedProcessors(config).equals(pipelineSource.get("processors"));
+        if (pipelineSource == null || !ALLOWED_PIPELINE_KEYS.containsAll(pipelineSource.keySet())) {
+            return false;
+        }
+        if (!(pipelineSource.get("processors") instanceof List<?> processors) || processors.size() != 1) {
+            return false;
+        }
+        String type = config.getEmbeddingModelType() == FunctionName.TEXT_EMBEDDING ? "text_embedding" : "sparse_encoding";
+        // Core builds one processor per key of a processor object, so the object must hold exactly this one.
+        if (!(processors.get(0) instanceof Map<?, ?> processor) || !processor.keySet().equals(java.util.Set.of(type))) {
+            return false;
+        }
+        if (!(processor.get(type) instanceof Map<?, ?> options) || !ALLOWED_PROCESSOR_OPTIONS.containsAll(options.keySet())) {
+            return false;
+        }
+        return config.getEmbeddingModelId().equals(options.get("model_id"))
+            && Map.of(MEMORY_FIELD, MEMORY_EMBEDDING_FIELD).equals(options.get("field_map"));
     }
 
     static IllegalArgumentException pipelineMismatch(String pipelineName) {

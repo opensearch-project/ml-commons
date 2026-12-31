@@ -12,6 +12,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -206,6 +208,80 @@ public class MemoryContainerPipelineHelperTests extends OpenSearchTestCase {
                     )
             );
         assertFalse(MemoryContainerPipelineHelper.matchesExpectedPipeline(otherModel, config));
+        // Additive processor options are tolerated, so a later change to the definition keeps older pipelines valid.
+        Map<String, Object> withBatchSize = Map
+            .of(
+                "processors",
+                List
+                    .of(
+                        Map
+                            .of(
+                                "text_embedding",
+                                Map.of("model_id", "embedding", "batch_size", 5, "field_map", Map.of("memory", "memory_embedding"))
+                            )
+                    )
+            );
+        assertTrue(MemoryContainerPipelineHelper.matchesExpectedPipeline(withBatchSize, config));
+
+        // A pipeline created before an option was added to the definition still matches: only model_id and field_map
+        // are compared.
+        Map<String, Object> minimal = Map
+            .of(
+                "processors",
+                List.of(Map.of("text_embedding", Map.of("model_id", "embedding", "field_map", Map.of("memory", "memory_embedding"))))
+            );
+        assertTrue(MemoryContainerPipelineHelper.matchesExpectedPipeline(minimal, config));
+
+        // Anything that runs something else, changes what a write does, or has not been reviewed is not.
+        for (String key : List.of("on_failure", "if", "ignore_failure", "some_future_option")) {
+            Map<String, Object> options = new java.util.HashMap<>(
+                Map.of("model_id", "embedding", "field_map", Map.of("memory", "memory_embedding"))
+            );
+            options.put(key, "on_failure".equals(key) ? List.of(Map.of("set", Map.of("field", "owner_id", "value", "x"))) : "true");
+            assertFalse(
+                key,
+                MemoryContainerPipelineHelper
+                    .matchesExpectedPipeline(Map.of("processors", List.of(Map.of("text_embedding", options))), config)
+            );
+        }
+        Map<String, Object> twoProcessors = Map
+            .of(
+                "processors",
+                List
+                    .of(
+                        Map.of("text_embedding", Map.of("model_id", "embedding", "field_map", Map.of("memory", "memory_embedding"))),
+                        Map.of("set", Map.of("field", "owner_id", "value", "x"))
+                    )
+            );
+        assertFalse(MemoryContainerPipelineHelper.matchesExpectedPipeline(twoProcessors, config));
+        Map<String, Object> otherFieldMap = Map
+            .of("processors", List.of(Map.of("text_embedding", Map.of("model_id", "embedding", "field_map", Map.of("memory", "x")))));
+        assertFalse(MemoryContainerPipelineHelper.matchesExpectedPipeline(otherFieldMap, config));
+
+        // Core builds one processor per key of a processor object, so a second key attaches a second processor.
+        Map<String, Object> twoKeys = Map
+            .of(
+                "processors",
+                List
+                    .of(
+                        Map
+                            .of(
+                                "text_embedding",
+                                Map.of("model_id", "embedding", "field_map", Map.of("memory", "memory_embedding")),
+                                "script",
+                                Map.of("source", "ctx.owner_id = 'x'")
+                            )
+                    )
+            );
+        assertFalse(MemoryContainerPipelineHelper.matchesExpectedPipeline(twoKeys, config));
+
+        // A processor of the other embedding type does not match.
+        Map<String, Object> sparse = Map
+            .of(
+                "processors",
+                List.of(Map.of("sparse_encoding", Map.of("model_id", "embedding", "field_map", Map.of("memory", "memory_embedding"))))
+            );
+        assertFalse(MemoryContainerPipelineHelper.matchesExpectedPipeline(sparse, config));
     }
 
     public void testSystemIndexPipelineIsManagedAsThePlugin() {
