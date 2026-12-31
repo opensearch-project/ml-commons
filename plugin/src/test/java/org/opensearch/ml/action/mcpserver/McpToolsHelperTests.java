@@ -421,6 +421,100 @@ public class McpToolsHelperTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void test_createToolSpecification_propertyNotASchema_throws() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"properties\":{\"q\":\"string\"}}"),
+            null,
+            null
+        );
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mcpToolsHelper.createToolSpecification(tool));
+        assertEquals("Invalid tool input schema: \"properties.q\" must be a schema object, got a string", e.getMessage());
+    }
+
+    @Test
+    public void test_createToolSpecification_defsNotASchema_throws() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"$defs\":{\"n\":[1]}}"),
+            null,
+            null
+        );
+        assertThrows(IllegalArgumentException.class, () -> mcpToolsHelper.createToolSpecification(tool));
+    }
+
+    @Test
+    public void test_createToolSpecification_booleanSubschema_isAccepted() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"properties\":{\"any\":true,\"q\":{\"type\":\"string\"}}}"),
+            null,
+            null
+        );
+        Map<String, Object> properties = mcpToolsHelper.createToolSpecification(tool).tool().inputSchema().properties();
+        assertEquals(Set.of("any", "q"), properties.keySet());
+        // Advertised as objects, because the TypeScript SDK rejects boolean property schemas.
+        assertEquals(Map.of(), properties.get("any"));
+    }
+
+    @Test
+    public void test_createToolSpecification_falseSubschema_isAdvertisedAsNotAnything() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"properties\":{\"never\":false}}"),
+            null,
+            null
+        );
+        assertEquals(Map.of("not", Map.of()), mcpToolsHelper.createToolSpecification(tool).tool().inputSchema().properties().get("never"));
+    }
+
+    @Test
+    public void test_createToolSpecification_requiredWithNull_throws() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"required\":[null]}"),
+            null,
+            null
+        );
+        assertThrows(IllegalArgumentException.class, () -> mcpToolsHelper.createToolSpecification(tool));
+    }
+
+    @Test
+    public void test_createToolSpecification_requiredNotAList_throws() {
+        mockToolFactory(mockToolWithOutput("ok"), null);
+        McpToolBaseInput tool = new McpToolRegisterInput(
+            "MockTool",
+            "MockTool",
+            "Test tool",
+            Map.of(),
+            Map.of("input_schema", "{\"type\":\"object\",\"required\":\"q\"}"),
+            null,
+            null
+        );
+        assertThrows(IllegalArgumentException.class, () -> mcpToolsHelper.createToolSpecification(tool));
+    }
+
+    @Test
     public void test_createToolSpecification_nullSchema_isTreatedAsObject() {
         mockToolFactory(mockToolWithOutput("ok"), null);
         McpToolBaseInput tool = new McpToolRegisterInput(
