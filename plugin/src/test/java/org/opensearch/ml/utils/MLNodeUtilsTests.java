@@ -20,7 +20,9 @@ import org.junit.Test;
 import org.opensearch.Version;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.node.DiscoveryNodeRole;
+import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
@@ -207,5 +209,47 @@ public class MLNodeUtilsTests extends OpenSearchTestCase {
             "{\"key1\":\"foo\",\"key2\":123,\"key3\":true,\"parameters\":{\"key1\":\"foo\",\"key2\":123,\"key3\":true,\"texts\":\"[\\\"Hello\\\",\\\"world\\\"\"}}";
         String processedJson = MLNodeUtils.processRemoteInferenceInputDataSetParametersValue(json, schema);
         assertEquals(json, processedJson);
+    }
+
+    @Test
+    public void testParseArrayField_RejectsNonScalarElements() throws IOException {
+        for (String element : new String[] { "{}", "[\"a\"]", "null" }) {
+            XContentParser parser = arrayParser("{\"model_ids\": [\"a\", " + element + "]}");
+            IllegalArgumentException e = expectThrows(
+                IllegalArgumentException.class,
+                () -> MLNodeUtils.parseArrayField(parser, new HashSet<>())
+            );
+            assertTrue(e.getMessage(), e.getMessage().startsWith("[model_ids] must contain only string values"));
+        }
+    }
+
+    @Test
+    public void testParseArrayField_AcceptsScalars() throws IOException {
+        Set<String> values = new HashSet<>();
+        MLNodeUtils.parseArrayField(arrayParser("{\"model_ids\": [\"a\", 1, true]}"), values);
+        assertEquals(Set.of("a", "1", "true"), values);
+    }
+
+    @Test
+    public void testParseArrayField_TopLevelArrayUsesPlaceholderName() throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, "[{}]");
+        parser.nextToken();
+        IllegalArgumentException e = expectThrows(
+            IllegalArgumentException.class,
+            () -> MLNodeUtils.parseArrayField(parser, new HashSet<>())
+        );
+        assertTrue(e.getMessage(), e.getMessage().startsWith("[array] must contain only string values"));
+    }
+
+    private XContentParser arrayParser(String json) throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json);
+        parser.nextToken();
+        parser.nextToken();
+        parser.nextToken();
+        return parser;
     }
 }
