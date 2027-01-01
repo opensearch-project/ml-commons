@@ -29,8 +29,10 @@ import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.utils.StringUtils;
 import org.opensearch.ml.utils.TestHelper;
 
 import com.google.common.collect.ImmutableList;
@@ -80,6 +82,62 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         + "  ]\n"
         + "}";
 
+    private static final String GET_CONNECTOR_SECRET = "get-connector-it-secret";
+
+    private static final String GET_CONNECTOR_HTTP = """
+        {
+          "name": "get connector http",
+          "version": "1",
+          "protocol": "http",
+          "parameters": {
+            "endpoint": "api.openai.com",
+            "model": "gpt-4o"
+          },
+          "credential": {
+            "openAI_key": "%s"
+          },
+          "actions": [
+            {
+              "action_type": "predict",
+              "method": "POST",
+              "url": "https://${parameters.endpoint}/v1/chat/completions",
+              "headers": {
+                "Authorization": "Bearer ${credential.openAI_key}"
+              },
+              "request_body": "{ \\"model\\": \\"${parameters.model}\\", \\"messages\\": ${parameters.messages} }"
+            }
+          ]
+        }
+        """.formatted(GET_CONNECTOR_SECRET);
+
+    private static final String GET_CONNECTOR_AWS_SIGV4 = """
+        {
+          "name": "get connector aws_sigv4",
+          "version": "1",
+          "protocol": "aws_sigv4",
+          "parameters": {
+            "region": "us-east-1",
+            "service_name": "bedrock"
+          },
+          "credential": {
+            "access_key": "%1$s",
+            "secret_key": "%1$s",
+            "session_token": "%1$s"
+          },
+          "actions": [
+            {
+              "action_type": "predict",
+              "method": "POST",
+              "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/amazon.titan-embed-text-v2:0/invoke",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "request_body": "{ \\"inputText\\": \\"${parameters.inputText}\\" }"
+            }
+          ]
+        }
+        """.formatted(GET_CONNECTOR_SECRET);
+
     @Rule
     public ExpectedException exceptionRule = ExpectedException.none();
 
@@ -113,6 +171,47 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         responseMap = parseResponseToMap(response);
         assertEquals("deleted", responseMap.get("result"));
 
+    }
+
+    public void testGetConnector_unknownId_returns404() throws IOException, InterruptedException {
+        // Before the first connector is created the connector index may not exist, which is its own not-found path
+        assertConnectorNotFound("missing-connector-id");
+
+        registerConnector(GET_CONNECTOR_HTTP);
+        assertConnectorNotFound("missing-connector-id");
+    }
+
+    public void testGetConnector_doesNotReturnCredential() throws IOException, InterruptedException {
+        for (String connector : List.of(GET_CONNECTOR_HTTP, GET_CONNECTOR_AWS_SIGV4)) {
+            Map<?, ?> returned = getConnector(registerConnector(connector));
+            String protocol = (String) returned.get("protocol");
+            // The stored credential is encrypted, so a leak would show up as the field, not as the plain secret.
+            // The messages leave out the response so a failure doesn't print that ciphertext.
+            assertFalse(protocol + " connector returned its credential", returned.containsKey("credential"));
+            assertFalse(
+                protocol + " connector returned the plain secret",
+                StringUtils.gson.toJson(returned).contains(GET_CONNECTOR_SECRET)
+            );
+        }
+    }
+
+    public void testGetConnector_returnsParametersAndActions() throws IOException, InterruptedException {
+        // action_type is stored as its enum name, so "predict" comes back as "PREDICT"
+        Map<?, ?> expected = StringUtils.gson.fromJson(GET_CONNECTOR_HTTP.replace("\"predict\"", "\"PREDICT\""), Map.class);
+        Map<?, ?> returned = getConnector(registerConnector(GET_CONNECTOR_HTTP));
+
+        assertEquals(expected.get("parameters"), returned.get("parameters"));
+        assertEquals(expected.get("actions"), returned.get("actions"));
+    }
+
+    private static Map<?, ?> getConnector(String connectorId) throws IOException {
+        return parseResponseToMap(TestHelper.makeRequest(client(), "GET", "/_plugins/_ml/connectors/" + connectorId, null, "", null));
+    }
+
+    private static void assertConnectorNotFound(String connectorId) {
+        ResponseException e = expectThrows(ResponseException.class, () -> getConnector(connectorId));
+        assertEquals(RestStatus.NOT_FOUND.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains("Failed to find connector"));
     }
 
     private static String maskSensitiveInfo(String input) {
