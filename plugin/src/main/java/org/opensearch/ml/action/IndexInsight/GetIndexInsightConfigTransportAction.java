@@ -114,7 +114,11 @@ public class GetIndexInsightConfigTransportAction extends HandledTransportAction
                                     getIndexInsightAgentId(mlIndexInsightConfigGetRequest.getTenantId(), ActionListener.wrap(agentId -> {
                                         IndexInsightConfig configWithAgent = indexInsightConfig.toBuilder().agentId(agentId).build();
                                         listener.onResponse(new MLIndexInsightConfigGetResponse(configWithAgent));
-                                    }, listener::onFailure));
+                                    }, e -> {
+                                        // The config itself was read, so return it without agent_id rather than failing
+                                        log.warn("Failed to get the index insight agent, returning the config without agent_id", e);
+                                        listener.onResponse(new MLIndexInsightConfigGetResponse(indexInsightConfig));
+                                    }));
                                 } catch (Exception e) {
                                     listener.onFailure(e);
                                 }

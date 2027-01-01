@@ -62,6 +62,11 @@ public class RestMLPutIndexInsightConfigAction extends BaseRestHandler {
         XContentParser parser = request.contentParser();
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.nextToken(), parser);
         IndexInsightConfig indexInsightConfig = IndexInsightConfig.parse(parser, true);
-        return new MLIndexInsightConfigPutRequest(indexInsightConfig.getIsEnable(), tenantId, indexInsightConfig.getAgentId());
+        return new MLIndexInsightConfigPutRequest(
+            indexInsightConfig.getIsEnable(),
+            tenantId,
+            indexInsightConfig.getAgentId(),
+            indexInsightConfig.isRemoveAgent()
+        );
     }
 }

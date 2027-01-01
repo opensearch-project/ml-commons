@@ -113,6 +113,22 @@ public class MLIndexInsightConfigCreateRequestTests {
     }
 
     @Test
+    public void writeTo_RemoveAgent() throws IOException {
+        MLIndexInsightConfigPutRequest request = MLIndexInsightConfigPutRequest.builder().isEnable(true).removeAgent(true).build();
+        BytesStreamOutput output = new BytesStreamOutput();
+        output.setVersion(VERSION_3_11_0);
+        request.writeTo(output);
+        StreamInput input = output.bytes().streamInput();
+        input.setVersion(VERSION_3_11_0);
+
+        MLIndexInsightConfigPutRequest parsed = new MLIndexInsightConfigPutRequest(input);
+
+        assertNull(parsed.getAgentId());
+        assertTrue(parsed.isRemoveAgent());
+        assertEquals(0, input.available());
+    }
+
+    @Test
     public void writeTo_WithAgentId_ToOlderVersion() throws IOException {
         MLIndexInsightConfigPutRequest request = MLIndexInsightConfigPutRequest
             .builder()

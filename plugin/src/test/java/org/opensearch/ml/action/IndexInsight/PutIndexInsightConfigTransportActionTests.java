@@ -44,6 +44,7 @@ import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.MLConfig;
 import org.opensearch.ml.common.MLIndex;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -52,6 +53,8 @@ import org.opensearch.ml.common.transport.agent.MLAgentGetRequest;
 import org.opensearch.ml.common.transport.agent.MLAgentGetResponse;
 import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigPutRequest;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.remote.metadata.client.DeleteDataObjectRequest;
+import org.opensearch.remote.metadata.client.DeleteDataObjectResponse;
 import org.opensearch.remote.metadata.client.GetDataObjectResponse;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.PutDataObjectResponse;
@@ -538,6 +541,56 @@ public class PutIndexInsightConfigTransportActionTests extends OpenSearchTestCas
         verify(sdkClient, times(1)).putDataObjectAsync(putCaptor.capture());
         assertEquals(ML_INDEX_INSIGHT_CONFIG_INDEX, putCaptor.getValue().index());
         verify(actionListener).onResponse(any());
+    }
+
+    @Test
+    public void testCreateIndexInsightConfig_NullAgentId_RemovesAgent() {
+        mockInitIndices();
+        mockPut();
+        when(sdkClient.deleteDataObjectAsync(any())).thenReturn(CompletableFuture.completedFuture(mock(DeleteDataObjectResponse.class)));
+
+        putIndexInsightConfigTransportAction
+            .doExecute(null, MLIndexInsightConfigPutRequest.builder().isEnable(true).removeAgent(true).build(), actionListener);
+
+        ArgumentCaptor<DeleteDataObjectRequest> deleteCaptor = ArgumentCaptor.forClass(DeleteDataObjectRequest.class);
+        verify(sdkClient).deleteDataObjectAsync(deleteCaptor.capture());
+        assertEquals(ML_CONFIG_INDEX, deleteCaptor.getValue().index());
+        assertEquals(INDEX_INSIGHT_AGENT_NAME, deleteCaptor.getValue().id());
+        verify(client, never()).execute(eq(MLAgentGetAction.INSTANCE), any(), any());
+        ArgumentCaptor<PutDataObjectRequest> putCaptor = ArgumentCaptor.forClass(PutDataObjectRequest.class);
+        verify(sdkClient, times(1)).putDataObjectAsync(putCaptor.capture());
+        assertEquals(ML_INDEX_INSIGHT_CONFIG_INDEX, putCaptor.getValue().index());
+        verify(actionListener).onResponse(any());
+    }
+
+    @Test
+    public void testCreateIndexInsightConfig_NullAgentId_MLConfigIndexMissing() {
+        mockInitIndices();
+        mockPut();
+        when(sdkClient.deleteDataObjectAsync(any()))
+            .thenReturn(CompletableFuture.failedFuture(new IndexNotFoundException(ML_CONFIG_INDEX)));
+
+        putIndexInsightConfigTransportAction
+            .doExecute(null, MLIndexInsightConfigPutRequest.builder().isEnable(false).removeAgent(true).build(), actionListener);
+
+        verify(sdkClient, times(1)).putDataObjectAsync(any());
+        verify(actionListener).onResponse(any());
+    }
+
+    @Test
+    public void testCreateIndexInsightConfig_NullAgentId_RemoveFailure() {
+        mockInitIndices();
+        mockPut();
+        when(sdkClient.deleteDataObjectAsync(any()))
+            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("fail to remove agent config")));
+
+        putIndexInsightConfigTransportAction
+            .doExecute(null, MLIndexInsightConfigPutRequest.builder().isEnable(true).removeAgent(true).build(), actionListener);
+
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("fail to remove agent config", argumentCaptor.getValue().getMessage());
+        verify(sdkClient, never()).putDataObjectAsync(any());
     }
 
     private void mockAgentGet(boolean exists) {

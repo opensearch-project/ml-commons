@@ -28,6 +28,9 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
     // The agent Index Insight runs its LLM step with. It is stored in the ML config document
     // os_index_insight_agent, not in the index insight config document.
     private final String agentId;
+    // Set when a request body has "agent_id": null, which removes the stored agent. Only used for requests, so it
+    // isn't written to the stream or to XContent.
+    private final boolean removeAgent;
 
     public static final String IS_ENABLE_FIELD = "is_enable";
     public static final String AGENT_ID_FIELD = "agent_id";
@@ -36,11 +39,16 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
         this(isEnable, tenantId, null);
     }
 
-    @Builder(toBuilder = true)
     public IndexInsightConfig(Boolean isEnable, String tenantId, String agentId) {
+        this(isEnable, tenantId, agentId, false);
+    }
+
+    @Builder(toBuilder = true)
+    public IndexInsightConfig(Boolean isEnable, String tenantId, String agentId, boolean removeAgent) {
         this.isEnable = isEnable;
         this.tenantId = tenantId;
         this.agentId = agentId;
+        this.removeAgent = removeAgent;
     }
 
     @Override
@@ -56,6 +64,7 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
         isEnable = input.readBoolean();
         tenantId = input.readOptionalString();
         agentId = input.getVersion().onOrAfter(VERSION_3_11_0) ? input.readOptionalString() : null;
+        removeAgent = false;
     }
 
     @Override
@@ -85,6 +94,7 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
         Boolean isEnable = null;
         String tenantId = null;
         String agentId = null;
+        boolean removeAgent = false;
         ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
             String fieldName = parser.currentName();
@@ -98,6 +108,7 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
                     break;
                 case AGENT_ID_FIELD:
                     agentId = parser.textOrNull();
+                    removeAgent = agentId == null;
                     break;
                 default:
                     if (rejectUnknownFields) {
@@ -108,7 +119,7 @@ public class IndexInsightConfig implements ToXContentObject, Writeable {
             }
 
         }
-        return IndexInsightConfig.builder().isEnable(isEnable).tenantId(tenantId).agentId(agentId).build();
+        return IndexInsightConfig.builder().isEnable(isEnable).tenantId(tenantId).agentId(agentId).removeAgent(removeAgent).build();
     }
 
     public static IndexInsightConfig fromStream(StreamInput in) throws IOException {

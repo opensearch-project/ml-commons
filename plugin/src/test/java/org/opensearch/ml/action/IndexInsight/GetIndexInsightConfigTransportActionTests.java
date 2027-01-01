@@ -231,15 +231,16 @@ public class GetIndexInsightConfigTransportActionTests {
     }
 
     @Test
-    public void testGetIndexInsightConfig_AgentDocGetFailure() {
+    public void testGetIndexInsightConfig_AgentDocGetFailure_ReturnsConfigWithoutAgent() {
         mockConfigGet(CompletableFuture.completedFuture(sdkResponse(true, "{\"is_enable\":true}")));
         mockAgentGet(CompletableFuture.failedFuture(new RuntimeException("fail to get agent config")));
 
         getIndexInsightConfigTransportAction.doExecute(null, mlIndexInsightConfigGetRequest, actionListener);
-        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
-        verify(actionListener).onFailure(argumentCaptor.capture());
-        verify(actionListener, never()).onResponse(any());
-        assertEquals("fail to get agent config", argumentCaptor.getValue().getMessage());
+        ArgumentCaptor<MLIndexInsightConfigGetResponse> argumentCaptor = ArgumentCaptor.forClass(MLIndexInsightConfigGetResponse.class);
+        verify(actionListener).onResponse(argumentCaptor.capture());
+        verify(actionListener, never()).onFailure(any());
+        assertEquals(true, argumentCaptor.getValue().getIndexInsightConfig().getIsEnable());
+        assertNull(argumentCaptor.getValue().getIndexInsightConfig().getAgentId());
     }
 
     private GetDataObjectResponse sdkResponse(boolean exists, String source) {

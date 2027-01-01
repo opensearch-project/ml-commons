@@ -131,6 +131,16 @@ public class RestMLPutIndexInsightConfigActionTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void testPutIndexInsightConfigRequest_NullAgentId_RemovesAgent() throws Exception {
+        RestRequest request = getRestRequest("{\"is_enable\":true,\"agent_id\":null}");
+        restMLPutIndexInsightConfigAction.handleRequest(request, channel, client);
+        ArgumentCaptor<MLIndexInsightConfigPutRequest> argumentCaptor = ArgumentCaptor.forClass(MLIndexInsightConfigPutRequest.class);
+        verify(client, times(1)).execute(eq(MLIndexInsightConfigPutAction.INSTANCE), argumentCaptor.capture(), any());
+        assertNull(argumentCaptor.getValue().getAgentId());
+        assertTrue(argumentCaptor.getValue().isRemoveAgent());
+    }
+
+    @Test
     public void testPutIndexInsightConfigRequest_UnknownField() {
         RestRequest request = getRestRequest("{\"is_enable\":true,\"agentId\":\"agent-1\"}");
         IllegalArgumentException e = assertThrows(

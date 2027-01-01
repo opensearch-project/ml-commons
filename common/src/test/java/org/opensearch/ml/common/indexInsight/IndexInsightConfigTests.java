@@ -210,6 +210,15 @@ public class IndexInsightConfigTests {
         IndexInsightConfig config = IndexInsightConfig.parse(parserFor("{\"is_enable\":true,\"agent_id\":null}"), true);
 
         assertNull(config.getAgentId());
+        assertTrue(config.isRemoveAgent());
+    }
+
+    @Test
+    public void testParse_WithoutAgentId_DoesNotRemoveAgent() throws IOException {
+        IndexInsightConfig config = IndexInsightConfig.parse(parserFor("{\"is_enable\":true}"), true);
+
+        assertNull(config.getAgentId());
+        assertFalse(config.isRemoveAgent());
     }
 
     @Test

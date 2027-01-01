@@ -28,23 +28,33 @@ public class MLIndexInsightConfigPutRequest extends ActionRequest {
     private Boolean isEnable;
     private String tenantId;
     private String agentId;
+    // True for "agent_id": null, which removes the stored agent
+    private boolean removeAgent;
 
     public MLIndexInsightConfigPutRequest(Boolean isEnable, String tenantId) {
         this(isEnable, tenantId, null);
     }
 
-    @Builder
     public MLIndexInsightConfigPutRequest(Boolean isEnable, String tenantId, String agentId) {
+        this(isEnable, tenantId, agentId, false);
+    }
+
+    @Builder
+    public MLIndexInsightConfigPutRequest(Boolean isEnable, String tenantId, String agentId, boolean removeAgent) {
         this.isEnable = isEnable;
         this.tenantId = tenantId;
         this.agentId = agentId;
+        this.removeAgent = removeAgent;
     }
 
     public MLIndexInsightConfigPutRequest(StreamInput in) throws IOException {
         super(in);
         this.isEnable = in.readBoolean();
         this.tenantId = in.readOptionalString();
-        this.agentId = in.getVersion().onOrAfter(VERSION_3_11_0) ? in.readOptionalString() : null;
+        if (in.getVersion().onOrAfter(VERSION_3_11_0)) {
+            this.agentId = in.readOptionalString();
+            this.removeAgent = in.readBoolean();
+        }
     }
 
     @Override
@@ -54,6 +64,7 @@ public class MLIndexInsightConfigPutRequest extends ActionRequest {
         out.writeOptionalString(tenantId);
         if (out.getVersion().onOrAfter(VERSION_3_11_0)) {
             out.writeOptionalString(agentId);
+            out.writeBoolean(removeAgent);
         }
     }
 

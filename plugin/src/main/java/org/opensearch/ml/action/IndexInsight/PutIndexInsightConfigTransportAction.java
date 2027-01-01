@@ -15,6 +15,7 @@ import static org.opensearch.ml.helper.ConnectorAccessControlHelper.isAdmin;
 import java.time.Instant;
 import java.util.Optional;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.index.IndexResponse;
@@ -25,6 +26,7 @@ import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.Configuration;
 import org.opensearch.ml.common.MLConfig;
 import org.opensearch.ml.common.MLIndex;
@@ -37,6 +39,7 @@ import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigPutRe
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
+import org.opensearch.remote.metadata.client.DeleteDataObjectRequest;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
@@ -109,11 +112,20 @@ public class PutIndexInsightConfigTransportAction extends HandledTransportAction
             .build();
 
         String agentId = mlIndexInsightConfigPutRequest.getAgentId();
+        if (mlIndexInsightConfigPutRequest.isRemoveAgent()) {
+            // "agent_id": null removes the stored agent, as on a cluster where none was set
+            removeIndexInsightAgent(
+                tenantId,
+                ActionListener.wrap(r -> putIndexInsightConfig(indexInsightConfig, listener), listener::onFailure)
+            );
+            return;
+        }
         if (agentId == null) {
             putIndexInsightConfig(indexInsightConfig, listener);
             return;
         }
-        // Check the agent exists, then store it where Index Insight reads it
+        // Check the agent exists, then store it where Index Insight reads it. The agent is written before the config, so
+        // the config is never enabled without the requested agent; if the config write then fails, the agent stays updated.
         client.execute(MLAgentGetAction.INSTANCE, new MLAgentGetRequest(agentId, true, tenantId), ActionListener.wrap(agentResponse -> {
             mlIndicesHandler.initMLConfigIndex(ActionListener.wrap(r -> {
                 indexIndexInsightAgent(
@@ -142,6 +154,33 @@ public class PutIndexInsightConfigTransportAction extends HandledTransportAction
             }, listener::onFailure));
         }, listener::onFailure));
 
+    }
+
+    private void removeIndexInsightAgent(String tenantId, ActionListener<Boolean> listener) {
+        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
+            sdkClient
+                .deleteDataObjectAsync(
+                    DeleteDataObjectRequest.builder().tenantId(tenantId).index(ML_CONFIG_INDEX).id(INDEX_INSIGHT_AGENT_NAME).build()
+                )
+                .whenComplete((r, throwable) -> {
+                    context.restore();
+                    if (throwable == null) {
+                        // A missing document means there was no agent to remove
+                        listener.onResponse(true);
+                        return;
+                    }
+                    Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                    if (ExceptionsHelper.unwrap(cause, IndexNotFoundException.class) != null) {
+                        listener.onResponse(true);
+                    } else {
+                        log.error("Failed to remove index insight agent config", cause);
+                        listener.onFailure(cause);
+                    }
+                });
+        } catch (Exception e) {
+            log.error("Failed to remove index insight agent config", e);
+            listener.onFailure(e);
+        }
     }
 
     private void indexIndexInsightAgent(String agentId, String tenantId, ActionListener<Boolean> listener) {
