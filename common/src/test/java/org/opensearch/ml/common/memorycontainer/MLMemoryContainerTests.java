@@ -293,7 +293,7 @@ public class MLMemoryContainerTests {
         assertEquals(FunctionName.TEXT_EMBEDDING, parsedContainer.getConfiguration().getEmbeddingModelType());
         assertEquals("test-model", parsedContainer.getConfiguration().getEmbeddingModelId());
         assertEquals(Integer.valueOf(512), parsedContainer.getConfiguration().getDimension());
-        assertNull(parsedContainer.getConfiguration().getMaxInferSize()); // No llmModelId, so maxInferSize is null
+        assertEquals(Integer.valueOf(5), parsedContainer.getConfiguration().getMaxInferSize()); // Kept without llmModelId
     }
 
     @Test
