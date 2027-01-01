@@ -44,7 +44,6 @@ import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorAction.ActionType;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
-import org.opensearch.ml.common.exception.MLValidationException;
 import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.output.model.ModelTensors;
@@ -57,6 +56,7 @@ import org.opensearch.ml.common.utils.ToolUtils;
 import org.opensearch.ml.engine.MLEngineClassLoader;
 import org.opensearch.ml.engine.algorithms.remote.ConnectorUtils;
 import org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
@@ -87,6 +87,7 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
 
     MLTaskManager mlTaskManager;
     private MLFeatureEnabledSetting mlFeatureEnabledSetting;
+    private final AuthorizationProviderFactory authorizationProviderFactory;
 
     volatile List<String> trustedConnectorEndpointsRegex;
 
@@ -103,7 +104,8 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
         EncryptorImpl encryptor,
         MLTaskManager mlTaskManager,
         MLModelManager mlModelManager,
-        MLFeatureEnabledSetting mlFeatureEnabledSetting
+        MLFeatureEnabledSetting mlFeatureEnabledSetting,
+        AuthorizationProviderFactory authorizationProviderFactory
     ) {
         super(MLCancelBatchJobAction.NAME, transportService, actionFilters, MLCancelBatchJobRequest::new);
         this.client = client;
@@ -116,6 +118,7 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
         this.mlTaskManager = mlTaskManager;
         this.mlModelManager = mlModelManager;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
+        this.authorizationProviderFactory = authorizationProviderFactory;
         trustedConnectorEndpointsRegex = ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.get(clusterService.getSettings());
         clusterService
             .getClusterSettings()
@@ -205,14 +208,21 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             ActionListener<MLModel> getModelListener = ActionListener.wrap(model -> {
                 modelAccessControlHelper
-                    .validateModelGroupAccess(
+                    .validateModelAccess(
                         user,
+                        modelId,
                         model.getModelGroupId(),
                         MLCancelBatchJobAction.NAME,
                         client,
                         ActionListener.wrap(access -> {
                             if (!access) {
-                                actionListener.onFailure(new MLValidationException("You don't have permission to cancel this batch job"));
+                                actionListener
+                                    .onFailure(
+                                        new OpenSearchStatusException(
+                                            "You don't have permission to cancel this batch job",
+                                            RestStatus.FORBIDDEN
+                                        )
+                                    );
                             } else {
                                 if (model.getConnector() != null) {
                                     Connector connector = model.getConnector();
@@ -277,6 +287,8 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
             connectorExecutor.setClient(client);
             connectorExecutor.setXContentRegistry(xContentRegistry);
             connectorExecutor.setTrustedConnectorEndpointsRegex(trustedConnectorEndpointsRegex);
+            connectorExecutor.setLegacyActionUrlOriginEnabled(mlFeatureEnabledSetting::isLegacyActionUrlOriginEnabled);
+            connectorExecutor.setAuthorizationProviderFactory(authorizationProviderFactory);
             connectorExecutor.executeAction(CANCEL_BATCH_PREDICT.name(), mlInput, ActionListener.wrap(taskResponse -> {
                 connectorExecutor.close();
                 processTaskResponse(taskResponse, actionListener);

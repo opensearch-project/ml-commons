@@ -31,6 +31,7 @@ import org.junit.rules.ExpectedException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchResponseSections;
@@ -39,6 +40,7 @@ import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.memory.Message;
 import org.opensearch.ml.common.memorycontainer.MLWorkingMemory;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLAddMemoriesAction;
@@ -49,6 +51,7 @@ import org.opensearch.ml.common.transport.memorycontainer.memory.MLGetMemoryResp
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLSearchMemoriesAction;
 import org.opensearch.ml.common.transport.memorycontainer.memory.MLUpdateMemoryAction;
 import org.opensearch.ml.common.transport.session.MLCreateSessionAction;
+import org.opensearch.ml.common.transport.session.MLCreateSessionRequest;
 import org.opensearch.ml.common.transport.session.MLCreateSessionResponse;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.memory.action.conversation.CreateInteractionResponse;
@@ -621,12 +624,44 @@ public class AgenticConversationMemoryTest {
         params.put("app_type", "conversational");
         params.put("memory_container_id", "test_container_id");
 
+        doAnswer(invocation -> {
+            ActionListener<MLGetMemoryResponse> listener = invocation.getArgument(2);
+            listener.onResponse(MLGetMemoryResponse.builder().build());
+            return null;
+        }).when(client).execute(eq(MLGetMemoryAction.INSTANCE), any(), any());
+
         ActionListener<AgenticConversationMemory> listener = ActionListener
             .wrap(memory -> { assertEquals("test_memory_id", memory.getId()); }, e -> {
                 throw new RuntimeException("Should not fail", e);
             });
 
         factory.create(params, listener);
+
+        verify(client, never()).execute(eq(MLCreateSessionAction.INSTANCE), any(), any());
+    }
+
+    @Test
+    public void testFactoryCreateWithMissingSessionCreatesIt() {
+        AgenticConversationMemory.Factory factory = new AgenticConversationMemory.Factory();
+        factory.init(client);
+
+        doAnswer(invocation -> {
+            ActionListener<MLGetMemoryResponse> listener = invocation.getArgument(2);
+            listener.onFailure(new OpenSearchStatusException("Memory not found", RestStatus.NOT_FOUND));
+            return null;
+        }).when(client).execute(eq(MLGetMemoryAction.INSTANCE), any(), any());
+        doAnswer(invocation -> {
+            ActionListener<MLCreateSessionResponse> listener = invocation.getArgument(2);
+            listener.onResponse(MLCreateSessionResponse.builder().sessionId("new_session").status("created").build());
+            return null;
+        }).when(client).execute(eq(MLCreateSessionAction.INSTANCE), any(), any());
+
+        ActionListener<AgenticConversationMemory> listener = mock(ActionListener.class);
+        factory.create("Test Memory", "new_session", "conversational", "test_container_id", listener);
+
+        ArgumentCaptor<MLCreateSessionRequest> request = ArgumentCaptor.forClass(MLCreateSessionRequest.class);
+        verify(client).execute(eq(MLCreateSessionAction.INSTANCE), request.capture(), any());
+        assertEquals("new_session", request.getValue().getMlCreateSessionInput().getSessionId());
     }
 
     @Test

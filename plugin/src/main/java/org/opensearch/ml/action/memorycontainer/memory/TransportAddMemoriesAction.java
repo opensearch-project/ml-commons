@@ -22,11 +22,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteRequest;
+import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
@@ -44,7 +47,6 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
-import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.ml.common.memorycontainer.MLMemoryContainer;
 import org.opensearch.ml.common.memorycontainer.MemoryConfiguration;
 import org.opensearch.ml.common.memorycontainer.MemoryDecision;
@@ -239,13 +241,11 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
     }
 
     /**
-     * Idempotently creates a minimal backing session doc for a client-supplied session_id, then proceeds to
-     * write the working memory only once the session doc is confirmed to exist. Uses opType CREATE, so a
-     * VersionConflictEngineException means the session already exists (create-session was called, or a prior
-     * add already created it) — that is the expected no-op and we continue. Any other failure fails the
-     * add-memories call rather than silently leaving working memory that the retention orphan sweep would
-     * later evict after orphan_ttl_days. The session doc carries created_time and last_updated_time so
-     * session-level retention (time-based and max-count) still applies.
+     * Ensures the backing session doc for a client-supplied session_id exists, then writes the working memory. A new
+     * session is created; an existing session has last_updated_time refreshed only if the caller may access it (the
+     * same owner check the session get/update paths use), because the write runs in the internal context. A failed
+     * get or create fails the call, so no working memory is left for the retention orphan sweep to evict. So does a
+     * refresh that finds the session deleted since the get; any other refresh failure is only logged.
      */
     private void upsertSessionThenProcess(
         MLAddMemoriesInput input,
@@ -260,34 +260,58 @@ public class TransportAddMemoriesAction extends HandledTransportAction<MLAddMemo
             processAndIndexMemory(input, container, user, actionListener, false);
             return;
         }
-        Instant now = Instant.now();
-        // Build the source with a mutable map: owner_id may be null when security is disabled, and Map.of
-        // rejects null values (which previously caused this upsert to silently NPE and never create the doc).
-        Map<String, Object> source = new HashMap<>();
-        if (input.getOwnerId() != null) {
-            source.put(OWNER_ID_FIELD, input.getOwnerId());
-        }
-        source.put(MEMORY_CONTAINER_ID_FIELD, input.getMemoryContainerId());
-        source.put(NAMESPACE_FIELD, input.getNamespace());
-        source.put(CREATED_TIME_FIELD, now.toEpochMilli());
-        source.put(LAST_UPDATED_TIME_FIELD, now.toEpochMilli());
-        IndexRequest indexRequest = new IndexRequest(configuration.getSessionIndexName())
-            .id(sessionId)
-            .opType(DocWriteRequest.OpType.CREATE) // no-op if session already exists
-            .source(source);
-        memoryContainerHelper.indexData(configuration, indexRequest, ActionListener.wrap(r -> {
-            // Session doc created (or created concurrently) — safe to write the working memory.
-            processAndIndexMemory(input, container, user, actionListener, false);
-        }, e -> {
-            if (e instanceof VersionConflictEngineException) {
-                // Session already exists — expected no-op, proceed with the working-memory write.
-                processAndIndexMemory(input, container, user, actionListener, false);
-                return;
-            }
+        String sessionIndex = configuration.getSessionIndexName();
+        Consumer<Exception> fail = e -> {
             // A genuine session-write failure: do not proceed, or we would create orphan-eligible working memory.
-            log.error("Failed to create backing session doc for session_id [{}]; aborting add-memories", sessionId, e);
+            log.error("Failed to write backing session doc for session_id [{}]; aborting add-memories", sessionId, e);
             actionListener.onFailure(RestActionUtils.wrapAsStatusException(e));
-        }));
+        };
+        memoryContainerHelper.getData(configuration, new GetRequest(sessionIndex, sessionId), ActionListener.wrap(session -> {
+            long now = Instant.now().toEpochMilli();
+            if (!session.isExists()) {
+                // Build the source with a mutable map: owner_id may be null when security is disabled, and Map.of
+                // rejects null values.
+                Map<String, Object> source = new HashMap<>();
+                if (input.getOwnerId() != null) {
+                    source.put(OWNER_ID_FIELD, input.getOwnerId());
+                }
+                source.put(MEMORY_CONTAINER_ID_FIELD, input.getMemoryContainerId());
+                source.put(NAMESPACE_FIELD, input.getNamespace());
+                source.put(CREATED_TIME_FIELD, now);
+                source.put(LAST_UPDATED_TIME_FIELD, now);
+                IndexRequest createRequest = new IndexRequest(sessionIndex)
+                    .id(sessionId)
+                    .opType(DocWriteRequest.OpType.CREATE)
+                    .source(source);
+                memoryContainerHelper.indexData(configuration, createRequest, ActionListener.wrap(r -> {
+                    processAndIndexMemory(input, container, user, actionListener, true);
+                }, e -> {
+                    if (ExceptionsHelper.status(ExceptionsHelper.unwrapCause(e)) == RestStatus.CONFLICT) {
+                        // Created concurrently since the get; there is nothing to modify.
+                        processAndIndexMemory(input, container, user, actionListener, true);
+                    } else {
+                        fail.accept(e);
+                    }
+                }));
+            } else if (memoryContainerHelper.checkMemoryAccess(user, (String) session.getSourceAsMap().get(OWNER_ID_FIELD))) {
+                UpdateRequest bumpRequest = new UpdateRequest(sessionIndex, sessionId)
+                    .doc(Map.of(LAST_UPDATED_TIME_FIELD, now))
+                    .retryOnConflict(3);
+                memoryContainerHelper.updateData(configuration, bumpRequest, ActionListener.wrap(r -> {
+                    processAndIndexMemory(input, container, user, actionListener, true);
+                }, e -> {
+                    if (ExceptionsHelper.status(ExceptionsHelper.unwrapCause(e)) == RestStatus.NOT_FOUND) {
+                        fail.accept(e);
+                    } else {
+                        log.warn("Failed to refresh last_updated_time of session [{}]", sessionId, e);
+                        processAndIndexMemory(input, container, user, actionListener, true);
+                    }
+                }));
+            } else {
+                // Another user's session: leave it untouched.
+                processAndIndexMemory(input, container, user, actionListener, true);
+            }
+        }, fail));
     }
 
     private void processAndIndexMemory(

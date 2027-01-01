@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.lucene.search.TotalHits;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Answers;
@@ -30,7 +31,9 @@ import org.opensearch.OpenSearchException;
 import org.opensearch.Version;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.bulk.BulkItemResponse;
+import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
+import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.cluster.ClusterName;
@@ -38,7 +41,9 @@ import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
@@ -50,6 +55,8 @@ import org.opensearch.ml.common.transport.mcpserver.requests.update.MLMcpToolsUp
 import org.opensearch.ml.common.transport.mcpserver.requests.update.McpToolUpdateInput;
 import org.opensearch.ml.common.transport.mcpserver.responses.update.MLMcpToolsUpdateNodesResponse;
 import org.opensearch.ml.utils.TestHelper;
+import org.opensearch.search.SearchHit;
+import org.opensearch.search.SearchHits;
 import org.opensearch.tasks.Task;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.threadpool.ThreadPool;
@@ -245,6 +252,62 @@ public class TransportMcpToolsUpdateActionTests extends OpenSearchTestCase {
         ArgumentCaptor<OpenSearchException> captor = ArgumentCaptor.forClass(OpenSearchException.class);
         verify(listener).onFailure(captor.capture());
         assertEquals("Failed to update 1 tool(s) in system index", captor.getValue().getMessage());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testUpdate_WritesWholeToolWithRequestFieldsReplaced() throws IOException {
+        Map<String, Object> storedSource = Map
+            .of(
+                "name",
+                "ListIndexTool",
+                "type",
+                "ListIndexTool",
+                "description",
+                "stored description",
+                "parameters",
+                Map.of("kept", "v1", "removed", "v2"),
+                "attributes",
+                Map.of("input_schema", Map.of("properties", Map.of("indices", Map.of(), "removed_arg", Map.of()))),
+                "create_time",
+                1L
+            );
+        SearchHit hit = new SearchHit(0, "ListIndexTool", null, null);
+        hit.sourceRef(BytesReference.bytes(XContentFactory.jsonBuilder().map(storedSource)));
+        hit.setSeqNo(7L);
+        hit.setPrimaryTerm(3L);
+        SearchResponse searchResponse = mock(SearchResponse.class);
+        when(searchResponse.getHits())
+            .thenReturn(new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1.0f));
+        doAnswer(inv -> {
+            ActionListener<SearchResponse> searchListener = inv.getArgument(1);
+            searchListener.onResponse(searchResponse);
+            return null;
+        }).when(mcpToolsHelper).searchToolsWithPrimaryTermAndSeqNo(any(), any());
+        mockBulkResponse(false);
+
+        Map<String, Object> newAttributes = Map.of("input_schema", Map.of("properties", Map.of("indices", Map.of())));
+        McpToolUpdateInput tool = new McpToolUpdateInput("ListIndexTool", null, Map.of("kept", "v1"), newAttributes, null, null);
+        List<McpToolUpdateInput> tools = new ArrayList<>();
+        tools.add(tool);
+        action.doExecute(task, new MLMcpToolsUpdateNodesRequest(new String[] { "mockNodeId" }, tools), listener);
+
+        ArgumentCaptor<BulkRequest> bulkCaptor = ArgumentCaptor.forClass(BulkRequest.class);
+        verify(client).bulk(bulkCaptor.capture(), any());
+        assertEquals(1, bulkCaptor.getValue().requests().size());
+        IndexRequest indexRequest = (IndexRequest) bulkCaptor.getValue().requests().get(0);
+        assertEquals(MLIndex.MCP_TOOLS.getIndexName(), indexRequest.index());
+        assertEquals("ListIndexTool", indexRequest.id());
+        assertEquals(7L, indexRequest.ifSeqNo());
+        assertEquals(3L, indexRequest.ifPrimaryTerm());
+        Map<String, Object> written = indexRequest.sourceAsMap();
+        assertEquals(Map.of("kept", "v1"), written.get("parameters"));
+        assertEquals(newAttributes, written.get("attributes"));
+        assertEquals("ListIndexTool", written.get("type"));
+        assertEquals("stored description", written.get("description"));
+        assertEquals(1, ((Number) written.get("create_time")).intValue());
+        assertNotNull(written.get("last_update_time"));
+        verify(listener).onResponse(any(MLMcpToolsUpdateNodesResponse.class));
     }
 
     private MLMcpToolsUpdateNodesRequest createTestRequest() {

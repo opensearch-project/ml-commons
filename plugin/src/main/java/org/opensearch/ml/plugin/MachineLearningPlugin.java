@@ -52,6 +52,7 @@ import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.env.Environment;
 import org.opensearch.env.NodeEnvironment;
+import org.opensearch.identity.PluginSubject;
 import org.opensearch.index.analysis.AnalyzerProvider;
 import org.opensearch.index.analysis.PreBuiltAnalyzerProviderFactory;
 import org.opensearch.index.analysis.PreConfiguredTokenizer;
@@ -163,6 +164,7 @@ import org.opensearch.ml.cluster.MLCommonsClusterEventListener;
 import org.opensearch.ml.cluster.MLCommonsClusterManagerEventListener;
 import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.httpclient.TokenEndpointAddressValidator;
 import org.opensearch.ml.common.input.execute.anomalylocalization.AnomalyLocalizationInput;
 import org.opensearch.ml.common.input.execute.metricscorrelation.MetricsCorrelationInput;
 import org.opensearch.ml.common.input.execute.samplecalculator.LocalSampleCalculatorInput;
@@ -274,6 +276,9 @@ import org.opensearch.ml.engine.ModelHelper;
 import org.opensearch.ml.engine.algorithms.agent.MLAgentExecutor;
 import org.opensearch.ml.engine.algorithms.anomalylocalization.AnomalyLocalizerImpl;
 import org.opensearch.ml.engine.algorithms.metrics_correlation.MetricsCorrelation;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TokenCache;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TokenClient;
 import org.opensearch.ml.engine.algorithms.sample.LocalSampleCalculator;
 import org.opensearch.ml.engine.algorithms.tool.MLToolExecutor;
 import org.opensearch.ml.engine.analysis.DJLUtils;
@@ -458,6 +463,7 @@ import org.opensearch.monitor.os.OsService;
 import org.opensearch.plugins.ActionPlugin;
 import org.opensearch.plugins.AnalysisPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
+import org.opensearch.plugins.IdentityAwarePlugin;
 import org.opensearch.plugins.IngestPlugin;
 import org.opensearch.plugins.Plugin;
 import org.opensearch.plugins.SearchPipelinePlugin;
@@ -502,7 +508,8 @@ public class MachineLearningPlugin extends Plugin
         IngestPlugin,
         SystemIndexPlugin,
         TelemetryAwarePlugin,
-        JobSchedulerExtension {
+        JobSchedulerExtension,
+        IdentityAwarePlugin {
     public static final String ML_THREAD_POOL_PREFIX = "thread_pool.ml_commons.";
     public static final String GENERAL_THREAD_POOL = "opensearch_ml_general";
     public static final String SDK_CLIENT_THREAD_POOL = "opensearch_ml_sdkclient";
@@ -539,6 +546,8 @@ public class MachineLearningPlugin extends Plugin
     private MLEngine mlEngine;
 
     private Client client;
+    @VisibleForTesting
+    PluginClient pluginClient;
     private ClusterService clusterService;
     private ThreadPool threadPool;
     private Set<String> indicesToListen;
@@ -690,6 +699,7 @@ public class MachineLearningPlugin extends Plugin
     ) {
         this.indexUtils = new IndexUtils(client, clusterService);
         this.client = client;
+        this.pluginClient = new PluginClient(client);
         this.threadPool = threadPool;
         this.clusterService = clusterService;
         this.xContentRegistry = xContentRegistry;
@@ -768,6 +778,10 @@ public class MachineLearningPlugin extends Plugin
         stats.put(MLNodeLevelStat.ML_FAILURE_COUNT, new MLStat<>(false, new CounterSupplier()));
         stats.put(MLNodeLevelStat.ML_DEPLOYED_MODEL_COUNT, new MLStat<>(false, new CounterSupplier()));
         stats.put(MLNodeLevelStat.ML_CIRCUIT_BREAKER_TRIGGER_COUNT, new MLStat<>(false, new CounterSupplier()));
+        stats.put(MLNodeLevelStat.ML_OAUTH2_TOKEN_REQUEST_COUNT, new MLStat<>(false, new CounterSupplier()));
+        stats.put(MLNodeLevelStat.ML_OAUTH2_TOKEN_FAILURE_COUNT, new MLStat<>(false, new CounterSupplier()));
+        stats.put(MLNodeLevelStat.ML_OAUTH2_TOKEN_CACHE_HIT_COUNT, new MLStat<>(false, new CounterSupplier()));
+        stats.put(MLNodeLevelStat.ML_OAUTH2_UNAUTHORIZED_RESPONSE_COUNT, new MLStat<>(false, new CounterSupplier()));
         this.mlStats = new MLStats(stats);
 
         mlTaskManager = new MLTaskManager(client, sdkClient, threadPool, mlIndicesHandler);
@@ -796,6 +810,34 @@ public class MachineLearningPlugin extends Plugin
             nodeHelper,
             mlFeatureEnabledSetting
         );
+
+        OAuth2TokenCache oauth2TokenCache = new OAuth2TokenCache(
+            clusterService.getClusterSettings(),
+            mlFeatureEnabledSetting,
+            stat -> incrementOAuth2Stat(mlStats, stat),
+            System::nanoTime
+        );
+        threadPool
+            .scheduleWithFixedDelay(
+                oauth2TokenCache::removeExpired,
+                OAuth2TokenCache.EXPIRED_ENTRY_SWEEP_INTERVAL,
+                ThreadPool.Names.GENERIC
+            );
+        OAuth2TokenClient oauth2TokenClient = OAuth2TokenClient
+            .create(
+                new TokenEndpointAddressValidator(
+                    mlModelManager::connectorAddressValidator,
+                    TokenEndpointAddressValidator.clusterPorts(settings)
+                ),
+                threadPool,
+                mlFeatureEnabledSetting::getOAuth2TokenCacheMaxSeconds
+            );
+        AuthorizationProviderFactory authorizationProviderFactory = new AuthorizationProviderFactory(
+            oauth2TokenCache,
+            oauth2TokenClient,
+            mlFeatureEnabledSetting
+        );
+        mlModelManager.setAuthorizationProviderFactory(authorizationProviderFactory);
 
         mlModelChunkUploader = new MLModelChunkUploader(mlIndicesHandler, client, xContentRegistry, modelAccessControlHelper);
 
@@ -927,7 +969,8 @@ public class MachineLearningPlugin extends Plugin
         memoryFactoryMap.put(AgenticConversationMemory.TYPE, agenticConversationMemoryFactory);
 
         RemoteAgenticConversationMemory.Factory remoteAgenticConversationMemoryFactory = new RemoteAgenticConversationMemory.Factory();
-        remoteAgenticConversationMemoryFactory.init(scriptService, clusterService, client, xContentRegistry, mlFeatureEnabledSetting);
+        remoteAgenticConversationMemoryFactory
+            .init(scriptService, clusterService, client, xContentRegistry, mlFeatureEnabledSetting, authorizationProviderFactory);
         memoryFactoryMap.put(RemoteAgenticConversationMemory.TYPE, remoteAgenticConversationMemoryFactory);
 
         MLAgentExecutor agentExecutor = new MLAgentExecutor(
@@ -1046,8 +1089,31 @@ public class MachineLearningPlugin extends Plugin
                 sdkClient,
                 toolFactoryWrapper,
                 mcpToolsHelper,
-                agenticSearchTemplateService
+                agenticSearchTemplateService,
+                pluginClient,
+                authorizationProviderFactory
             );
+    }
+
+    /**
+     * Gives the plugin's client the subject that core assigns after {@code createComponents}.
+     *
+     * @param pluginSubject the plugin's system subject
+     */
+    @Override
+    public void assignSubject(PluginSubject pluginSubject) {
+        pluginClient.setSubject(pluginSubject);
+    }
+
+    /** Counts an event of the node's OAuth2 token cache in its node-level stat. */
+    static void incrementOAuth2Stat(MLStats mlStats, OAuth2TokenCache.Stat stat) {
+        MLNodeLevelStat nodeLevelStat = switch (stat) {
+            case TOKEN_REQUEST -> MLNodeLevelStat.ML_OAUTH2_TOKEN_REQUEST_COUNT;
+            case TOKEN_FAILURE -> MLNodeLevelStat.ML_OAUTH2_TOKEN_FAILURE_COUNT;
+            case CACHE_HIT -> MLNodeLevelStat.ML_OAUTH2_TOKEN_CACHE_HIT_COUNT;
+            case UNAUTHORIZED_RESPONSE -> MLNodeLevelStat.ML_OAUTH2_UNAUTHORIZED_RESPONSE_COUNT;
+        };
+        mlStats.getStat(nodeLevelStat).increment();
     }
 
     @Override
@@ -1477,6 +1543,7 @@ public class MachineLearningPlugin extends Plugin
                 MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED,
                 MLCommonsSettings.ML_COMMONS_CONNECTOR_ACCESS_CONTROL_ENABLED,
                 MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX,
+                MLCommonsSettings.ML_COMMONS_CONNECTOR_LEGACY_ACTION_URL_ORIGIN_ENABLED,
                 MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_PRIVATE_ENDPOINTS_REGEX,
                 MLCommonsSettings.ML_COMMONS_REMOTE_MODEL_ELIGIBLE_NODE_ROLES,
                 MLCommonsSettings.ML_COMMONS_LOCAL_MODEL_ELIGIBLE_NODE_ROLES,
@@ -1516,6 +1583,7 @@ public class MachineLearningPlugin extends Plugin
                 MLCommonsSettings.ML_COMMONS_REMOTE_AGENTIC_MEMORY_ENABLED,
                 MLCommonsSettings.ML_COMMONS_MEMORY_RETENTION_ENABLED,
                 MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED,
+                MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED,
                 MLCommonsSettings.ML_COMMONS_MUTUAL_TLS_ENABLED,
                 MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED,
                 MLCommonsSettings.REMOTE_METADATA_GLOBAL_TENANT_ID,
@@ -1533,7 +1601,14 @@ public class MachineLearningPlugin extends Plugin
                 MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_SESSION_RETENTION_DAYS,
                 MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_SESSION_MAX_COUNT,
                 MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_LONG_TERM_MAX_COUNT,
-                MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_HISTORY_MAX_COUNT
+                MLCommonsSettings.ML_COMMONS_MEMORY_DEFAULT_HISTORY_MAX_COUNT,
+                MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_ENABLED,
+                MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID,
+                MLCommonsSettings.ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT,
+                MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED,
+                MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX,
+                MLCommonsSettings.ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS,
+                MLCommonsSettings.ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS
             );
         return settings;
     }

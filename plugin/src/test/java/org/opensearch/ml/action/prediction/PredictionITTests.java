@@ -5,6 +5,7 @@
 
 package org.opensearch.ml.action.prediction;
 
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_JVM_HEAP_MEM_THRESHOLD;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_SYNC_UP_JOB_INTERVAL_IN_SECONDS;
 import static org.opensearch.ml.utils.TestData.IRIS_DATA_SIZE;
 import static org.opensearch.ml.utils.TestData.TIME_FIELD;
@@ -57,7 +58,14 @@ public class PredictionITTests extends MLCommonsIntegTestCase {
      * the cluster will be pre-created with the settings at startup
      */
     public PredictionITTests() {
-        super(Settings.builder().put(ML_COMMONS_SYNC_UP_JOB_INTERVAL_IN_SECONDS.getKey(), 0).build());
+        super(
+            Settings
+                .builder()
+                .put(ML_COMMONS_SYNC_UP_JOB_INTERVAL_IN_SECONDS.getKey(), 0)
+                // Keep prediction tests independent of transient heap pressure; breaker behavior has dedicated tests.
+                .put(ML_COMMONS_JVM_HEAP_MEM_THRESHOLD.getKey(), 100)
+                .build()
+        );
     }
 
     @Rule

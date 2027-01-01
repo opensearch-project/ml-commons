@@ -95,6 +95,12 @@ public class CommonValue {
 
     // Resource type used in resource-access-control
     public static final String ML_MODEL_GROUP_RESOURCE_TYPE = "ml-model-group";
+    public static final String ML_MODEL_RESOURCE_TYPE = "ml-model";
+    /**
+     * Field stamped on model metadata documents to mark them as resources. Model chunks share
+     * {@link #ML_MODEL_INDEX} but are not resources, so only the metadata document carries this field.
+     */
+    public static final String RESOURCE_TYPE_FIELD = "resource_type";
 
     // Calculate Versions independently of OpenSearch core version
     public static final Version VERSION_2_11_0 = Version.fromString("2.11.0");
@@ -115,6 +121,8 @@ public class CommonValue {
     public static final Version VERSION_3_7_0 = Version.fromString("3.7.0");
     public static final Version VERSION_3_8_0 = Version.fromString("3.8.0");
     public static final Version VERSION_3_9_0 = Version.fromString("3.9.0");
+    public static final Version VERSION_3_10_0 = Version.fromString("3.10.0");
+    public static final Version VERSION_3_11_0 = Version.fromString("3.11.0");
 
     // Connector Constants
     public static final String NAME_FIELD = "name";

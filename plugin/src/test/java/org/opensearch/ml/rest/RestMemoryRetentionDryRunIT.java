@@ -55,6 +55,7 @@ public class RestMemoryRetentionDryRunIT extends MLCommonsRestTestCase {
         Map<String, Object> result = dryRunSingle(containerId);
 
         // Top-level documented shape.
+        assertEquals(containerId, result.get("memory_container_id"));
         assertEquals(containerId, result.get("container_id"));
         assertTrue("evaluated_at should be a numeric epoch millis", result.get("evaluated_at") instanceof Number);
         assertEquals("policy_source should be 'stored' when the container has its own policy", "stored", result.get("policy_source"));
@@ -158,6 +159,10 @@ public class RestMemoryRetentionDryRunIT extends MLCommonsRestTestCase {
         assertTrue(
             "cluster-wide dry-run should include the created container",
             results.stream().anyMatch(r -> containerId.equals(r.get("container_id")))
+        );
+        assertTrue(
+            "cluster-wide dry-run results should carry memory_container_id",
+            results.stream().anyMatch(r -> containerId.equals(r.get("memory_container_id")))
         );
         // fix #3: the cluster-wide response surfaces a skipped_count for containers dropped during evaluation.
         assertNotNull("cluster-wide dry-run should surface a skipped_count field", response.get("skipped_count"));

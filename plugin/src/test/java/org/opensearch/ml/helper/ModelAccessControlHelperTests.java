@@ -6,7 +6,10 @@
 package org.opensearch.ml.helper;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_ACCESS_CONTROL_ENABLED;
@@ -23,6 +26,7 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.LatchedActionListener;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.PlainActionFuture;
@@ -34,6 +38,7 @@ import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -587,6 +592,52 @@ public class ModelAccessControlHelperTests extends OpenSearchTestCase {
         ArgumentCaptor<Boolean> argumentCaptor = ArgumentCaptor.forClass(Boolean.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
         assertTrue(argumentCaptor.getValue());
+    }
+
+    public void test_ValidateModelAccess_UsesTheGroupCheckWhenModelsAreNotProtected() {
+        ModelAccessControlHelper helper = spy(modelAccessControlHelper);
+        User user = User.parse("owner|IT,HR|myTenant");
+        ActionListener<Boolean> listener = ActionListener.wrap(r -> {}, e -> {});
+        doAnswer(invocation -> null).when(helper).validateModelGroupAccess(user, "group1", "action", client, listener);
+
+        helper.validateModelAccess(user, "model1", "group1", "action", client, listener);
+
+        verify(helper).validateModelGroupAccess(user, "group1", "action", client, listener);
+        verify(resourceSharingClient, never()).verifyAccess(any(), any(), any(), any());
+    }
+
+    public void test_ValidateModelAccess_ChecksTheModelRecordWhenModelsAreProtected() {
+        ModelAccessControlHelper helper = spy(modelAccessControlHelper);
+        when(resourceSharingClient.isFeatureEnabledForType(CommonValue.ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> l = invocation.getArgument(3);
+            l.onResponse(true);
+            return null;
+        }).when(resourceSharingClient).verifyAccess(eq("model1"), eq(CommonValue.ML_MODEL_RESOURCE_TYPE), eq("action"), any());
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(resourceSharingClient);
+        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
+
+        helper.validateModelAccess(User.parse("owner|IT,HR|myTenant"), "model1", "group1", "action", client, result);
+
+        assertTrue(result.actionGet());
+        verify(helper, never()).validateModelGroupAccess(any(), any(), any(), any(), any());
+    }
+
+    public void test_ValidateModelAccess_DeniedByTheModelRecordIsForbidden() {
+        when(resourceSharingClient.isFeatureEnabledForType(CommonValue.ML_MODEL_RESOURCE_TYPE)).thenReturn(true);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> l = invocation.getArgument(3);
+            l.onResponse(false);
+            return null;
+        }).when(resourceSharingClient).verifyAccess(eq("model1"), eq(CommonValue.ML_MODEL_RESOURCE_TYPE), eq("action"), any());
+        ResourceSharingClientAccessor.getInstance().setResourceSharingClient(resourceSharingClient);
+        PlainActionFuture<Boolean> result = PlainActionFuture.newFuture();
+
+        modelAccessControlHelper
+            .validateModelAccess(User.parse("owner|IT,HR|myTenant"), mlFeatureEnabledSetting, null, "model1", "group1", "action", client, sdkClient, result);
+
+        OpenSearchStatusException e = expectThrows(OpenSearchStatusException.class, result::actionGet);
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     public void test_ShouldUseResourceAuthz_FeatureEnabled() {

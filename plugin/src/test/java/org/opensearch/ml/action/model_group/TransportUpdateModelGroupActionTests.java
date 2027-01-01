@@ -11,11 +11,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.CommonValue.BACKEND_ROLES_FIELD;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.lucene.search.TotalHits;
 import org.junit.Before;
@@ -28,6 +31,7 @@ import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
+import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
@@ -374,6 +378,66 @@ public class TransportUpdateModelGroupActionTests extends OpenSearchTestCase {
         transportUpdateModelGroupAction.doExecute(task, actionRequest, actionListener);
         ArgumentCaptor<MLUpdateModelGroupResponse> argumentCaptor = ArgumentCaptor.forClass(MLUpdateModelGroupResponse.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
+    }
+
+    public void test_UpdateWritesOnlyTheChangedFields() throws IOException {
+        stubStoredModelGroupWithLatestVersion(3);
+        when(modelAccessControlHelper.isOwner(any(), any())).thenReturn(false);
+        when(modelAccessControlHelper.isAdmin(any())).thenReturn(false);
+        when(modelAccessControlHelper.isUserHasBackendRole(any(), any())).thenReturn(true);
+
+        transportUpdateModelGroupAction.doExecute(task, prepareRequest(null, null, null), actionListener);
+
+        verify(actionListener).onResponse(any(MLUpdateModelGroupResponse.class));
+        Map<String, Object> written = writtenModelGroupFields();
+        assertEquals(
+            Set.of(MLModelGroup.MODEL_GROUP_NAME_FIELD, MLModelGroup.DESCRIPTION_FIELD, MLModelGroup.LAST_UPDATED_TIME_FIELD),
+            written.keySet()
+        );
+        assertEquals("modelGroupName", written.get(MLModelGroup.MODEL_GROUP_NAME_FIELD));
+        assertEquals("This is a test model group", written.get(MLModelGroup.DESCRIPTION_FIELD));
+    }
+
+    public void test_AccessUpdateDoesNotWriteLatestVersion() throws IOException {
+        stubStoredModelGroupWithLatestVersion(3);
+        when(modelAccessControlHelper.isOwner(any(), any())).thenReturn(true);
+        when(modelAccessControlHelper.isOwnerStillHasPermission(any(), any())).thenReturn(true);
+        when(modelAccessControlHelper.isAdmin(any())).thenReturn(false);
+
+        transportUpdateModelGroupAction.doExecute(task, prepareRequest(null, AccessMode.PRIVATE, null), actionListener);
+
+        verify(actionListener).onResponse(any(MLUpdateModelGroupResponse.class));
+        Map<String, Object> written = writtenModelGroupFields();
+        assertFalse(written.toString(), written.containsKey(MLModelGroup.LATEST_VERSION_FIELD));
+        assertFalse(written.toString(), written.containsKey(MLModelGroup.OWNER));
+        assertEquals("private", written.get(MLModelGroup.ACCESS));
+        assertEquals(List.of(), written.get(BACKEND_ROLES_FIELD));
+    }
+
+    private void stubStoredModelGroupWithLatestVersion(int latestVersion) throws IOException {
+        MLModelGroup stored = MLModelGroup
+            .builder()
+            .modelGroupId("testModelGroupId")
+            .name("testModelGroup")
+            .description("This is test model Group")
+            .owner(User.parse(ownerString))
+            .backendRoles(backendRoles)
+            .access("restricted")
+            .latestVersion(latestVersion)
+            .build();
+        BytesReference source = BytesReference.bytes(stored.toXContent(XContentFactory.jsonBuilder(), ToXContent.EMPTY_PARAMS));
+        GetResponse getResponse = new GetResponse(new GetResult(indexName, "111", 111L, 111L, 111L, true, source, null, null));
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+    }
+
+    private Map<String, Object> writtenModelGroupFields() {
+        ArgumentCaptor<UpdateRequest> captor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(captor.capture(), any());
+        return captor.getValue().doc().sourceAsMap();
     }
 
     public void test_FailedToFindModelGroupException() {

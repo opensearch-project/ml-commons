@@ -71,7 +71,6 @@ import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorAction.ActionType;
 import org.opensearch.ml.common.dataset.remote.RemoteInferenceInputDataSet;
-import org.opensearch.ml.common.exception.MLValidationException;
 import org.opensearch.ml.common.input.MLInput;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.output.model.ModelTensors;
@@ -85,6 +84,7 @@ import org.opensearch.ml.engine.MLEngine;
 import org.opensearch.ml.engine.MLEngineClassLoader;
 import org.opensearch.ml.engine.algorithms.remote.ConnectorUtils;
 import org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor;
+import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.engine.utils.S3Utils;
@@ -137,6 +137,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
     volatile Pattern remoteJobExpiredStatusRegexPattern;
     volatile Pattern remoteJobFailedStatusRegexPattern;
     private final MLEngine mlEngine;
+    private final AuthorizationProviderFactory authorizationProviderFactory;
 
     // private Map<String, String> decryptedCredential;
 
@@ -156,7 +157,8 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         MLModelManager mlModelManager,
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         Settings settings,
-        MLEngine mlEngine
+        MLEngine mlEngine,
+        AuthorizationProviderFactory authorizationProviderFactory
     ) {
         super(MLTaskGetAction.NAME, transportService, actionFilters, MLTaskGetRequest::new);
         this.client = client;
@@ -171,6 +173,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         this.mlModelManager = mlModelManager;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
         this.mlEngine = mlEngine;
+        this.authorizationProviderFactory = authorizationProviderFactory;
 
         remoteJobStatusFields = ML_COMMONS_REMOTE_JOB_STATUS_FIELD.get(settings);
         clusterService.getClusterSettings().addSettingsUpdateConsumer(ML_COMMONS_REMOTE_JOB_STATUS_FIELD, it -> remoteJobStatusFields = it);
@@ -380,10 +383,11 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             ActionListener<MLModel> getModelListener = ActionListener
                 .wrap(
                     model -> modelAccessControlHelper
-                        .validateModelGroupAccess(
+                        .validateModelAccess(
                             user,
                             mlFeatureEnabledSetting,
                             tenantId,
+                            modelId,
                             model.getModelGroupId(),
                             MLTaskGetAction.NAME,
                             client,
@@ -391,7 +395,12 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
                             ActionListener.wrap(access -> {
                                 if (!access) {
                                     actionListener
-                                        .onFailure(new MLValidationException("You don't have permission to access this batch job"));
+                                        .onFailure(
+                                            new OpenSearchStatusException(
+                                                "You don't have permission to access this batch job",
+                                                RestStatus.FORBIDDEN
+                                            )
+                                        );
                                 } else {
                                     if (model.getConnector() != null) {
                                         Connector connector = model.getConnector();
@@ -485,6 +494,8 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             connectorExecutor.setClient(client);
             connectorExecutor.setXContentRegistry(xContentRegistry);
             connectorExecutor.setTrustedConnectorEndpointsRegex(trustedConnectorEndpointsRegex);
+            connectorExecutor.setLegacyActionUrlOriginEnabled(mlFeatureEnabledSetting::isLegacyActionUrlOriginEnabled);
+            connectorExecutor.setAuthorizationProviderFactory(authorizationProviderFactory);
             connectorExecutor.executeAction(BATCH_PREDICT_STATUS.name(), mlInput, ActionListener.wrap(taskResponse -> {
                 connectorExecutor.close();
                 processTaskResponse(connector, mlTask, taskId, isUserInitiatedGetTaskRequest, taskResponse, remoteJob, r, actionListener);

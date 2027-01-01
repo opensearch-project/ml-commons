@@ -6,10 +6,14 @@
 package org.opensearch.ml.common;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.opensearch.common.xcontent.json.JsonXContent.jsonXContent;
 import static org.opensearch.core.xcontent.ToXContent.EMPTY_PARAMS;
+import static org.opensearch.ml.common.connector.auth.AuthTestFixtures.STORED_WITH_MARKERS_JSON;
+import static org.opensearch.ml.common.connector.auth.AuthTestFixtures.storedWithMarkersAsRead;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -33,6 +37,7 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.HttpConnector;
+import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
 import org.opensearch.ml.common.model.BaseModelConfig;
 import org.opensearch.ml.common.model.MLModelFormat;
 import org.opensearch.ml.common.model.MLModelState;
@@ -100,9 +105,30 @@ public class MLModelTests {
         mlModel.toXContent(builder, EMPTY_PARAMS);
         String mlModelContent = TestHelper.xContentBuilderToString(builder);
         assertEquals(
-            "{\"name\":\"model_name\",\"algorithm\":\"KMEANS\",\"model_version\":\"1.0.0\",\"model_content\":\"test_content\",\"is_hidden\":true}",
+            "{\"name\":\"model_name\",\"resource_type\":\"ml-model\",\"algorithm\":\"KMEANS\",\"model_version\":\"1.0.0\","
+                + "\"model_content\":\"test_content\",\"is_hidden\":true}",
             mlModelContent
         );
+    }
+
+    @Test
+    public void toXContent_ModelChunk_omitsResourceType() throws IOException {
+        // Chunks share the model index but are not resources: stamping them would give every chunk its own
+        // resource-sharing record.
+        MLModel chunk = MLModel
+            .builder()
+            .algorithm(FunctionName.KMEANS)
+            .name("model_name")
+            .version("1.0.0")
+            .content("test_content")
+            .chunkNumber(0)
+            .totalChunks(2)
+            .build();
+        XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
+        chunk.toXContent(builder, EMPTY_PARAMS);
+        String chunkContent = TestHelper.xContentBuilderToString(builder);
+        assertFalse(chunkContent.contains("resource_type"));
+        assertTrue(chunkContent.contains("\"chunk_number\":0"));
     }
 
     @Test
@@ -111,7 +137,8 @@ public class MLModelTests {
         XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
         mlModel.toXContent(builder, EMPTY_PARAMS);
         String mlModelContent = TestHelper.xContentBuilderToString(builder);
-        assertEquals("{}", mlModelContent);
+        // resource_type marks the document as a model resource; only chunks omit it
+        assertEquals("{\"resource_type\":\"ml-model\"}", mlModelContent);
     }
 
     @Test
@@ -139,6 +166,20 @@ public class MLModelTests {
 
         assertEquals(8, parsed.getBatchInferenceConfig().getMaxItemsPerRequest());
         assertEquals(true, parsed.getBatchInferenceConfig().isDynamicBatchingEnabled());
+    }
+
+    @Test
+    public void parse_InterfaceWithNullMemberIsDropped() throws IOException {
+        String json = "{\"name\":\"m\",\"algorithm\":\"REMOTE\",\"model_version\":\"1.0.0\","
+            + "\"interface\":{\"input\":null,\"output\":\"{\\\"type\\\":\\\"object\\\"}\"}}";
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json);
+        parser.nextToken();
+
+        MLModel parsed = MLModel.parse(parser, FunctionName.REMOTE.name());
+
+        assertEquals(Map.of("output", "{\"type\":\"object\"}"), parsed.getModelInterface());
     }
 
     @Test
@@ -184,7 +225,8 @@ public class MLModelTests {
         mlModel.toXContent(builder, EMPTY_PARAMS);
         String mlModelContent = TestHelper.xContentBuilderToString(builder);
         assertEquals(
-            "{\"name\":\"model_name\",\"algorithm\":\"KMEANS\",\"model_version\":\"1.0.0\",\"model_content\":\"test_content\",\"is_hidden\":true,\"tenant_id\":\"test_tenant\"}",
+            "{\"name\":\"model_name\",\"resource_type\":\"ml-model\",\"algorithm\":\"KMEANS\",\"model_version\":\"1.0.0\","
+                + "\"model_content\":\"test_content\",\"is_hidden\":true,\"tenant_id\":\"test_tenant\"}",
             mlModelContent
         );
     }
@@ -653,4 +695,54 @@ public class MLModelTests {
             assertNull(((BaseModelConfig) parsed.getModelConfig()).getAdditionalConfig());
         }
     }
+
+    private static final String STORED_INLINE_MODEL = "{\"name\":\"m\",\"algorithm\":\"REMOTE\",\"model_version\":\"1\","
+        + "\"connector\":{\"name\":\"c\",\"version\":\"1\",\"protocol\":\"http\",\"parameters\":{\"model\":\"x\"},"
+        + "\"auth_config\":"
+        + STORED_WITH_MARKERS_JSON
+        + ",\"credential\":{\"key\":\"ciphertext\"},"
+        + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/chat\"}]}}";
+
+    @Test
+    public void parse_storedInlineConnectorAuthConfigIsReadIntoTheField() throws IOException {
+        try (
+            XContentParser parser = jsonXContent
+                .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, STORED_INLINE_MODEL)
+        ) {
+            parser.nextToken();
+            MLModel parsed = MLModel.parse(parser, FunctionName.REMOTE.name());
+            assertEquals(storedWithMarkersAsRead(), parsed.getConnector().getAuthConfig());
+            assertEquals(Map.of("model", "x"), parsed.getConnector().getParameters());
+            assertEquals(Map.of("key", "ciphertext"), parsed.getConnector().getCredential());
+        }
+    }
+
+    @Test
+    public void toXContent_emitsTheInlineConnectorAuthConfig() throws IOException {
+        MLModel model = MLModel
+            .builder()
+            .name("m")
+            .algorithm(FunctionName.REMOTE)
+            .connector(
+                HttpConnector
+                    .builder()
+                    .name("c")
+                    .protocol("http")
+                    .parameters(Map.of("model", "x"))
+                    .authConfig(OAuth2AuthConfig.NONE)
+                    .build()
+            )
+            .build();
+        XContentBuilder builder = XContentBuilder.builder(XContentType.JSON.xContent());
+        model.toXContent(builder, EMPTY_PARAMS);
+        String content = TestHelper.xContentBuilderToString(builder);
+        assertTrue(
+            content,
+            content
+                .contains(
+                    "\"connector\":{\"name\":\"c\",\"protocol\":\"http\",\"parameters\":{\"model\":\"x\"},\"auth_config\":{\"type\":\"none\"}}"
+                )
+        );
+    }
+
 }

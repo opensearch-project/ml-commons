@@ -27,11 +27,11 @@ import org.opensearch.OpenSearchException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkResponse;
+import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.action.support.WriteRequest;
-import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -125,6 +125,7 @@ public class TransportMcpToolsUpdateAction extends HandledTransportAction<Action
                                 .seqNo(x.getSeqNo())
                                 .primaryTerm(x.getPrimaryTerm())
                                 .mcpTool(registerMcpTool)
+                                .source(x.getSourceAsMap())
                                 .build();
                             searchedMcpToolWrappers.add(updateMcpToolWrapper);
                         } catch (IOException e) {
@@ -218,10 +219,10 @@ public class TransportMcpToolsUpdateAction extends HandledTransportAction<Action
                 .collect(Collectors.toMap(x -> x.getMcpTool().getName(), x -> x));
             BulkRequest bulkRequest = new BulkRequest();
             for (McpToolUpdateInput mcpTool : updateNodesRequest.getMcpTools()) {
-                UpdateRequest updateRequest = new UpdateRequest(MLIndex.MCP_TOOLS.getIndexName(), mcpTool.getName());
-                updateRequest.setIfSeqNo(searchedMcpToolWrapperMap.get(mcpTool.getName()).getSeqNo());
-                updateRequest.setIfPrimaryTerm(searchedMcpToolWrapperMap.get(mcpTool.getName()).getPrimaryTerm());
-                Map<String, Object> source = new HashMap<>();
+                SearchedMcpToolWrapper storedTool = searchedMcpToolWrapperMap.get(mcpTool.getName());
+                // Write the whole tool, not a partial doc: a partial update merges object fields, so it could never
+                // remove a key from parameters or attributes. The seq_no and primary_term guard against a concurrent write.
+                Map<String, Object> source = new HashMap<>(storedTool.getSource());
                 if (mcpTool.getDescription() != null)
                     source.put(McpToolBaseInput.DESCRIPTION_FIELD, mcpTool.getDescription());
                 if (mcpTool.getParameters() != null)
@@ -229,7 +230,11 @@ public class TransportMcpToolsUpdateAction extends HandledTransportAction<Action
                 if (mcpTool.getAttributes() != null)
                     source.put(McpToolBaseInput.ATTRIBUTES_FIELD, mcpTool.getAttributes());
                 source.put(CommonValue.LAST_UPDATE_TIME_FIELD, Instant.now().toEpochMilli());
-                updateRequest.doc(source);
+                IndexRequest updateRequest = new IndexRequest(MLIndex.MCP_TOOLS.getIndexName())
+                    .id(mcpTool.getName())
+                    .source(source)
+                    .setIfSeqNo(storedTool.getSeqNo())
+                    .setIfPrimaryTerm(storedTool.getPrimaryTerm());
                 bulkRequest.add(updateRequest);
             }
             bulkRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
@@ -247,5 +252,6 @@ public class TransportMcpToolsUpdateAction extends HandledTransportAction<Action
         private Long primaryTerm;
         private Long seqNo;
         private Long version;
+        private Map<String, Object> source;
     }
 }

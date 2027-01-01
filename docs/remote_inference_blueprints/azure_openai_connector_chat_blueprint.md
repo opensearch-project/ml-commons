@@ -1,5 +1,16 @@
 # Azure OpenAI connector Blueprint for Chat Completion:
 
+## Available models
+
+| Model         | Model ID        | Notes                                            |
+|---------------|-----------------|--------------------------------------------------|
+| GPT-6.3 Astra | `gpt-6.3-astra` | Flagship model for complex reasoning and coding  |
+| GPT-6.2 Sol   | `gpt-6.2-sol`   | Balances intelligence and cost, used in examples |
+| GPT-6.1 Terra | `gpt-6.1-terra` | Fast and efficient                               |
+| GPT-6 Luna    | `gpt-6-luna`    | Lowest cost, for high-volume tasks               |
+
+The table lists the newest model in each GPT-6 tier. Deploy one of these models in your Azure OpenAI resource, then set `deploy-name` to the deployment name. Azure picks the model from the deployment, so the `model` parameter is only a label. See [Azure OpenAI models](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/models) for the Regions and versions of each model.
+
 ## 1. Add Azure OpenAI Endpoint to Trusted URLs:
 
 ```json
@@ -32,7 +43,7 @@ POST /_plugins/_ml/connectors/_create
   "parameters": {
     "endpoint": "<YOUR RESOURCE NAME>.openai.azure.com/",
     "deploy-name": "<YOUR DEPLOYMENT NAME>",
-    "model": "gpt-4",
+    "model": "gpt-6.2-sol",
     "api-version": "<YOUR API VERSION>",
     "temperature": 0.7
   },
@@ -84,10 +95,10 @@ POST /_plugins/_ml/model_groups/_register
 ```json
 POST /_plugins/_ml/models/_register
 {
-    "name": "azure-openAI-gpt-4",
+    "name": "azure-openAI-gpt-6.2-sol",
     "function_name": "remote",
     "model_group_id": "YyvcbYsBjU568JRbdHqv",
-    "description": "Azure OpenAI GPT 4",
+    "description": "Azure OpenAI GPT-6.2 Sol",
     "connector_id": "EapnEY0BpYxvPx3Hxpmp"
 }
 ```

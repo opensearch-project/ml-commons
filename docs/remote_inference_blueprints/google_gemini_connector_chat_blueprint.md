@@ -4,6 +4,17 @@ This blueprint connects a Google Gemini chat model to your OpenSearch cluster us
 
 > **Note:** `supports_structured_output: true` enables JSON schema enforcement for agentic memory fact extraction. See [connector action parameters](../tutorials/remote_inference.md#connector) for details.
 
+## Available models
+
+| Model                 | Model code              | Notes                                        |
+|-----------------------|-------------------------|----------------------------------------------|
+| Gemini 4 Carbon       | `gemini-4-carbon`       | Strongest reasoning model                    |
+| Gemini 4 Neon         | `gemini-4-neon`         | Frontier-level intelligence with fast output |
+| Gemini 4 Hydrogen     | `gemini-4-hydrogen`     | Fast and efficient, used in the examples     |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | Lowest cost                                  |
+
+The examples below use Gemini 4 Hydrogen. To use another model, set the `model` parameter to its model code. See [Gemini models](https://ai.google.dev/gemini-api/docs/models) for the full list.
+
 ## 1. Add connector endpoint to trusted URLs
 
 ```json
@@ -21,6 +32,8 @@ PUT /_cluster/settings
 
 The Gemini API uses `contents` (not `messages`) with `role` and `parts`. `generationConfig` is optional and can be passed per-request if needed.
 
+The optional `system_prompt` parameter sets the system instruction. It defaults to `You are a helpful assistant.`
+
 ```json
 POST /_plugins/_ml/connectors/_create
 {
@@ -32,7 +45,7 @@ POST /_plugins/_ml/connectors/_create
     "gemini_key": "<ENTER_GEMINI_API_KEY_HERE>"
   },
   "parameters": {
-    "model": "gemini-2.0-flash"
+    "model": "gemini-4-hydrogen"
   },
   "actions": [
     {
@@ -44,7 +57,7 @@ POST /_plugins/_ml/connectors/_create
         "Content-Type": "application/json",
         "x-goog-api-key": "${credential.gemini_key}"
       },
-      "request_body": "{ \"contents\": ${parameters.contents} }"
+      "request_body": "{ \"systemInstruction\": {\"parts\": [{\"text\": \"${parameters.system_prompt:-You are a helpful assistant.}\"}]}, \"contents\": ${parameters.contents} }"
     }
   ]
 }
@@ -74,6 +87,7 @@ POST /_plugins/_ml/models/<MODEL_ID>/_deploy
 POST /_plugins/_ml/models/<MODEL_ID>/_predict
 {
   "parameters": {
+    "system_prompt": "Answer in one sentence.",
     "contents": [
       {
         "role": "user",

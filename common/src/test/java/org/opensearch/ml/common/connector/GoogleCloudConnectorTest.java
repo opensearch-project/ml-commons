@@ -209,11 +209,7 @@ public class GoogleCloudConnectorTest {
         IllegalArgumentException e = Assert
             .assertThrows(IllegalArgumentException.class, () -> connector.validateConnectorURL(TRUSTED_VERTEX_REGEX));
 
-        Assert
-            .assertEquals(
-                "Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment, got: " + VERSIONLESS_BATCH_URL,
-                e.getMessage()
-            );
+        Assert.assertEquals("Vertex AI batch_predict endpoint must contain a '/v1/' or '/v1beta<N>/' path segment", e.getMessage());
     }
 
     @Test

@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.common.transport.memorycontainer;
 
+import static org.opensearch.ml.common.memorycontainer.MemoryContainerConstants.MEMORY_CONTAINER_ID_FIELD;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -36,6 +38,13 @@ import lombok.Getter;
 public class MemoryRetentionDryRunResult implements ToXContentObject, Writeable {
 
     // Top-level response field names (kept local to this contract).
+    /**
+     * Old name of the container ID field, sent since 3.9.0. It is still written next to
+     * {@code memory_container_id}, the name every other memory API uses, so existing clients keep working.
+     *
+     * @deprecated Read {@code memory_container_id} instead. This field will be removed in 4.0.
+     */
+    @Deprecated
     public static final String CONTAINER_ID_FIELD = "container_id";
     public static final String EVALUATED_AT_FIELD = "evaluated_at";
     public static final String POLICY_SOURCE_FIELD = "policy_source";
@@ -165,6 +174,7 @@ public class MemoryRetentionDryRunResult implements ToXContentObject, Writeable 
     @Override
     public XContentBuilder toXContent(XContentBuilder builder, ToXContent.Params params) throws IOException {
         builder.startObject();
+        builder.field(MEMORY_CONTAINER_ID_FIELD, containerId);
         builder.field(CONTAINER_ID_FIELD, containerId);
         builder.field(EVALUATED_AT_FIELD, evaluatedAt);
         builder.field(POLICY_SOURCE_FIELD, policySource);

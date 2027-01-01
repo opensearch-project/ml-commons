@@ -14,6 +14,7 @@ import static org.opensearch.ml.helper.ModelAccessControlHelper.shouldUseResourc
 import static org.opensearch.ml.utils.MLExceptionUtils.logException;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 
@@ -198,25 +199,27 @@ public class TransportUpdateModelGroupAction extends HandledTransportAction<Acti
         ActionListener<MLUpdateModelGroupResponse> listener,
         User user
     ) {
-        source.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
         String modelGroupName = (String) source.get(MLModelGroup.MODEL_GROUP_NAME_FIELD);
+        // Write only the fields this update changes. Writing back the whole stored group would also write the
+        // latest_version that was read, undoing any model registered in the group since then.
+        Map<String, Object> updatedFields = new HashMap<>();
         if (updateModelGroupInput.getModelAccessMode() != null) {
-            source.put(MLModelGroup.ACCESS, updateModelGroupInput.getModelAccessMode().getValue());
+            updatedFields.put(MLModelGroup.ACCESS, updateModelGroupInput.getModelAccessMode().getValue());
             if (AccessMode.RESTRICTED != updateModelGroupInput.getModelAccessMode()) {
-                source.put(BACKEND_ROLES_FIELD, ImmutableList.of());
+                updatedFields.put(BACKEND_ROLES_FIELD, ImmutableList.of());
             }
         } else if (updateModelGroupInput.getBackendRoles() != null
             || Boolean.TRUE.equals(updateModelGroupInput.getIsAddAllBackendRoles())) {
-            source.put(MLModelGroup.ACCESS, AccessMode.RESTRICTED.getValue());
+            updatedFields.put(MLModelGroup.ACCESS, AccessMode.RESTRICTED.getValue());
         }
         if (updateModelGroupInput.getBackendRoles() != null) {
-            source.put(BACKEND_ROLES_FIELD, updateModelGroupInput.getBackendRoles());
+            updatedFields.put(BACKEND_ROLES_FIELD, updateModelGroupInput.getBackendRoles());
         }
         if (Boolean.TRUE.equals(updateModelGroupInput.getIsAddAllBackendRoles())) {
-            source.put(BACKEND_ROLES_FIELD, user.getBackendRoles());
+            updatedFields.put(BACKEND_ROLES_FIELD, user.getBackendRoles());
         }
         if (StringUtils.isNotBlank(updateModelGroupInput.getDescription())) {
-            source.put(MLModelGroup.DESCRIPTION_FIELD, updateModelGroupInput.getDescription());
+            updatedFields.put(MLModelGroup.DESCRIPTION_FIELD, updateModelGroupInput.getDescription());
         }
         if (StringUtils.isNotBlank(updateModelGroupInput.getName()) && !updateModelGroupInput.getName().equals(modelGroupName)) {
             mlModelGroupManager
@@ -239,8 +242,8 @@ public class TransportUpdateModelGroupAction extends HandledTransportAction<Acti
                                     );
                             }
                         } else {
-                            source.put(MLModelGroup.MODEL_GROUP_NAME_FIELD, updateModelGroupInput.getName());
-                            updateModelGroup(modelGroupId, updateModelGroupInput.getTenantId(), source, listener);
+                            updatedFields.put(MLModelGroup.MODEL_GROUP_NAME_FIELD, updateModelGroupInput.getName());
+                            updateModelGroup(modelGroupId, updateModelGroupInput.getTenantId(), updatedFields, listener);
                         }
                     }, e -> {
                         log.error("Failed to search model group index", e);
@@ -248,23 +251,23 @@ public class TransportUpdateModelGroupAction extends HandledTransportAction<Acti
                     })
                 );
         } else {
-            updateModelGroup(modelGroupId, updateModelGroupInput.getTenantId(), source, listener);
+            updateModelGroup(modelGroupId, updateModelGroupInput.getTenantId(), updatedFields, listener);
         }
     }
 
     private void updateModelGroup(
         String modelGroupId,
         String tenantId,
-        Map<String, Object> source,
+        Map<String, Object> updatedFields,
         ActionListener<MLUpdateModelGroupResponse> listener
     ) {
-        source.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+        updatedFields.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
         UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
             .builder()
             .index(ML_MODEL_GROUP_INDEX)
             .id(modelGroupId)
             .tenantId(tenantId)
-            .dataObject(source)
+            .dataObject(updatedFields)
             .build();
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             ActionListener<MLUpdateModelGroupResponse> wrappedListener = ActionListener.runBefore(listener, context::restore);
