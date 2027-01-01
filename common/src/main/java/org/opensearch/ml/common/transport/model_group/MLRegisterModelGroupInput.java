@@ -13,7 +13,6 @@ import static org.opensearch.ml.common.CommonValue.VERSION_3_9_0;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 import org.opensearch.Version;
@@ -175,7 +174,7 @@ public class MLRegisterModelGroupInput implements ToXContentObject, Writeable {
                     }
                     break;
                 case MODEL_ACCESS_MODE:
-                    modelAccessMode = AccessMode.from(parser.text().toLowerCase(Locale.ROOT));
+                    modelAccessMode = AccessMode.from(parser.text());
                     break;
                 case ADD_ALL_BACKEND_ROLES:
                     isAddAllBackendRoles = parser.booleanValue();
