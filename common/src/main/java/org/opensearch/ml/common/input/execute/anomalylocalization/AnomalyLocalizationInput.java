@@ -28,7 +28,6 @@ import org.opensearch.ml.common.input.Input;
 import org.opensearch.search.aggregations.AggregationBuilder;
 import org.opensearch.search.aggregations.AggregatorFactories;
 
-import lombok.AllArgsConstructor;
 import lombok.Data;
 
 /**
@@ -36,7 +35,6 @@ import lombok.Data;
  */
 @ExecuteInput(algorithms = { FunctionName.ANOMALY_LOCALIZATION })
 @Data
-@AllArgsConstructor
 public class AnomalyLocalizationInput implements Input {
 
     public static final String FIELD_INDEX_NAME = "index_name";
@@ -149,6 +147,31 @@ public class AnomalyLocalizationInput implements Input {
     private final Optional<Long> anomalyStartTime; // time when anomaly change starts
     private final Optional<QueryBuilder> filterQuery; // filter of data
 
+    public AnomalyLocalizationInput(
+        String indexName,
+        List<String> attributeFieldNames,
+        List<AggregationBuilder> aggregations,
+        String timeFieldName,
+        long startTime,
+        long endTime,
+        long minTimeInterval,
+        int numOutputs,
+        Optional<Long> anomalyStartTime,
+        Optional<QueryBuilder> filterQuery
+    ) {
+        this.indexName = indexName;
+        this.attributeFieldNames = attributeFieldNames;
+        this.aggregations = aggregations;
+        this.timeFieldName = timeFieldName;
+        this.startTime = startTime;
+        this.endTime = endTime;
+        this.minTimeInterval = minTimeInterval;
+        this.numOutputs = numOutputs;
+        this.anomalyStartTime = anomalyStartTime;
+        this.filterQuery = filterQuery;
+        validate();
+    }
+
     public AnomalyLocalizationInput(StreamInput in) throws IOException {
         this.indexName = in.readString();
         this.attributeFieldNames = Arrays.asList(in.readStringArray());
@@ -160,6 +183,22 @@ public class AnomalyLocalizationInput implements Input {
         this.numOutputs = in.readInt();
         this.anomalyStartTime = Optional.ofNullable(in.readOptionalLong());
         this.filterQuery = Optional.ofNullable(in.readOptionalNamedWriteable(QueryBuilder.class));
+        validate();
+    }
+
+    private void validate() {
+        if (indexName == null || indexName.isBlank()) {
+            throw new IllegalArgumentException(FIELD_INDEX_NAME + " can't be null or blank");
+        }
+        if (aggregations == null || aggregations.isEmpty()) {
+            throw new IllegalArgumentException(FIELD_AGGREGATIONS + " can't be empty");
+        }
+        if (minTimeInterval <= 0) {
+            throw new IllegalArgumentException(FIELD_MIN_TIME_INTERVAL + " must be positive");
+        }
+        if (numOutputs <= 0) {
+            throw new IllegalArgumentException(FIELD_NUM_OUTPUTS + " must be positive");
+        }
     }
 
     @Override
