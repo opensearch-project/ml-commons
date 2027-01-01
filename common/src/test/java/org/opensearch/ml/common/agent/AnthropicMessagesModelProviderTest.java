@@ -245,14 +245,13 @@ public class AnthropicMessagesModelProviderTest {
     }
 
     @Test
-    public void testApplyPromptCache_MessagesOnLastBlockOfLastMessage() {
+    public void testMapMessages_MessagesCacheOnLastBlockOfLastMessage() {
         Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
         Connector connector = provider.createConnector(MODEL_ID, null, modelParameters);
         List<Message> messages = List
             .of(textMessage("user", "first"), textMessage("assistant", "reply"), toolCallingTurn(), toolResult("call_1", "42"));
-        Map<String, String> params = requestParams(connector, messages);
+        Map<String, String> params = requestParams(connector, messages, modelParameters);
 
-        provider.applyPromptCache(params, messages, MLAgentType.CONVERSATIONAL_V2, modelParameters);
         String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
 
         List<Object> rendered = list(parse(payload).get("messages"));
@@ -264,13 +263,31 @@ public class AnthropicMessagesModelProviderTest {
     }
 
     @Test
-    public void testApplyPromptCache_MessagesCustomTtl() {
+    public void testMapMessages_MessagesCacheCustomTtl() {
         Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true", "messages_cache_ttl", "1h");
-        Map<String, String> params = new HashMap<>();
+
+        String body = provider.mapMessages(userMessages(), MLAgentType.CONVERSATIONAL_V2, modelParameters).get("body");
+
+        assertTrue(body.endsWith("\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}"));
+    }
+
+    @Test
+    public void testMapMessages_WithoutModelParametersHasNoCacheControl() {
+        Map<String, String> withoutModelParameters = provider.mapMessages(userMessages(), MLAgentType.CONVERSATIONAL_V2);
+
+        assertEquals(withoutModelParameters, provider.mapMessages(userMessages(), MLAgentType.CONVERSATIONAL_V2, null));
+        assertFalse(withoutModelParameters.get("body").contains("cache_control"));
+    }
+
+    @Test
+    public void testApplyPromptCache_LeavesMappedMessagesUnchanged() {
+        Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
+        Map<String, String> params = new HashMap<>(provider.mapMessages(userMessages(), MLAgentType.CONVERSATIONAL_V2, modelParameters));
+        Map<String, String> before = new HashMap<>(params);
 
         provider.applyPromptCache(params, userMessages(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
 
-        assertTrue(params.get("body").endsWith("\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}"));
+        assertEquals(before, params);
     }
 
     @Test
@@ -278,7 +295,7 @@ public class AnthropicMessagesModelProviderTest {
         Map<String, String> modelParameters = Map
             .of("system_prompt_cache_enabled", "true", "tools_cache_enabled", "true", "messages_cache_enabled", "true");
         Connector connector = provider.createConnector(MODEL_ID, null, modelParameters);
-        Map<String, String> params = requestParams(connector, userMessages());
+        Map<String, String> params = requestParams(connector, userMessages(), modelParameters);
         params.put("_tools", TWO_TOOLS);
 
         provider.applyPromptCache(params, userMessages(), MLAgentType.CONVERSATIONAL_V2, modelParameters);
@@ -325,14 +342,20 @@ public class AnthropicMessagesModelProviderTest {
             IllegalArgumentException.class,
             () -> provider.applyPromptCache(params, userMessages(), MLAgentType.CONVERSATIONAL_V2, Map.of("messages_cache_ttl", "2h"))
         );
+        // Mapping the messages with the changed flags fails the same way, before anything is rendered
+        IllegalArgumentException mapping = assertThrows(
+            IllegalArgumentException.class,
+            () -> provider.mapMessages(userMessages(), MLAgentType.CONVERSATIONAL_V2, changedParameters)
+        );
+        assertTrue(mapping.getMessage().contains("messages_cache_ttl"));
     }
 
     @Test
-    public void testApplyPromptCache_MessagesBreakpointSkipsDroppedLastMessage() {
+    public void testMapMessages_MessagesBreakpointSkipsDroppedLastMessage() {
         Map<String, String> modelParameters = Map.of("messages_cache_enabled", "true");
         Connector connector = provider.createConnector(MODEL_ID, null, modelParameters);
         List<Message> messages = List.of(textMessage("user", "hello"), textMessage("assistant", " "));
-        Map<String, String> params = requestParams(connector, messages);
+        Map<String, String> params = requestParams(connector, messages, modelParameters);
         params.put("_tools", TWO_TOOLS);
 
         provider.applyPromptCache(params, messages, MLAgentType.CONVERSATIONAL_V2, modelParameters);
@@ -689,8 +712,12 @@ public class AnthropicMessagesModelProviderTest {
     }
 
     private Map<String, String> requestParams(Connector connector, List<Message> messages) {
+        return requestParams(connector, messages, null);
+    }
+
+    private Map<String, String> requestParams(Connector connector, List<Message> messages, Map<String, String> modelParameters) {
         Map<String, String> params = new HashMap<>(connector.getParameters());
-        params.putAll(provider.mapMessages(messages, MLAgentType.CONVERSATIONAL_V2));
+        params.putAll(provider.mapMessages(messages, MLAgentType.CONVERSATIONAL_V2, modelParameters));
         params.put("system_prompt", "Be brief");
         params.put("tool_configs", TOOL_CONFIGS);
         return params;

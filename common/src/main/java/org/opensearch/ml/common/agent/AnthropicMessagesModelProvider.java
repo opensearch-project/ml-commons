@@ -225,8 +225,8 @@ public class AnthropicMessagesModelProvider extends ModelProvider {
     }
 
     /**
-     * Adds {@code cache_control} to the last tool definition and to the last content block of the last
-     * message, each when its flag is set.
+     * Adds {@code cache_control} to the last tool definition when its flag is set. The conversation's breakpoint
+     * is added by {@link #mapMessages(List, MLAgentType, Map)}.
      *
      * @throws IllegalArgumentException if a cache TTL is invalid or a 1h breakpoint would follow a 5m one
      */
@@ -244,11 +244,6 @@ public class AnthropicMessagesModelProvider extends ModelProvider {
             if (trimmedTools.endsWith("}")) {
                 llmParams.put(TOOLS_PARAMETER, withCacheControl(trimmedTools, cacheControl(prefixCacheTtl(modelParameters))));
             }
-        }
-        if (PromptCacheSettings.isEnabled(modelParameters, PromptCacheSettings.MESSAGES_CACHE_ENABLED)
-            && messages != null
-            && !messages.isEmpty()) {
-            llmParams.put(BODY_PARAMETER, buildMessagesArray(messages, type, cacheControl(messagesCacheTtl(modelParameters))));
         }
     }
 
@@ -286,8 +281,24 @@ public class AnthropicMessagesModelProvider extends ModelProvider {
 
     @Override
     public Map<String, String> mapMessages(List<Message> messages, MLAgentType type) {
+        return mapMessages(messages, type, null);
+    }
+
+    /**
+     * Maps messages, adding {@code cache_control} to the last content block of the last message when
+     * {@code messages_cache_enabled} is set.
+     *
+     * @throws IllegalArgumentException if a cache TTL is invalid or a 1h breakpoint would follow a 5m one
+     */
+    @Override
+    public Map<String, String> mapMessages(List<Message> messages, MLAgentType type, Map<String, String> modelParameters) {
+        String lastBlockCacheControl = null;
+        if (PromptCacheSettings.isEnabled(modelParameters, PromptCacheSettings.MESSAGES_CACHE_ENABLED)) {
+            validatePromptCacheSettings(modelParameters);
+            lastBlockCacheControl = cacheControl(messagesCacheTtl(modelParameters));
+        }
         Map<String, String> parameters = new HashMap<>();
-        parameters.put(BODY_PARAMETER, buildMessagesArray(messages, type, null));
+        parameters.put(BODY_PARAMETER, buildMessagesArray(messages, type, lastBlockCacheControl));
         // body is added to no_escape_params as the json constructed is a sequence of objects and not a valid json
         // it becomes valid as REQUEST_BODY_TEMPLATE wraps this in an array
         parameters.put(ToolUtils.NO_ESCAPE_PARAMS, "_chat_history,_tools,_interactions,tool_configs,body");

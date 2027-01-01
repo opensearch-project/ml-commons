@@ -187,8 +187,9 @@ public class BedrockConverseModelProvider extends ModelProvider {
     }
 
     /**
-     * Adds a cache point after the last tool in {@code toolConfig.tools} and at the end of the last
-     * message's content, each when its flag is set. Every cache point uses {@code system_prompt_cache_type}.
+     * Adds a cache point after the last tool in {@code toolConfig.tools} when its flag is set. The conversation's
+     * cache point is added by {@link #mapMessages(List, MLAgentType, Map)}. Every cache point uses
+     * {@code system_prompt_cache_type}.
      *
      * @throws IllegalArgumentException if a cache TTL is invalid or a 1h breakpoint would follow a 5m one
      */
@@ -205,13 +206,6 @@ public class BedrockConverseModelProvider extends ModelProvider {
         if (PromptCacheSettings.isEnabled(modelParameters, PromptCacheSettings.TOOLS_CACHE_ENABLED) && tools != null && !tools.isBlank()) {
             String ttl = PromptCacheSettings.explicitTtl(modelParameters, PromptCacheSettings.SYSTEM_PROMPT_CACHE_TTL);
             llmParams.put(TOOLS_PARAMETER, tools + ", " + cachePointBlock(cacheType, ttl));
-        }
-        if (PromptCacheSettings.isEnabled(modelParameters, PromptCacheSettings.MESSAGES_CACHE_ENABLED)
-            && messages != null
-            && !messages.isEmpty()) {
-            String ttl = PromptCacheSettings.explicitTtl(modelParameters, PromptCacheSettings.MESSAGES_CACHE_TTL);
-            String cachePoint = cachePointBlock(cacheType, ttl);
-            llmParams.put("body", buildMessagesArray(messages, type, cachePoint));
         }
     }
 
@@ -269,8 +263,25 @@ public class BedrockConverseModelProvider extends ModelProvider {
 
     @Override
     public Map<String, String> mapMessages(List<Message> messages, MLAgentType type) {
+        return mapMessages(messages, type, null);
+    }
+
+    /**
+     * Maps messages, adding a cache point at the end of the last message's content when
+     * {@code messages_cache_enabled} is set. The cache point uses {@code system_prompt_cache_type}.
+     *
+     * @throws IllegalArgumentException if a cache TTL is invalid or a 1h breakpoint would follow a 5m one
+     */
+    @Override
+    public Map<String, String> mapMessages(List<Message> messages, MLAgentType type, Map<String, String> modelParameters) {
+        String cachePoint = null;
+        if (PromptCacheSettings.isEnabled(modelParameters, PromptCacheSettings.MESSAGES_CACHE_ENABLED)) {
+            validatePromptCacheSettings(modelParameters);
+            String ttl = PromptCacheSettings.explicitTtl(modelParameters, PromptCacheSettings.MESSAGES_CACHE_TTL);
+            cachePoint = cachePointBlock(PromptCacheSettings.systemPromptCacheType(modelParameters), ttl);
+        }
         Map<String, String> parameters = new HashMap<>();
-        String messagesString = buildMessagesArray(messages, type, null);
+        String messagesString = buildMessagesArray(messages, type, cachePoint);
         parameters.put("body", messagesString);
         // todo: Merge function calling code into this class
         // body is added to no_escape_params as the json constructed is a sequence of objects and not a valid json

@@ -120,6 +120,20 @@ public abstract class ModelProvider {
     public abstract Map<String, String> mapMessages(List<Message> messages, MLAgentType type);
 
     /**
+     * Maps messages like {@link #mapMessages(List, MLAgentType)}, and adds the prompt-cache breakpoint at
+     * the end of the conversation when the model parameters enable it, so the messages are rendered once.
+     * The default ignores the model parameters, for providers that don't support explicit cache breakpoints.
+     *
+     * @param messages the list of messages
+     * @param type the agent type
+     * @param modelParameters the agent's model parameters; may be null
+     * @return Map of parameters for the provider's request body template
+     */
+    public Map<String, String> mapMessages(List<Message> messages, MLAgentType type, Map<String, String> modelParameters) {
+        return mapMessages(messages, type);
+    }
+
+    /**
      * Extracts the message portion from a full LLM response.
      * Each provider knows its own response format (e.g., Bedrock: output.message, OpenAI: choices[0].message).
      *
@@ -177,11 +191,12 @@ public abstract class ModelProvider {
     }
 
     /**
-     * Adds prompt-cache breakpoints after the tool definitions and at the end of the conversation, when
-     * the agent's model parameters enable them (see {@link org.opensearch.ml.common.agent.PromptCacheSettings}).
-     * V2 agent runners call this on every request, once the request parameters hold the mapped messages
-     * ({@code body}) and the rendered tools ({@code _tools}); implementations check each flag themselves.
-     * The breakpoint after the system prompt is part of the connector's request template instead, because it
+     * Adds the prompt-cache breakpoint after the tool definitions, when the agent's model parameters enable it
+     * (see {@link org.opensearch.ml.common.agent.PromptCacheSettings}). V2 agent runners call this on every
+     * request, once the request parameters hold the mapped messages ({@code body}) and the rendered tools
+     * ({@code _tools}); implementations check each flag themselves. The breakpoint at the end of the
+     * conversation is added by {@link #mapMessages(List, MLAgentType, Map)}, so the messages aren't rendered
+     * twice. The breakpoint after the system prompt is part of the connector's request template, because it
      * does not change between requests.
      *
      * The default does nothing, for providers that don't support explicit cache breakpoints.
