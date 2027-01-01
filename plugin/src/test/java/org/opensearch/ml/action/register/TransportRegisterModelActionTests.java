@@ -27,6 +27,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VER
 import static org.opensearch.ml.common.utils.MLResourceIdUtils.MAX_DOCUMENT_ID_LENGTH;
 import static org.opensearch.ml.engine.algorithms.metrics_correlation.MetricsCorrelation.MCORR_MODEL_URL;
 import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_DISABLED_ERR_MSG;
+import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_MULTI_TENANCY_ERR_MSG;
 import static org.opensearch.ml.utils.TestHelper.clusterSetting;
 
 import java.io.IOException;
@@ -598,6 +599,61 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         transportRegisterModelAction.doExecute(task, prepareRequest("http://test_url", "modelGroupID"), actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
+    }
+
+    @Test
+    public void testDoExecute_MultiTenancy_PretrainedModelRejected() {
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        MLRegisterModelInput input = MLRegisterModelInput
+            .builder()
+            .functionName(FunctionName.TEXT_EMBEDDING)
+            .modelName("huggingface/sentence-transformers/all-MiniLM-L6-v2")
+            .version("1.0.1")
+            .modelFormat(MLModelFormat.TORCH_SCRIPT)
+            .tenantId("tenant-a")
+            .build();
+
+        assertRejectedForMultiTenancy(new MLRegisterModelRequest(input));
+    }
+
+    @Test
+    public void testDoExecute_MultiTenancy_UrlModelRejected() {
+        // A url routes to the local model writer whatever the function name, so a non-DL function name is rejected too.
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        MLRegisterModelRequest request = prepareRequestMcorr(MCORR_MODEL_URL);
+        request.getRegisterModelInput().setTenantId("tenant-a");
+
+        assertRejectedForMultiTenancy(request);
+    }
+
+    @Test
+    public void testDoExecute_MultiTenancy_RemoteModelNotRejected() {
+        when(mlFeatureEnabledSetting.isMultiTenancyEnabled()).thenReturn(true);
+        MLRegisterModelRequest request = mock(MLRegisterModelRequest.class);
+        MLRegisterModelInput input = mock(MLRegisterModelInput.class);
+        when(request.getRegisterModelInput()).thenReturn(input);
+        when(input.getModelName()).thenReturn("Test Model");
+        when(input.getModelGroupId()).thenReturn("modelGroupID");
+        when(input.getConnectorId()).thenReturn("mockConnectorId");
+        when(input.getFunctionName()).thenReturn(FunctionName.REMOTE);
+        when(input.getTenantId()).thenReturn("tenant-a");
+        stubConnectorLookup(httpConnector());
+
+        transportRegisterModelAction.doExecute(task, request, actionListener);
+
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), eq(actionListener));
+    }
+
+    private void assertRejectedForMultiTenancy(MLRegisterModelRequest request) {
+        transportRegisterModelAction.doExecute(task, request, actionListener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(captor.capture());
+        OpenSearchStatusException e = (OpenSearchStatusException) captor.getValue();
+        assertEquals(LOCAL_MODEL_MULTI_TENANCY_ERR_MSG, e.getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, e.status());
+        verify(mlTaskManager, never()).createMLTask(any(), any());
+        verify(mlModelGroupManager, never()).validateUniqueModelGroupName(any(), any(), any());
     }
 
     @Test

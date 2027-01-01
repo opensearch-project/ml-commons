@@ -14,6 +14,7 @@ import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.ml.common.exception.MLLimitExceededException;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
+import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 
 public class MLExceptionUtils {
 
@@ -22,6 +23,7 @@ public class MLExceptionUtils {
         "Remote Inference is currently disabled. To enable it, update the setting \"plugins.ml_commons.remote_inference_enabled\" to true.";
     public static final String LOCAL_MODEL_DISABLED_ERR_MSG =
         "Local Model is currently disabled. To enable it, update the setting \"plugins.ml_commons.local_model.enabled\" to true.";
+    public static final String LOCAL_MODEL_MULTI_TENANCY_ERR_MSG = "Local models are not supported when multi-tenancy is enabled.";
     public static final String BATCH_INFERENCE_DISABLED_ERR_MSG =
         "Offline Batch Inference is currently disabled. To enable it, update the setting \"plugins.ml_commons.offline_batch_inference_enabled\" to true.";
     public static final String AGENT_FRAMEWORK_DISABLED_ERR_MSG =
@@ -32,6 +34,14 @@ public class MLExceptionUtils {
         "Offline batch ingestion is currently disabled. To enable it, update the setting \"plugins.ml_commons.offline_batch_ingestion_enabled\" to true.";
     public static final String STREAM_DISABLED_ERR_MSG =
         "Streaming is currently disabled. To enable it, update the setting \"plugins.ml_commons.stream_enabled\" to true.";
+
+    /**
+     * The error for a local model request that {@link MLFeatureEnabledSetting#isLocalModelEnabled()} blocks. Under
+     * multi-tenancy the setting can't enable local models, so the message doesn't point to it.
+     */
+    public static String localModelDisabledMessage(MLFeatureEnabledSetting mlFeatureEnabledSetting) {
+        return mlFeatureEnabledSetting.isMultiTenancyEnabled() ? LOCAL_MODEL_MULTI_TENANCY_ERR_MSG : LOCAL_MODEL_DISABLED_ERR_MSG;
+    }
 
     public static String getRootCauseMessage(final Throwable throwable) {
         String message = ExceptionUtils.getRootCauseMessage(throwable);

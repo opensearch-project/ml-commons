@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.utils.ModelInterfaceUtils.updateRegisterM
 import static org.opensearch.ml.engine.algorithms.metrics_correlation.MetricsCorrelation.MCORR_MODEL_URL;
 import static org.opensearch.ml.task.MLTaskManager.TASK_SEMAPHORE_TIMEOUT;
 import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_DISABLED_ERR_MSG;
+import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_MULTI_TENANCY_ERR_MSG;
 import static org.opensearch.ml.utils.MLExceptionUtils.logException;
 
 import java.time.Instant;
@@ -167,6 +168,15 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
             .addSettingsUpdateConsumer(ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX, it -> trustedConnectorEndpointsRegex = it);
     }
 
+    /**
+     * Whether the registration stores a local model, routed the same way as MLModelManager.uploadModel: a url, or
+     * neither a remote function name nor a connector id. This covers more than the DL function names.
+     */
+    private static boolean registersLocalModel(MLRegisterModelInput registerModelInput) {
+        return registerModelInput.getUrl() != null
+            || (registerModelInput.getFunctionName() != FunctionName.REMOTE && registerModelInput.getConnectorId() == null);
+    }
+
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLRegisterModelResponse> listener) {
         MLRegisterModelRequest registerModelRequest = MLRegisterModelRequest.fromActionRequest(request);
@@ -175,6 +185,10 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
             return;
         }
         MLResourceIdUtils.validateCustomModelId(registerModelInput.getModelId());
+        if (mlFeatureEnabledSetting.isMultiTenancyEnabled() && registersLocalModel(registerModelInput)) {
+            listener.onFailure(new OpenSearchStatusException(LOCAL_MODEL_MULTI_TENANCY_ERR_MSG, RestStatus.BAD_REQUEST));
+            return;
+        }
         if (FunctionName.isDLModel(registerModelInput.getFunctionName()) && !mlFeatureEnabledSetting.isLocalModelEnabled()) {
             throw new OpenSearchStatusException(LOCAL_MODEL_DISABLED_ERR_MSG, RestStatus.BAD_REQUEST);
         }

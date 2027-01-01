@@ -6,7 +6,7 @@
 package org.opensearch.ml.action.prediction;
 
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MODEL_AUTO_DEPLOY_ENABLE;
-import static org.opensearch.ml.utils.MLExceptionUtils.LOCAL_MODEL_DISABLED_ERR_MSG;
+import static org.opensearch.ml.utils.MLExceptionUtils.localModelDisabledMessage;
 
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
@@ -129,7 +129,7 @@ public class TransportPredictionTaskAction extends HandledTransportAction<Action
                     modelCacheHelper.setModelInfo(modelId, mlModel);
                     FunctionName functionName = mlModel.getAlgorithm();
                     if (FunctionName.isDLModel(functionName) && !mlFeatureEnabledSetting.isLocalModelEnabled()) {
-                        throw new OpenSearchStatusException(LOCAL_MODEL_DISABLED_ERR_MSG, RestStatus.BAD_REQUEST);
+                        throw new OpenSearchStatusException(localModelDisabledMessage(mlFeatureEnabledSetting), RestStatus.BAD_REQUEST);
                     }
                     if (mlPredictionTaskRequest.getMlInput().getCallerAlgorithm() == null
                         && (mlPredictionTaskRequest.getMlInput().getAlgorithm() != FunctionName.REMOTE
