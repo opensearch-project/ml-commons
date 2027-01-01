@@ -248,6 +248,17 @@ public class MLInput implements Input {
         return mlInput;
     }
 
+    /**
+     * Throws unless the current token starts an object or is null. parser.map() doesn't fail on an array: it leaves the
+     * parser inside the array, so the rest of the body was misread.
+     */
+    protected static void ensureObjectOrNull(XContentParser parser, String fieldName) {
+        XContentParser.Token token = parser.currentToken();
+        if (token != XContentParser.Token.START_OBJECT && token != XContentParser.Token.VALUE_NULL) {
+            throw new IllegalArgumentException(fieldName + " must be an object");
+        }
+    }
+
     public static MLInput parse(XContentParser parser, String inputAlgoName) throws IOException {
         String algorithmName = inputAlgoName.toUpperCase(Locale.ROOT);
         FunctionName algorithm = FunctionName.from(algorithmName);

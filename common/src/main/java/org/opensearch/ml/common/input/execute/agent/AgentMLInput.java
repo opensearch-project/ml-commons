@@ -11,6 +11,7 @@ import static org.opensearch.ml.common.CommonValue.VERSION_2_19_0;
 import static org.opensearch.ml.common.agent.MLAgent.CONTEXT_MANAGEMENT_NAME_FIELD;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.opensearch.Version;
@@ -147,11 +148,17 @@ public class AgentMLInput extends MLInput {
                     tenantId = parser.textOrNull();
                     break;
                 case PARAMETERS_FIELD:
+                    ensureObjectOrNull(parser, PARAMETERS_FIELD);
+                    if (parser.currentToken() == XContentParser.Token.VALUE_NULL) {
+                        inputDataset = new RemoteInferenceInputDataSet(new HashMap<>());
+                        break;
+                    }
                     Map<String, Object> parameterObjs = parser.map();
                     Map<String, String> parameters = StringUtils.getParameterMap(parameterObjs);
-                    // Extract context_management from parameters
-                    if (parameterObjs.containsKey(CONTEXT_MANAGEMENT_NAME_FIELD)) {
-                        contextManagementName = (String) parameterObjs.get(CONTEXT_MANAGEMENT_NAME_FIELD);
+                    // Extract context_management from parameters. Read from the string map: a cast of the raw value
+                    // threw ClassCastException for a non-string name.
+                    if (parameters.containsKey(CONTEXT_MANAGEMENT_NAME_FIELD)) {
+                        contextManagementName = parameters.get(CONTEXT_MANAGEMENT_NAME_FIELD);
                     }
                     inputDataset = new RemoteInferenceInputDataSet(parameters);
                     break;
