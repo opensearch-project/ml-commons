@@ -32,9 +32,16 @@ public class DefaultSentenceSegmenter implements SentenceSegmenter {
      * - (?<=[.!?]) - Positive lookbehind to match after sentence-ending punctuation
      * - (?<!\\w[A-Z]\\.[A-Z]\\.) - Negative lookbehind to avoid splitting on acronyms like "U.S.A."
      * - \\s+ - Match one or more whitespace characters
+     * Alternatively, after a Chinese or Japanese full stop, exclamation, or question mark (。！？), which
+     * these scripts write without following whitespace. A mark followed by a closing quote or bracket
+     * does not split, so quoted speech such as 「ありがとう。」と言った。 stays one sentence. ASCII quotes
+     * count as closing because they look the same on both sides. The ideographic space (U+3000) is
+     * listed separately because \\s does not match it.
      */
     private static final Pattern SENTENCE_PATTERN = Pattern
-        .compile("(?<!\\w\\.\\w.)(?<!\\w[A-Z]\\.)(?<=[.!?])(?<!\\w[A-Z]\\.[A-Z]\\.)\\s+");
+        .compile(
+            "(?<!\\w\\.\\w.)(?<!\\w[A-Z]\\.)(?<=[.!?])(?<!\\w[A-Z]\\.[A-Z]\\.)\\s+" + "|(?<=[。！？])(?![。！？\\p{Pe}\\p{Pf}\"'])[\\s\\u3000]*"
+        );
 
     /**
      * Pre-compiled patterns for common abbreviations to improve performance.
