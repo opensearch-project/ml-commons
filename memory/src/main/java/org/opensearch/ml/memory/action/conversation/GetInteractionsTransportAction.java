@@ -21,13 +21,14 @@ import static org.opensearch.ml.common.conversation.ConversationalIndexConstants
 
 import java.util.List;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.conversation.Interaction;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.memory.ConversationalMemoryHandler;
@@ -77,7 +78,7 @@ public class GetInteractionsTransportAction extends HandledTransportAction<GetIn
     @Override
     public void doExecute(Task task, GetInteractionsRequest request, ActionListener<GetInteractionsResponse> actionListener) {
         if (!featureIsEnabled) {
-            actionListener.onFailure(new OpenSearchException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE));
+            actionListener.onFailure(new OpenSearchStatusException(ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         int maxResults = request.getMaxResults();

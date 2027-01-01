@@ -125,6 +125,7 @@ public class SearchInteractionsTransportActionsTests extends OpenSearchTestCase 
         ArgumentCaptor<Exception> argCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argCaptor.capture());
         assertEquals(argCaptor.getValue().getMessage(), ML_COMMONS_MEMORY_FEATURE_DISABLED_MESSAGE);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) argCaptor.getValue()).status());
     }
 
     public void testQueryScopedTermsAggregation_ThenSucceed() {
