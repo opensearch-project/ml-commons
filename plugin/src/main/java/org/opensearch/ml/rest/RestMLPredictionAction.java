@@ -22,11 +22,13 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.connector.ConnectorAction.ActionType;
@@ -112,9 +114,15 @@ public class RestMLPredictionAction extends BaseRestHandler {
                         new RestToXContentListener<>(channel)
                     );
             }, e -> {
-                log.error("Failed to get ML model", e);
+                log.error("Failed to run prediction with model {}", modelId, e);
                 try {
-                    channel.sendResponse(new BytesRestResponse(channel, RestStatus.NOT_FOUND, e));
+                    // Keep the exception's own status: a missing model is already a NOT_FOUND status exception, and a
+                    // failure while building the request, such as a bad body, isn't a missing model. A missing model
+                    // index means no model has been registered yet, so the model can't exist either
+                    Exception error = ExceptionsHelper.unwrap(e, IndexNotFoundException.class) != null
+                        ? new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND)
+                        : e;
+                    channel.sendResponse(new BytesRestResponse(channel, error));
                 } catch (IOException ex) {
                     log.error("Failed to send error response", ex);
                 }
@@ -150,7 +158,7 @@ public class RestMLPredictionAction extends BaseRestHandler {
             && !mlFeatureEnabledSetting.isLocalModelEnabled()) {
             throw new OpenSearchStatusException(LOCAL_MODEL_DISABLED_ERR_MSG, RestStatus.BAD_REQUEST);
         } else if (ActionType.BATCH_PREDICT == actionType && !mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()) {
-            throw new IllegalStateException(BATCH_INFERENCE_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(BATCH_INFERENCE_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         } else if (!ActionType.isValidActionInModelPrediction(actionType)) {
             throw new IllegalArgumentException("Wrong action type in the rest request path!");
         }
