@@ -205,7 +205,7 @@ public class TransportForwardActionNodeLeftTests extends OpenSearchTestCase {
 
     private Map<String, Object> modelUpdateFields() {
         ArgumentCaptor<Map<String, Object>> fields = ArgumentCaptor.forClass(Map.class);
-        verify(mlModelManager).updateModel(eq(MODEL_ID), any(), fields.capture(), any(ActionListener.class));
+        verify(mlModelManager).updateDeployStateUnlessUndeployed(eq(MODEL_ID), any(), fields.capture(), any(Runnable.class));
         return fields.getValue();
     }
 
@@ -253,6 +253,7 @@ public class TransportForwardActionNodeLeftTests extends OpenSearchTestCase {
         assertFalse(mlTaskManager.contains(TASK_ID));
         assertEquals(MLTaskState.FAILED, completedTaskFields().get(MLTask.STATE_FIELD));
         assertEquals(MLModelState.DEPLOY_FAILED, modelUpdateFields().get(MLModel.MODEL_STATE_FIELD));
+        verify(mlModelManager, never()).updateModel(eq(MODEL_ID), any(), any(Map.class), any(ActionListener.class));
         verify(mlModelAutoReDeployer).onDeployTaskResult(MODEL_ID, TASK_ID, false);
         // the chain moves on to the next queued model even though this deploy failed
         verify(mlModelAutoReDeployer).redeployAModel();
@@ -278,7 +279,7 @@ public class TransportForwardActionNodeLeftTests extends OpenSearchTestCase {
         // the departed node's reply arrives anyway (e.g. it was only partitioned)
         assertEquals("ok", reply("old1", null).getStatus());
         verify(mlTaskManager, times(1)).updateMLTask(eq(TASK_ID), any(), any(Map.class), anyLong(), eq(true));
-        verify(mlModelManager, times(1)).updateModel(eq(MODEL_ID), any(), any(Map.class), any(ActionListener.class));
+        verify(mlModelManager, times(1)).updateDeployStateUnlessUndeployed(eq(MODEL_ID), any(), any(Map.class), any(Runnable.class));
     }
 
     public void testLateErrorFromDepartedNode_doesNotFailTask() {
@@ -380,7 +381,7 @@ public class TransportForwardActionNodeLeftTests extends OpenSearchTestCase {
             }
             assertFalse(mlTaskManager.contains(TASK_ID));
             verify(mlTaskManager, times(1)).updateMLTask(eq(TASK_ID), any(), any(Map.class), anyLong(), eq(true));
-            verify(mlModelManager, times(1)).updateModel(eq(MODEL_ID), any(), any(Map.class), any(ActionListener.class));
+            verify(mlModelManager, times(1)).updateDeployStateUnlessUndeployed(eq(MODEL_ID), any(), any(Map.class), any(Runnable.class));
         }
     }
 }

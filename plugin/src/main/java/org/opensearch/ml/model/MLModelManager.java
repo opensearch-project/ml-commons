@@ -2861,6 +2861,104 @@ public class MLModelManager {
     }
 
     /**
+     * How many times a deploy's final model state is re-read and written again after a version conflict.
+     */
+    static final int DEPLOY_STATE_CONFLICT_RETRIES = 3;
+
+    /**
+     * Records a deploy's final model state (DEPLOYED, PARTIALLY_DEPLOYED or DEPLOY_FAILED) unless the model was undeployed
+     * meanwhile. An undeploy during a deploy cancels the deploy on the nodes that are still loading the model. Writing the
+     * deploy's result then would overwrite the undeploy's UNDEPLOYED, and the sync up job turns a deploying or partially
+     * deployed model without worker nodes into DEPLOY_FAILED, which it doesn't repair. The write is gated on the read, so an
+     * undeploy that lands between the read and the write wins as well. A conflict from any other writer, such as the sync up
+     * job or an update model call, is retried up to {@link #DEPLOY_STATE_CONFLICT_RETRIES} times with a fresh read.
+     *
+     * @param modelId       model id
+     * @param tenantId      tenant id
+     * @param updatedFields fields to write, including the model state
+     * @param onDone        runs once the model is updated, or left as is
+     */
+    public void updateDeployStateUnlessUndeployed(String modelId, String tenantId, Map<String, Object> updatedFields, Runnable onDone) {
+        updateDeployStateUnlessUndeployed(modelId, tenantId, updatedFields, onDone, DEPLOY_STATE_CONFLICT_RETRIES);
+    }
+
+    private void updateDeployStateUnlessUndeployed(
+        String modelId,
+        String tenantId,
+        Map<String, Object> updatedFields,
+        Runnable onDone,
+        int retriesLeft
+    ) {
+        Object modelState = updatedFields.get(MLModel.MODEL_STATE_FIELD);
+        GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
+            .builder()
+            .index(ML_MODEL_INDEX)
+            .id(modelId)
+            .tenantId(tenantId)
+            .build();
+        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
+            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, getThrowable) -> {
+                context.restore();
+                try {
+                    if (getThrowable != null) {
+                        log.error("Failed to read model {} before marking it {}", modelId, modelState, getThrowable);
+                        onDone.run();
+                        return;
+                    }
+                    GetResponse storedModel = getDataObjectResponse == null ? null : getDataObjectResponse.getResponse();
+                    if (storedModel == null || !storedModel.isExists()) {
+                        log.info("Model {} no longer exists, not marking it {}", modelId, modelState);
+                        onDone.run();
+                        return;
+                    }
+                    if (MLModelState.UNDEPLOYED.name().equals(storedModel.getSourceAsMap().get(MLModel.MODEL_STATE_FIELD))) {
+                        log.info("Model {} was undeployed while it was deploying, keeping it UNDEPLOYED", modelId);
+                        onDone.run();
+                        return;
+                    }
+                    Map<String, Object> fields = new HashMap<>(updatedFields);
+                    fields.put(MLModel.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+                    UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
+                        .builder()
+                        .index(ML_MODEL_INDEX)
+                        .id(modelId)
+                        .tenantId(tenantId)
+                        .ifSeqNo(storedModel.getSeqNo())
+                        .ifPrimaryTerm(storedModel.getPrimaryTerm())
+                        .dataObject(fields)
+                        .build();
+                    try (ThreadContext.StoredContext innerContext = client.threadPool().getThreadContext().stashContext()) {
+                        sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, updateThrowable) -> {
+                            innerContext.restore();
+                            if (updateThrowable == null) {
+                                log.debug("Marked model {} {}", modelId, modelState);
+                                onDone.run();
+                                return;
+                            }
+                            Exception cause = SdkClientUtils.unwrapAndConvertToException(updateThrowable);
+                            if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT && retriesLeft > 0) {
+                                // Another write landed after the read. Read again: an undeploy leaves the model UNDEPLOYED,
+                                // and any other write is retried.
+                                log.debug("Model {} changed while its deploy state was being recorded, retrying", modelId);
+                                updateDeployStateUnlessUndeployed(modelId, tenantId, updatedFields, onDone, retriesLeft - 1);
+                                return;
+                            }
+                            log.error("Failed to mark model {} {}", modelId, modelState, cause);
+                            onDone.run();
+                        });
+                    }
+                } catch (Exception e) {
+                    log.error("Failed to mark model {} {}", modelId, modelState, e);
+                    onDone.run();
+                }
+            });
+        } catch (Exception e) {
+            log.error("Failed to mark model {} {}", modelId, modelState, e);
+            onDone.run();
+        }
+    }
+
+    /**
      * Update model with build-in listener.
      *
      * TODO: Will remove this method later. Currently it's being used by multiple classes.

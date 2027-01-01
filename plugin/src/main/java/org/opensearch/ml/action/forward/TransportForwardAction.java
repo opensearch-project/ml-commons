@@ -26,7 +26,6 @@ import java.util.stream.Collectors;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
-import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.cluster.ClusterChangedEvent;
 import org.opensearch.cluster.ClusterStateListener;
 import org.opensearch.cluster.node.DiscoveryNode;
@@ -34,7 +33,6 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.autoredeploy.MLModelAutoReDeployer;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.FunctionName;
@@ -298,16 +296,10 @@ public class TransportForwardAction extends HandledTransportAction<ActionRequest
             updateFields.put(MLModel.AUTO_REDEPLOY_RETRY_TIMES_FIELD, 0);
         }
         log.info("deploy model done with state: {}, model id: {}", modelState, modelId);
-        ActionListener updateModelListener = ActionListener.<UpdateResponse>wrap(response -> {
-            if (response.status() == RestStatus.OK) {
-                log.debug("Updated ML model successfully: {}, model id: {}", response.status(), modelId);
-            } else {
-                log.error("Failed to update ML model {}, status: {}", modelId, response.status());
-            }
-        }, e -> { log.error("Failed to update ML model: {}", modelId, e); });
-        mlModelManager.updateModel(modelId, tenantId, updateFields, ActionListener.runBefore(updateModelListener, () -> {
-            mlModelManager.removeAutoDeployModel(modelId);
-        }));
+        // The model may have been undeployed while it was deploying, and then it must stay UNDEPLOYED whatever the deploy's
+        // result, so every final state is written through the read-first path
+        mlModelManager
+            .updateDeployStateUnlessUndeployed(modelId, tenantId, updateFields, () -> mlModelManager.removeAutoDeployModel(modelId));
     }
 
     /**
