@@ -210,6 +210,7 @@ public class MLInferenceSearchRequestProcessor extends AbstractProcessor impleme
         try {
             if (!validateQueryFieldInQueryString(processInputMap, processOutputMap, queryString, ignoreMissing)) {
                 requestListener.onResponse(request);
+                return;
             }
         } catch (Exception e) {
             if (ignoreFailure) {
