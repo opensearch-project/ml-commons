@@ -8,6 +8,7 @@ package org.opensearch.ml.engine.algorithms.agent;
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.opensearch.ml.common.CommonValue.MCP_SYNC_CLIENT;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -56,6 +57,8 @@ import org.opensearch.ml.engine.function_calling.FunctionCalling;
 import org.opensearch.ml.engine.function_calling.LLMMessage;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.transport.client.Client;
+
+import io.modelcontextprotocol.client.McpSyncClient;
 
 public class MLChatAgentRunnerV2Test {
 
@@ -773,6 +776,49 @@ public class MLChatAgentRunnerV2Test {
         verify(listener, times(1)).onFailure(failure.capture());
         assertSame(error, failure.getValue().getCause());
         verify(client, never()).execute(eq(MLPredictionTaskAction.INSTANCE), any(ActionRequest.class), any());
+    }
+
+    /** An MCP tool spec holding the given client, as the MCP connector executors build it. */
+    private static MLToolSpec mcpToolSpec(McpSyncClient mcpSyncClient) {
+        MLToolSpec spec = MLToolSpec.builder().type("McpSseTool").name("mcp_tool").build();
+        spec.addRuntimeResource(MCP_SYNC_CLIENT, mcpSyncClient);
+        return spec;
+    }
+
+    @Test
+    public void testMcpClientIsClosedAfterSuccess() {
+        Map<String, String> params = new HashMap<>();
+        params.put("agent_id", "test-agent");
+        mockLLMResponseWithNoTools();
+        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        McpSyncClient mcpSyncClient = mock(McpSyncClient.class);
+        ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
+
+        runnerWithMcpResult(mcpResult(1, Map.of(), List.of(mcpToolSpec(mcpSyncClient))))
+            .executeAgentLogic(mlAgent, params, createConversationHistory(), functionCalling, modelProvider, listener);
+
+        verify(listener, timeout(5000)).onResponse(any());
+        verify(mcpSyncClient, timeout(5000)).closeGracefully();
+    }
+
+    @Test
+    public void testMcpClientIsClosedAfterLLMCallFailure() {
+        Map<String, String> params = new HashMap<>();
+        params.put("agent_id", "test-agent");
+        doAnswer(invocation -> {
+            ActionListener<MLTaskResponse> llmListener = invocation.getArgument(2);
+            llmListener.onFailure(new RuntimeException("LLM call failed"));
+            return null;
+        }).when(client).execute(eq(MLPredictionTaskAction.INSTANCE), any(ActionRequest.class), any());
+        when(modelProvider.mapMessages(anyList(), any())).thenReturn(Map.of("body", "test body"));
+        McpSyncClient mcpSyncClient = mock(McpSyncClient.class);
+        ActionListener<AbstractV2AgentRunner.AgentLogicResult> listener = mock(ActionListener.class);
+
+        runnerWithMcpResult(mcpResult(1, Map.of(), List.of(mcpToolSpec(mcpSyncClient))))
+            .executeAgentLogic(mlAgent, params, createConversationHistory(), functionCalling, modelProvider, listener);
+
+        verify(listener, timeout(5000)).onFailure(any(Exception.class));
+        verify(mcpSyncClient, timeout(5000)).closeGracefully();
     }
 
     @Test
