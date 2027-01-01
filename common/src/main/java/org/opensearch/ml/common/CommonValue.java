@@ -161,7 +161,12 @@ public class CommonValue {
 
     public static final String MCP_DEFAULT_SSE_ENDPOINT = "/sse";
     public static final String SSE_ENDPOINT_FIELD = "sse_endpoint";
-    public static final String MCP_DEFAULT_STREAMABLE_HTTP_ENDPOINT = "/mcp/";
+    /**
+     * The default streamable HTTP endpoint, the path current MCP server SDKs serve by default. Redirects are not followed;
+     * when a connector sets no {@code endpoint} and the server answers this path with an error, {@code /mcp/}, the
+     * default of older server SDKs, is tried next.
+     */
+    public static final String MCP_DEFAULT_STREAMABLE_HTTP_ENDPOINT = "/mcp";
     public static final String ENDPOINT_FIELD = "endpoint";
 
     // TOOL Constants

@@ -276,6 +276,7 @@ import org.opensearch.ml.engine.ModelHelper;
 import org.opensearch.ml.engine.algorithms.agent.MLAgentExecutor;
 import org.opensearch.ml.engine.algorithms.anomalylocalization.AnomalyLocalizerImpl;
 import org.opensearch.ml.engine.algorithms.metrics_correlation.MetricsCorrelation;
+import org.opensearch.ml.engine.algorithms.remote.McpServerAddressPolicy;
 import org.opensearch.ml.engine.algorithms.remote.oauth2.AuthorizationProviderFactory;
 import org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TokenCache;
 import org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TokenClient;
@@ -810,6 +811,9 @@ public class MachineLearningPlugin extends Plugin
             nodeHelper,
             mlFeatureEnabledSetting
         );
+
+        // MCP connectors build their clients in the agent code, which has no settings of its own.
+        McpServerAddressPolicy.setValidatorSupplier(mlModelManager::connectorAddressValidator);
 
         OAuth2TokenCache oauth2TokenCache = new OAuth2TokenCache(
             clusterService.getClusterSettings(),
