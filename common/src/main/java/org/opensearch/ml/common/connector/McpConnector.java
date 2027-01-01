@@ -34,6 +34,7 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.AccessMode;
 import org.opensearch.ml.common.output.model.ModelTensor;
 import org.opensearch.ml.common.transport.connector.MLCreateConnectorInput;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -116,7 +117,7 @@ public class McpConnector extends AbstractConnector {
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     backendRoles = new ArrayList<>();
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case OWNER_FIELD:

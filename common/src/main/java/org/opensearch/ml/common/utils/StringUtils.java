@@ -35,6 +35,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.opensearch.OpenSearchParseException;
 import org.opensearch.action.ActionRequestValidationException;
+import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.output.model.ModelTensor;
 import org.opensearch.ml.common.output.model.ModelTensorOutput;
 import org.opensearch.ml.common.output.model.ModelTensors;
@@ -802,5 +803,30 @@ public class StringUtils {
     public static String getStringField(JsonObject obj, String fieldName) {
         JsonElement element = obj.get(fieldName);
         return element != null && !element.isJsonNull() ? element.getAsString() : null;
+    }
+
+    /**
+     * Returns the text of the current element of a string array being parsed. A number or a boolean is read as text,
+     * as before. An object, a nested array or null is rejected with an IllegalArgumentException, which is a 400,
+     * instead of failing in {@link XContentParser#text()} with a 500.
+     *
+     * @param parser    parser positioned on an array element
+     * @param fieldName name of the array field, for the error message
+     * @return the element as text
+     */
+    public static String arrayElementText(XContentParser parser, String fieldName) throws IOException {
+        XContentParser.Token token = parser.currentToken();
+        // VALUE_NULL counts as a value token, so reject it, and an embedded object, before the generic check
+        if (token == null
+            || token == XContentParser.Token.VALUE_NULL
+            || token == XContentParser.Token.VALUE_EMBEDDED_OBJECT
+            || !token.isValue()) {
+            if (token == XContentParser.Token.START_OBJECT || token == XContentParser.Token.START_ARRAY) {
+                // Leave the parser after the rejected element, so a caller that catches this can keep parsing
+                parser.skipChildren();
+            }
+            throw new IllegalArgumentException("[" + fieldName + "] must contain only string values, found " + token);
+        }
+        return parser.text();
     }
 }

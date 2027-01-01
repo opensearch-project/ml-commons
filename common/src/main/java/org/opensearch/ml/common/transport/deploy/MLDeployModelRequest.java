@@ -25,6 +25,7 @@ import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.common.io.stream.StreamOutput;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.transport.MLTaskRequest;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -114,7 +115,7 @@ public class MLDeployModelRequest extends MLTaskRequest {
                 case NODE_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        nodeIdList.add(parser.text());
+                        nodeIdList.add(StringUtils.arrayElementText(parser, NODE_IDS_FIELD));
                     }
                     break;
                 default:

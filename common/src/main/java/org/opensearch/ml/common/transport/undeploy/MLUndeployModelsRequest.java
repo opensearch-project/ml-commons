@@ -25,6 +25,7 @@ import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.common.io.stream.StreamOutput;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.transport.MLTaskRequest;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -97,13 +98,13 @@ public class MLUndeployModelsRequest extends MLTaskRequest {
                 case MODEL_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        modelIdList.add(parser.text());
+                        modelIdList.add(StringUtils.arrayElementText(parser, MODEL_IDS_FIELD));
                     }
                     break;
                 case NODE_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        nodeIdList.add(parser.text());
+                        nodeIdList.add(StringUtils.arrayElementText(parser, NODE_IDS_FIELD));
                     }
                     break;
                 case TENANT_ID_FIELD:

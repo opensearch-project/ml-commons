@@ -42,6 +42,7 @@ import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.ConnectorProtocols;
 import org.opensearch.ml.common.connector.GoogleCloudConnector;
 import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -236,7 +237,7 @@ public class MLCreateConnectorInput implements ToXContentObject, Writeable {
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     backendRoles = new ArrayList<>();
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case ADD_ALL_BACKEND_ROLES_FIELD:

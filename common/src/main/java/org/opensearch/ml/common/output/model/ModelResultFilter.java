@@ -15,6 +15,7 @@ import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.common.io.stream.StreamOutput;
 import org.opensearch.core.common.io.stream.Writeable;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -116,7 +117,7 @@ public class ModelResultFilter implements Writeable {
                 case TARGET_RESPONSE_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        targetResponse.add(parser.text());
+                        targetResponse.add(StringUtils.arrayElementText(parser, TARGET_RESPONSE_FIELD));
                     }
                     break;
                 case TARGET_RESPONSE_POSITIONS_FIELD:

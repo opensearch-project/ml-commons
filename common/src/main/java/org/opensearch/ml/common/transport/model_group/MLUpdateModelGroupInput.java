@@ -22,6 +22,7 @@ import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.AccessMode;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -154,7 +155,7 @@ public class MLUpdateModelGroupInput implements ToXContentObject, Writeable {
                     backendRoles = new ArrayList<>();
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case MODEL_ACCESS_MODE:

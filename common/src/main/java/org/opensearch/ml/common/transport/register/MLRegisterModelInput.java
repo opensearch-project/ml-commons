@@ -45,6 +45,7 @@ import org.opensearch.ml.common.model.MetricsCorrelationModelConfig;
 import org.opensearch.ml.common.model.QuestionAnsweringModelConfig;
 import org.opensearch.ml.common.model.RemoteModelConfig;
 import org.opensearch.ml.common.model.TextEmbeddingModelConfig;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -524,13 +525,13 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                 case MODEL_NODE_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        modelNodeIds.add(parser.text());
+                        modelNodeIds.add(StringUtils.arrayElementText(parser, MODEL_NODE_IDS_FIELD));
                     }
                     break;
                 case BACKEND_ROLES_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case ADD_ALL_BACKEND_ROLES_FIELD:
@@ -687,13 +688,13 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                 case MODEL_NODE_IDS_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        modelNodeIds.add(parser.text());
+                        modelNodeIds.add(StringUtils.arrayElementText(parser, MODEL_NODE_IDS_FIELD));
                     }
                     break;
                 case BACKEND_ROLES_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        backendRoles.add(parser.text());
+                        backendRoles.add(StringUtils.arrayElementText(parser, BACKEND_ROLES_FIELD));
                     }
                     break;
                 case ADD_ALL_BACKEND_ROLES_FIELD:

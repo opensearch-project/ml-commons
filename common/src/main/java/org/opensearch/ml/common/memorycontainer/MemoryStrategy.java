@@ -24,6 +24,7 @@ import org.opensearch.core.common.io.stream.Writeable;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -149,7 +150,7 @@ public class MemoryStrategy implements ToXContentObject, Writeable {
                     namespace = new ArrayList<>();
                     ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.currentToken(), parser);
                     while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
-                        namespace.add(parser.text());
+                        namespace.add(StringUtils.arrayElementText(parser, NAMESPACE_FIELD));
                     }
                     break;
                 case STRATEGY_CONFIG_FIELD:
