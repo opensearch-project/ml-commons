@@ -18,6 +18,33 @@ import tools.jackson.databind.ObjectMapper;
 /** Error Message. */
 public class ErrorMessage {
 
+    /** Standard HTTP reason phrases for the 4xx statuses other than 400. */
+    private static final Map<Integer, String> CLIENT_ERROR_REASONS = Map
+        .ofEntries(
+            Map.entry(401, "Unauthorized"),
+            Map.entry(402, "Payment Required"),
+            Map.entry(403, "Forbidden"),
+            Map.entry(404, "Not Found"),
+            Map.entry(405, "Method Not Allowed"),
+            Map.entry(406, "Not Acceptable"),
+            Map.entry(407, "Proxy Authentication Required"),
+            Map.entry(408, "Request Timeout"),
+            Map.entry(409, "Conflict"),
+            Map.entry(410, "Gone"),
+            Map.entry(411, "Length Required"),
+            Map.entry(412, "Precondition Failed"),
+            Map.entry(413, "Request Entity Too Large"),
+            Map.entry(414, "Request-URI Too Long"),
+            Map.entry(415, "Unsupported Media Type"),
+            Map.entry(416, "Requested Range Not Satisfiable"),
+            Map.entry(417, "Expectation Failed"),
+            Map.entry(421, "Misdirected Request"),
+            Map.entry(422, "Unprocessable Entity"),
+            Map.entry(423, "Locked"),
+            Map.entry(424, "Failed Dependency"),
+            Map.entry(429, "Too Many Requests")
+        );
+
     protected Throwable exception;
 
     @Getter
@@ -47,7 +74,13 @@ public class ErrorMessage {
     }
 
     protected String fetchReason() {
-        return status == RestStatus.BAD_REQUEST.getStatus() ? "Invalid Request" : "System Error";
+        if (status == RestStatus.BAD_REQUEST.getStatus()) {
+            return "Invalid Request";
+        }
+        if (status > RestStatus.BAD_REQUEST.getStatus() && status < RestStatus.INTERNAL_SERVER_ERROR.getStatus()) {
+            return CLIENT_ERROR_REASONS.getOrDefault(status, "Client Error");
+        }
+        return "System Error";
     }
 
     protected String fetchDetails() {
