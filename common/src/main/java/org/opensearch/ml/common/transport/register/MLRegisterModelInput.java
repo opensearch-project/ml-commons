@@ -487,7 +487,7 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                     isEnabled = parser.booleanValue();
                     break;
                 case RATE_LIMITER_FIELD:
-                    rateLimiter = MLRateLimiter.parse(parser);
+                    rateLimiter = MLRateLimiter.parseInput(parser);
                     break;
                 case URL_FIELD:
                     url = parser.text();
@@ -653,7 +653,7 @@ public class MLRegisterModelInput implements ToXContentObject, Writeable {
                     isEnabled = parser.booleanValue();
                     break;
                 case RATE_LIMITER_FIELD:
-                    rateLimiter = MLRateLimiter.parse(parser);
+                    rateLimiter = MLRateLimiter.parseInput(parser);
                     break;
                 case URL_FIELD:
                     url = parser.text();

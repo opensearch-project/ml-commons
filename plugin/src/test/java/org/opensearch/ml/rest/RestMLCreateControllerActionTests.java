@@ -147,6 +147,19 @@ public class RestMLCreateControllerActionTests extends OpenSearchTestCase {
         restMLCreateControllerAction.handleRequest(request, channel, client);
     }
 
+    @Test
+    public void testCreateControllerRequestWithZeroLimit() throws Exception {
+        exceptionRule.expect(OpenSearchParseException.class);
+        exceptionRule.expectMessage("Limit field must be a positive number.");
+        RestRequest request = new FakeRestRequest.Builder(NamedXContentRegistry.EMPTY)
+            .withMethod(RestRequest.Method.POST)
+            .withPath("/_plugins/_ml/controllers/{model_id}")
+            .withParams(Map.of("model_id", "testModelId"))
+            .withContent(new BytesArray("{\"user_rate_limiter\":{\"testUser\":{\"limit\":\"0\",\"unit\":\"SECONDS\"}}}"), XContentType.JSON)
+            .build();
+        restMLCreateControllerAction.handleRequest(request, channel, client);
+    }
+
     private RestRequest getRestRequest() {
         RestRequest.Method method = RestRequest.Method.POST;
         String requestContent = "{\"user_rate_limiter\":{\"testUser\":{}}}";

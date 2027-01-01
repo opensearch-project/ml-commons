@@ -324,7 +324,7 @@ public class MLUpdateModelInput implements ToXContentObject, Writeable {
                     isEnabled = parser.booleanValue();
                     break;
                 case RATE_LIMITER_FIELD:
-                    rateLimiter = MLRateLimiter.parse(parser);
+                    rateLimiter = MLRateLimiter.parseInput(parser);
                     break;
                 case MODEL_CONFIG_FIELD:
                     modelConfig = BaseModelConfig.parse(parser);

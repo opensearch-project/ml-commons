@@ -71,6 +71,34 @@ public class MLRateLimiter implements ToXContentObject, Writeable {
         return new MLRateLimiter(limit, unit);
     }
 
+    /**
+     * Parses a rate limiter from a request. Unlike {@link #parse}, which also reads stored documents, it rejects a
+     * limit that isn't a positive finite number: the rate limiter can't be built with one, so deploying fails.
+     */
+    public static MLRateLimiter parseInput(XContentParser parser) throws IOException {
+        MLRateLimiter rateLimiter = parse(parser);
+        rateLimiter.validateLimit();
+        return rateLimiter;
+    }
+
+    /**
+     * Throws when the limit is set but isn't a positive finite number.
+     */
+    public void validateLimit() {
+        if (limit == null) {
+            return;
+        }
+        double limitNumber;
+        try {
+            limitNumber = Double.parseDouble(limit);
+        } catch (NumberFormatException e) {
+            throw new OpenSearchParseException("Limit field must be a positive number.");
+        }
+        if (!Double.isFinite(limitNumber) || limitNumber <= 0) {
+            throw new OpenSearchParseException("Limit field must be a positive number.");
+        }
+    }
+
     public MLRateLimiter(StreamInput in) throws IOException {
         this.limit = in.readOptionalString();
         if (in.readBoolean()) {
