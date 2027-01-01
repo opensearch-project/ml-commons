@@ -1458,6 +1458,90 @@ public class OpenaiV1ChatCompletionsModelProviderTest {
         assertEquals("Only answer questions about cooking.", messages.get(0).get("content"));
     }
 
+    @Test
+    public void testCreateConnector_Gpt6LunaAndSolDefaultReasoningEffortToNone() {
+        // These models reject function tools in Chat Completions unless reasoning_effort is "none"
+        for (String modelId : List.of("gpt-6-luna", "gpt-6-luna-2026-10-01", "gpt-6-sol", "gpt-6-sol-2026-10-01")) {
+            Map<String, Object> request = buildToolRequest(modelId, null, Map.of());
+
+            assertEquals(modelId, "none", request.get("reasoning_effort"));
+            assertEquals(modelId, 1.0, request.get("temperature"));
+            assertFalse(modelId, request.containsKey("top_p"));
+            assertEquals(modelId, 1, ((List<?>) request.get("tools")).size());
+        }
+    }
+
+    @Test
+    public void testCreateConnector_Gpt6LunaKeepsTemperatureAndTopP() {
+        Map<String, Object> request = buildToolRequest("gpt-6-luna", Map.of("temperature", "0.2", "top_p", "0.9"), Map.of());
+
+        assertEquals("none", request.get("reasoning_effort"));
+        assertEquals(0.2, request.get("temperature"));
+        assertEquals(0.9, request.get("top_p"));
+    }
+
+    @Test
+    public void testCreateConnector_Gpt6LunaExecuteTimeParameters() {
+        // A temperature given only at execute time is sent; an execute-time effort can't replace the default
+        Map<String, Object> request = buildToolRequest("gpt-6-luna", null, Map.of("temperature", "0.7", "reasoning_effort", "high"));
+
+        assertEquals("none", request.get("reasoning_effort"));
+        assertEquals(0.7, request.get("temperature"));
+    }
+
+    @Test
+    public void testCreateConnector_Gpt6LunaExplicitReasoningEffortWins() {
+        for (String effort : List.of("none", "high")) {
+            Map<String, String> modelParameters = Map.of("reasoning_effort", effort, "temperature", "0.2", "top_p", "0.9");
+            Map<String, Object> request = buildToolRequest("gpt-6-luna", modelParameters, Map.of());
+
+            assertEquals(effort, request.get("reasoning_effort"));
+            assertFalse(effort, request.containsKey("temperature"));
+            assertFalse(effort, request.containsKey("top_p"));
+        }
+    }
+
+    @Test
+    public void testCreateConnector_Gpt6LunaDefaultUsesTheModelThatIsSent() {
+        // model_parameters can override the model, and the request carries the overriding value
+        Map<String, Object> toLuna = buildToolRequest("gpt-4o", Map.of("model", "gpt-6-luna"), Map.of());
+        assertEquals("gpt-6-luna", toLuna.get("model"));
+        assertEquals("none", toLuna.get("reasoning_effort"));
+
+        Map<String, Object> fromLuna = buildToolRequest("gpt-6-luna", Map.of("model", "gpt-4o"), Map.of());
+        assertEquals("gpt-4o", fromLuna.get("model"));
+        assertFalse(fromLuna.containsKey("reasoning_effort"));
+    }
+
+    @Test
+    public void testCreateConnector_OtherModelsGetNoDefaultReasoningEffort() {
+        // Some of these reject reasoning_effort "none", so the default must not reach them
+        for (String modelId : List.of("gpt-4o", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna-mini", "my-gpt-6-luna", "gpt-6-sol-mini")) {
+            Map<String, Object> request = buildToolRequest(modelId, null, Map.of());
+
+            assertFalse(modelId, request.containsKey("reasoning_effort"));
+            assertEquals(modelId, 1.0, request.get("temperature"));
+        }
+    }
+
+    /** The request sent for one tool, with executeParameters merged over the connector's own as at execute time. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> buildToolRequest(
+        String modelId,
+        Map<String, String> modelParameters,
+        Map<String, String> executeParameters
+    ) {
+        Connector connector = provider.createConnector(modelId, Map.of("openai_api_key", "test_key"), modelParameters);
+        Map<String, String> params = new HashMap<>(connector.getParameters());
+        params.putAll(executeParameters);
+        params.put("body", "{\"role\":\"user\",\"content\":\"hi\"}");
+        params.put("_tools", "{\"type\":\"function\",\"function\":{\"name\":\"ListIndexTool\"}}");
+        params.put("tool_configs", ", \"tools\": [${parameters._tools:-}], \"parallel_tool_calls\": false");
+        String payload = connector.createPayload(ConnectorAction.ActionType.PREDICT.name(), params);
+        connector.validatePayload(payload);
+        return StringUtils.gson.fromJson(payload, Map.class);
+    }
+
     /**
      * Builds the request payload through the connector itself, so the assertions run against what would be
      * sent to the provider. validatePayload is the same gate the remote inference path applies, and it
