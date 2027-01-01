@@ -407,6 +407,10 @@ public abstract class MLCommonsRestTestCase extends OpenSearchRestTestCase {
                 Map<String, Object> allActionStats = (Map<String, Object>) allAlgoStats.get(statKey);
                 String actionKey = actionName.name().toLowerCase(Locale.ROOT);
                 Map<String, Object> actionStats = (Map<String, Object>) allActionStats.get(actionKey);
+                // Another action of this algorithm, such as train, may have run before this one ever did.
+                if (actionStats == null) {
+                    continue;
+                }
 
                 String actionStatKey = MLActionLevelStat.ML_ACTION_FAILURE_COUNT.name().toLowerCase(Locale.ROOT);
                 if (actionStats.containsKey(actionStatKey)) {
