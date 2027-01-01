@@ -117,6 +117,12 @@ import com.google.common.collect.Sets;
 
 public class TestHelper {
 
+    /**
+     * OpenAI chat model used by tests that build OpenAI connectors. It is a reasoning model: send reasoning_effort none
+     * wherever temperature is set or function tools are called, and cap output with max_completion_tokens (max_tokens is rejected).
+     */
+    public static final String OPENAI_CHAT_MODEL = "gpt-6-luna";
+
     public static final Setting<Boolean> IS_ML_NODE_SETTING = Setting.boolSetting("node.ml", false, Setting.Property.NodeScope);
 
     public static final DiscoveryNodeRole ML_ROLE = new DiscoveryNodeRole("ml", "ml") {
@@ -359,7 +365,9 @@ public class TestHelper {
             + "        \"content_type\": \"application/json\",\n"
             + "        \"max_tokens\": 7,\n"
             + "        \"temperature\": 0,\n"
-            + "        \"model\": \"gpt-4o-mini\"\n"
+            + "        \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "    },\n"
             + "    \"credential\": {\n"
             + "        \"openAI_key\": \"xxxxxxxx\"\n"
@@ -372,7 +380,7 @@ public class TestHelper {
             + "            \"headers\": {\n"
             + "                \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
             + "            },\n"
-            + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}], \\\"max_tokens\\\": ${parameters.max_tokens}, \\\"temperature\\\": ${parameters.temperature} }\"\n"
+            + "            \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}], \\\"max_completion_tokens\\\": ${parameters.max_tokens}, \\\"temperature\\\": ${parameters.temperature}, \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
             + "        }\n"
             + "    ],\n"
             + "    \"access_mode\": \"public\"\n"

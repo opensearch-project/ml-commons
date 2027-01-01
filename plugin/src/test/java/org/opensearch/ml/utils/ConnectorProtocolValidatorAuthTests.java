@@ -100,7 +100,7 @@ public class ConnectorProtocolValidatorAuthTests extends OpenSearchTestCase {
     }
 
     private void validateAuth(String protocol, OAuth2AuthConfig authConfig) {
-        ConnectorProtocolValidator.validateAuth(protocol, authConfig, setting, state);
+        ConnectorProtocolValidator.validateAuth(protocol, authConfig, null, setting, state);
     }
 
     private String validateAuthFails(String protocol, OAuth2AuthConfig authConfig) {
@@ -108,7 +108,7 @@ public class ConnectorProtocolValidatorAuthTests extends OpenSearchTestCase {
     }
 
     private void afterUpdate(Connector stored, String protocol, OAuth2AuthConfig updated, Map<String, String> credential) {
-        ConnectorProtocolValidator.validateAuthAfterUpdate(stored, protocol, updated, credential, setting, state);
+        ConnectorProtocolValidator.validateAuthAfterUpdate(stored, protocol, updated, credential, null, setting, state);
     }
 
     private String afterUpdateFails(Connector stored, String protocol, OAuth2AuthConfig updated, Map<String, String> credential) {

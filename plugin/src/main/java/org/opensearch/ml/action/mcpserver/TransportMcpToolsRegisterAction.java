@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.bulk.BulkRequest;
@@ -31,6 +32,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.CommonValue;
@@ -92,7 +94,7 @@ public class TransportMcpToolsRegisterAction extends HandledTransportAction<Acti
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLMcpToolsRegisterNodesResponse> listener) {
         if (!mlFeatureEnabledSetting.isMcpServerEnabled()) {
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         MLMcpToolsRegisterNodesRequest registerNodesRequest = (MLMcpToolsRegisterNodesRequest) request;

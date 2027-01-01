@@ -6,7 +6,9 @@
 package org.opensearch.ml.action.mcpserver;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -14,6 +16,7 @@ import static org.opensearch.ml.common.CommonValue.ERROR_CODE_FIELD;
 import static org.opensearch.ml.common.CommonValue.JSON_RPC_INTERNAL_ERROR;
 import static org.opensearch.ml.common.CommonValue.JSON_RPC_PARSE_ERROR;
 import static org.opensearch.ml.common.CommonValue.MESSAGE_FIELD;
+import static org.opensearch.ml.common.utils.StringUtils.gson;
 
 import java.util.List;
 import java.util.Map;
@@ -24,13 +27,17 @@ import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchException;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
+import org.opensearch.ml.common.spi.tools.Tool;
 import org.opensearch.ml.common.transport.mcpserver.requests.register.McpToolRegisterInput;
 import org.opensearch.ml.common.transport.mcpserver.requests.server.MLMcpServerRequest;
 import org.opensearch.ml.common.transport.mcpserver.responses.server.MLMcpServerResponse;
+import org.opensearch.ml.rest.mcpserver.ToolFactoryWrapper;
 import org.opensearch.tasks.Task;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.transport.TransportService;
+import org.opensearch.transport.client.Client;
 
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures;
@@ -80,7 +87,7 @@ public class TransportMcpServerActionTests extends OpenSearchTestCase {
 
         action.doExecute(task, request, listener);
 
-        verify(listener).onFailure(any(OpenSearchException.class));
+        verify(listener).onFailure(argThat(e -> e instanceof OpenSearchException && ((OpenSearchException) e).status() == RestStatus.FORBIDDEN));
         verify(mcpToolsHelper, never()).searchAllTools(any());
     }
 
@@ -161,6 +168,69 @@ public class TransportMcpServerActionTests extends OpenSearchTestCase {
         assertTrue(response.getMcpResponse().contains("GoodTool"));
         assertFalse(response.getMcpResponse().contains("BadTool"));
         assertNull(response.getError());
+    }
+
+    public void test_doExecute_toolsCallFailure_returnsIsErrorResult() {
+        when(mlFeatureEnabledSetting.isMcpServerEnabled()).thenReturn(true);
+        McpToolRegisterInput failing = new McpToolRegisterInput("FailingTool", "ListIndexTool", "desc", Map.of(), Map.of(), null, null);
+        mockTools(List.of(failing));
+        // Build the spec with the real helper so the test covers how a tool failure is turned into a result.
+        McpStatelessServerFeatures.AsyncToolSpecification spec = realSpecForFailingTool(failing, "no permissions for [x]");
+        when(mcpToolsHelper.createToolSpecification(failing)).thenReturn(spec);
+        MLMcpServerRequest request = new MLMcpServerRequest(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"FailingTool\",\"arguments\":{}}}"
+        );
+
+        action.doExecute(task, request, listener);
+
+        ArgumentCaptor<MLMcpServerResponse> responseCaptor = ArgumentCaptor.forClass(MLMcpServerResponse.class);
+        verify(listener).onResponse(responseCaptor.capture());
+        MLMcpServerResponse response = responseCaptor.getValue();
+        assertNull(response.getError());
+        String body = response.getMcpResponse();
+        assertTrue(body, body.contains("\"isError\":true"));
+        assertTrue(body, body.contains("no permissions for [x]"));
+        assertFalse(body, body.contains("\"error\""));
+    }
+
+    @SuppressWarnings("unchecked")
+    public void test_doExecute_toolsCallUnknownTool_returnsJsonRpcError() {
+        when(mlFeatureEnabledSetting.isMcpServerEnabled()).thenReturn(true);
+        McpToolRegisterInput known = new McpToolRegisterInput("KnownTool", "ListIndexTool", "desc", Map.of(), Map.of(), null, null);
+        mockTools(List.of(known));
+        when(mcpToolsHelper.createToolSpecification(known)).thenReturn(toolSpec("KnownTool"));
+        MLMcpServerRequest request = new MLMcpServerRequest(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"MissingTool\",\"arguments\":{}}}"
+        );
+
+        action.doExecute(task, request, listener);
+
+        ArgumentCaptor<MLMcpServerResponse> responseCaptor = ArgumentCaptor.forClass(MLMcpServerResponse.class);
+        verify(listener).onResponse(responseCaptor.capture());
+        MLMcpServerResponse response = responseCaptor.getValue();
+        String body = response.getMcpResponse();
+        assertNull(response.getError());
+        assertNotNull(body);
+        Map<String, Object> json = gson.fromJson(body, Map.class);
+        assertFalse(body, json.containsKey("result"));
+        Map<String, Object> error = (Map<String, Object>) json.get("error");
+        assertNotNull(body, error);
+        assertNotNull(body, error.get("code"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private McpStatelessServerFeatures.AsyncToolSpecification realSpecForFailingTool(McpToolRegisterInput input, String message) {
+        Tool failingTool = mock(Tool.class);
+        doAnswer(inv -> {
+            ActionListener<Object> l = inv.getArgument(1);
+            l.onFailure(new RuntimeException(message));
+            return null;
+        }).when(failingTool).run(any(), any());
+        Tool.Factory<Tool> factory = mock(Tool.Factory.class);
+        when(factory.create(any())).thenReturn(failingTool);
+        ToolFactoryWrapper wrapper = mock(ToolFactoryWrapper.class);
+        when(wrapper.getToolsFactories()).thenReturn(Map.of(input.getType(), factory));
+        return new McpToolsHelper(mock(Client.class), wrapper).createToolSpecification(input);
     }
 
     private McpStatelessServerFeatures.AsyncToolSpecification toolSpec(String name) {

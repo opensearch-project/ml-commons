@@ -23,6 +23,24 @@ default includes `https://oauth2.googleapis.com/token`. For service-account and 
 alike, `client_config.skip_ssl_verification` is not accepted together with authentication and an
 action may not declare its own `Authorization` header.
 
+## Available models
+
+| Model                 | Model ID                | Locations            | Notes                                                |
+|-----------------------|-------------------------|----------------------|------------------------------------------------------|
+| Gemini 4 Carbon       | `gemini-4-carbon`       | `global`, `us`, `eu` | Strongest reasoning model, verified enterprises only |
+| Gemini 4 Neon         | `gemini-4-neon`         | `global`, `us`, `eu` | Frontier-level and fast, verified enterprises only   |
+| Gemini 4 Hydrogen     | `gemini-4-hydrogen`     | `global`, `us`, `eu` | Fast and efficient                                   |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | `global`, `us`, `eu` | Lowest cost                                          |
+
+The examples below use Gemini 4 Hydrogen in the `global` location. To use another model, set
+`model` to its model ID. These models don't run in single Regions such as `us-central1`.
+
+The `global` location uses the host `aiplatform.googleapis.com`, which has no Region prefix. For a
+model that runs in a single Region, set `location` to that Region and change the host in the action
+`url` to `${parameters.location}-aiplatform.googleapis.com`.
+
+See [Gemini models](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models) for the locations of each model.
+
 ## 1. Enable the connector and check trusted endpoints
 
 The `google_cloud` connector is opt-in, and creating it fails with `403` until it is enabled. From
@@ -72,8 +90,8 @@ POST /_plugins/_ml/connectors/_create
     "protocol": "google_cloud",
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash",
+        "location": "global",
+        "model": "gemini-4-hydrogen",
         "scopes": "https://www.googleapis.com/auth/cloud-platform"
     },
     "credential": {
@@ -85,11 +103,11 @@ POST /_plugins/_ml/connectors/_create
         {
             "action_type": "predict",
             "method": "POST",
-            "url": "https://${parameters.location}-aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
+            "url": "https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
             "headers": {
                 "Content-Type": "application/json"
             },
-            "request_body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
+            "request_body": "{\"systemInstruction\":{\"parts\":[{\"text\":\"${parameters.system_prompt:-You are a helpful assistant.}\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
         }
     ]
 }
@@ -103,8 +121,8 @@ Only the `credential` and `parameters` blocks differ; leave `credential` empty a
 ```json
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash",
+        "location": "global",
+        "model": "gemini-4-hydrogen",
         "auth_mode": "adc",
         "scopes": "https://www.googleapis.com/auth/cloud-platform"
     },
@@ -114,6 +132,23 @@ Only the `credential` and `parameters` blocks differ; leave `credential` empty a
 **ADC mode.** ADC uses the application default credentials present on the OpenSearch nodes and is
 expressed only with the `protocol: google_cloud` form and `auth_mode: adc`; it has no `auth_config`
 form.
+
+ADC also needs `plugins.ml_commons.connector.vertexai_adc_enabled`, which is off by default, on top of
+`plugins.ml_commons.connector.vertexai_enabled`. ADC mints tokens for the node's own identity, so it is
+turned on separately by whoever manages the cluster settings:
+
+```json
+PUT /_cluster/settings
+{
+    "persistent": {
+        "plugins.ml_commons.connector.vertexai_adc_enabled": true
+    }
+}
+```
+
+While it is off, creating an ADC connector, or updating a connector to `auth_mode: adc`, fails with
+`403`, and an existing ADC connector fails with `403` on every request. A service-account connector
+does not need it.
 
 Sample response:
 
@@ -154,10 +189,13 @@ POST /_plugins/_ml/models/<MODEL_ID>/_deploy
 
 ## 6. Test inference
 
+The optional `system_prompt` parameter sets the system instruction. It defaults to `You are a helpful assistant.`
+
 ```json
 POST /_plugins/_ml/models/<MODEL_ID>/_predict
 {
     "parameters": {
+        "system_prompt": "Answer in one sentence.",
         "prompt": "Hello from Vertex AI!"
     }
 }
@@ -216,8 +254,8 @@ POST /_plugins/_ml/connectors/_create
     },
     "parameters": {
         "project_id": "<YOUR_PROJECT_ID>",
-        "location": "us-central1",
-        "model": "gemini-2.5-flash"
+        "location": "global",
+        "model": "gemini-4-hydrogen"
     },
     "credential": {
         "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
@@ -226,11 +264,11 @@ POST /_plugins/_ml/connectors/_create
         {
             "action_type": "predict",
             "method": "POST",
-            "url": "https://${parameters.location}-aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
+            "url": "https://aiplatform.googleapis.com/v1/projects/${parameters.project_id}/locations/${parameters.location}/publishers/google/models/${parameters.model}:generateContent",
             "headers": {
                 "Content-Type": "application/json"
             },
-            "request_body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
+            "request_body": "{\"systemInstruction\":{\"parts\":[{\"text\":\"${parameters.system_prompt:-You are a helpful assistant.}\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"${parameters.prompt}\"}]}]}"
         }
     ]
 }
@@ -244,8 +282,9 @@ The key must be an unencrypted PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`), the f
 `additional_claims`, not as a `parameters.scopes` entry. The assertion carries no `sub` claim unless
 `subject` is set.
 
-`project_id`, `location` and `model` are stored on the connector: the host of the action URL comes
-from `location`, so it must be stored on the connector and cannot be changed per request. The create
+`project_id`, `location` and `model` are stored on the connector. If the host of the action URL comes
+from `location`, as it does for a single Region, `location` must be stored on the connector and cannot
+be changed per request. The create
 request is also rejected when an action URL does not use `https`, when an action defines its own
 `Authorization` header, or when `client_config.skip_ssl_verification` is set.
 

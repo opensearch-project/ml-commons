@@ -1,5 +1,7 @@
 ### Cohere Chat Connector Blueprint:
 
+> **Note:** This blueprint suggests the `command` model, which Cohere lists as deprecated since September 15, 2025. For a current model, such as Command A+, use the [Cohere Chat v2 blueprint](cohere_connector_chat_v2_blueprint.md).
+
 This blueprint will show you how to connect a Cohere chat model to your Opensearch cluster. You will require a Cohere API key to create a connector.
 
 It is suggested to use the default `command` model for using Chat. Cohere's Chat endpoint also features Retrievel Augmented Generation (or RAG) parameters, by adding `connectors` or `documents` in your request body, in addition to allowing you to pass a `conversation_id` to provide context to Cohere's model. 

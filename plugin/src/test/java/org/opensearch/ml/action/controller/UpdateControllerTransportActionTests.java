@@ -180,10 +180,10 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
         updateControllerRequest = MLUpdateControllerRequest.builder().updateControllerInput(updatedController).build();
 
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onResponse(true);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         doAnswer(invocation -> {
             ActionListener<MLModel> listener = invocation.getArgument(3);
@@ -243,6 +243,23 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
+    public void testUpdateControllerWithUnitOnly_StoredValidLimit_Succeeds() {
+        // A unit-only update merges into a stored valid limit, so the check must not reject it
+        controller.getUserRateLimiter().put("existingUser", MLRateLimiter.builder().limit("1").unit(TimeUnit.SECONDS).build());
+        MLController unitOnly = MLController
+            .builder()
+            .modelId("testModelId")
+            .userRateLimiter(new HashMap<>(Map.of("existingUser", MLRateLimiter.builder().unit(TimeUnit.MINUTES).build())))
+            .build();
+
+        updateControllerTransportAction
+            .doExecute(null, MLUpdateControllerRequest.builder().updateControllerInput(unitOnly).build(), actionListener);
+
+        verify(client).update(any(), any());
+        verify(actionListener).onResponse(updateResponse);
+    }
+
+    @Test
     public void testUpdateControllerOfAnotherUser_StoredZeroLimit_Succeeds() {
         controller.getUserRateLimiter().put("legacyUser", MLRateLimiter.builder().limit("0").build());
 
@@ -273,10 +290,10 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
     @Test
     public void testUpdateControllerWithModelAccessControlNoPermission() {
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -298,10 +315,10 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
             return null;
         }).when(mlModelManager).getModel(anyString(), isNull(), any(String[].class), Mockito.isA(ActionListener.class));
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -315,10 +332,10 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
     @Test
     public void testUpdateControllerWithModelAccessControlOtherException() {
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onFailure(new RuntimeException("Exception occurred. Please check log for more details."));
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -337,10 +354,10 @@ public class UpdateControllerTransportActionTests extends OpenSearchTestCase {
             return null;
         }).when(mlModelManager).getModel(anyString(), isNull(), any(String[].class), Mockito.isA(ActionListener.class));
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onFailure(new RuntimeException("Permission denied: Unable to create the model controller for the model. Details: "));
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         updateControllerTransportAction.doExecute(null, updateControllerRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);

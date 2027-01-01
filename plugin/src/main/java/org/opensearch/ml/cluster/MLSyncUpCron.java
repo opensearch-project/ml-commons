@@ -463,9 +463,11 @@ public class MLSyncUpCron implements Runnable {
         Set<String> pendingRedeploy
     ) {
         Set<String> deployModelTaskNodes = deployingModels.get(modelId);
-        if (deployModelTaskNodes != null && !deployModelTaskNodes.isEmpty() && state != MLModelState.DEPLOYING) {
-            // If some node/nodes are deploying the model and model state is not DEPLOYING, then set model state as DEPLOYING.
-            return MLModelState.DEPLOYING;
+        if (deployModelTaskNodes != null && !deployModelTaskNodes.isEmpty()) {
+            // While some node/nodes are still running a deploy task for the model, the model is DEPLOYING whatever its
+            // current state. The grace time and worker node checks below must not apply, as a deploy can outlast the
+            // grace time without refreshing the model's last update time.
+            return state == MLModelState.DEPLOYING ? null : MLModelState.DEPLOYING;
         }
         int currentWorkerNodeCount = modelWorkerNodes.containsKey(modelId) ? modelWorkerNodes.get(modelId).size() : 0;
         long now = Instant.now().toEpochMilli();

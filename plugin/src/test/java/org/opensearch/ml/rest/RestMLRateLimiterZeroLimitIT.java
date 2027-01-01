@@ -82,10 +82,11 @@ public class RestMLRateLimiterZeroLimitIT extends MLCommonsRestTestCase {
 
     public void testUpdateModelWithUnitOnly_StoredZeroLimit_IsRejected() throws IOException, InterruptedException {
         String modelId = registerRemoteModel(CONNECTOR, "zero-limit-legacy-model", false);
-        // A model saved with a zero limit before limits were checked.
+        // A model saved with a zero limit before limits were checked. The admin client can write the system index even with
+        // system index protection on.
         TestHelper
             .makeRequest(
-                client(),
+                adminClient(),
                 "POST",
                 "/.plugins-ml-model/_update/" + modelId + "?refresh=true",
                 null,
@@ -115,7 +116,7 @@ public class RestMLRateLimiterZeroLimitIT extends MLCommonsRestTestCase {
         // A user saved with a zero limit before limits were checked.
         TestHelper
             .makeRequest(
-                client(),
+                adminClient(),
                 "PUT",
                 "/.plugins-ml-controller/_doc/" + modelId + "?refresh=true",
                 null,
@@ -142,7 +143,7 @@ public class RestMLRateLimiterZeroLimitIT extends MLCommonsRestTestCase {
     }
 
     private Map<String, Object> storedSource(String path) throws IOException {
-        Response response = TestHelper.makeRequest(client(), "GET", path, null, "", null);
+        Response response = TestHelper.makeRequest(adminClient(), "GET", path, null, "", null);
         return (Map<String, Object>) parseResponseToMap(response).get("_source");
     }
 

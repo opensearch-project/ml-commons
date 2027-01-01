@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.util.Locale;
 
@@ -91,7 +93,7 @@ public class RestMLConnectorReferenceGuardIT extends MLCommonsRestTestCase {
                       "protocol": "http",
                       "parameters": {
                         "endpoint": "api.openai.com",
-                        "model": "gpt-4o-mini"
+                        "model": "%s"
                       },
                       "credential": {
                         "openAI_key": "placeholder-not-used-by-this-test"
@@ -106,7 +108,8 @@ public class RestMLConnectorReferenceGuardIT extends MLCommonsRestTestCase {
                       ]
                     }
                     """,
-                connectorId
+                connectorId,
+                OPENAI_CHAT_MODEL
             );
     }
 }

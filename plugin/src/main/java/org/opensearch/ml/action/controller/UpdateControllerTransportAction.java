@@ -106,8 +106,9 @@ public class UpdateControllerTransportAction extends HandledTransportAction<Acti
                 Boolean isHidden = mlModel.getIsHidden();
                 if (functionName == TEXT_EMBEDDING || functionName == REMOTE) {
                     modelAccessControlHelper
-                        .validateModelGroupAccess(
+                        .validateModelAccess(
                             user,
+                            modelId,
                             mlModel.getModelGroupId(),
                             MLUpdateControllerAction.NAME,
                             client,
@@ -120,6 +121,8 @@ public class UpdateControllerTransportAction extends HandledTransportAction<Acti
                                         // The request's own limits were checked when it was parsed, but a partial update keeps
                                         // a user's stored limit: one saved as zero before that check would get it back.
                                         // Only the users in this update are checked, so other stored users don't block it.
+                                        // Keep this try/catch: if the exception reached the failure branch of wrap below, it
+                                        // would be rewritten to the "controller hasn't been created" conflict message.
                                         try {
                                             if (updateControllerInput.getUserRateLimiter() != null) {
                                                 updateControllerInput.getUserRateLimiter().keySet().forEach(updatedUser -> {

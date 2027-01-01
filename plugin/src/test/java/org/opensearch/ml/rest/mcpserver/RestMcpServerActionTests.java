@@ -122,6 +122,7 @@ public class RestMcpServerActionTests extends OpenSearchTestCase {
             fail("Expected OpenSearchException to be thrown");
         } catch (OpenSearchException e) {
             assertTrue(e.getMessage().contains("The MCP server is not enabled"));
+            assertEquals(RestStatus.FORBIDDEN, e.status());
         }
     }
 
@@ -139,6 +140,7 @@ public class RestMcpServerActionTests extends OpenSearchTestCase {
             fail("Expected OpenSearchException to be thrown");
         } catch (OpenSearchException e) {
             assertTrue(e.getMessage().contains("The MCP server is not enabled"));
+            assertEquals(RestStatus.FORBIDDEN, e.status());
         }
     }
 

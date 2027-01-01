@@ -5,6 +5,7 @@
 
 package org.opensearch.ml.engine.algorithms.remote.oauth2;
 
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 
 import java.util.List;
@@ -22,7 +23,8 @@ import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
  * The authorization of a {@code google_cloud} connector. A legacy connector, which stores no {@code auth_config}, runs
  * under {@code plugins.ml_commons.connector.vertexai_enabled} alone, read live before every token request and hand-out:
  * its service account through the shared token engine, its application default credentials through the Google auth
- * library. A connector with an explicit {@code auth_config} runs under that setting and
+ * library, which also need {@code plugins.ml_commons.connector.vertexai_adc_enabled}, since they are the node's own
+ * identity. A connector with an explicit {@code auth_config} runs under that setting and
  * {@code plugins.ml_commons.connector.auth_enabled}, as the write checks required both.
  */
 final class GoogleLegacyAuthorization {
@@ -59,7 +61,9 @@ final class GoogleLegacyAuthorization {
                     settings.getTrustedOAuth2TokenEndpoints(),
                     settings.getOAuth2ExtensionGrants()
                 );
-            provider = new GoogleAdcAuthorizationProvider(List.of(connector.getScopes()), vertexAi);
+            // The node's own identity: also under connector.vertexai_adc_enabled, named after the protocol's setting.
+            Gate adc = Gate.of(settings::isVertexAIAdcEnabled, ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE);
+            provider = new GoogleAdcAuthorizationProvider(List.of(connector.getScopes()), Gate.both(vertexAi, adc));
         } else {
             Gate gate = connector.getAuthConfig() == null
                 ? vertexAi
