@@ -196,6 +196,55 @@ Replace `<MODEL_ID>` with your deployed model ID.
 }
 ```
 
+## Japanese Semantic Highlighter Model
+
+For Japanese text, use [opensearch-project/opensearch-semantic-highlighter-ja-v1](https://huggingface.co/opensearch-project/opensearch-semantic-highlighter-ja-v1). Deploy it to SageMaker with the [deployment script in opensearch-py-ml](https://github.com/opensearch-project/opensearch-py-ml/tree/main/docs/source/examples/common):
+
+```bash
+python3 deploy.py --model opensearch-semantic-highlighter-ja
+```
+
+The connector, model group and model registration are the same as in steps 1 to 3. Use the endpoint name that the script prints as `{your-endpoint-name}`.
+
+Single document request:
+
+```json
+POST /_plugins/_ml/models/<MODEL_ID>/_predict
+{
+  "parameters": {
+    "question": "返品はいつまで申請できますか。",
+    "context": "当サイトの返品ポリシーは商品の種類と状態ごとに定められています。初期不良品については、商品到着日から14日以内にカスタマーサポートへ連絡してください。サイズや色の選択間違いなど、お客様都合の返品は、未使用品に限り商品到着日の翌日から30日以内に申請してください。セール品はお客様都合の返品の対象外です。"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "inference_results": [
+    {
+      "output": [
+        {
+          "name": "response",
+          "dataAsMap": {
+            "highlights": [
+              {
+                "start": 75,
+                "end": 131
+              }
+            ]
+          }
+        }
+      ],
+      "status_code": 200
+    }
+  ]
+}
+```
+
+The highlighted span is "サイズや色の選択間違いなど、お客様都合の返品は、未使用品に限り商品到着日の翌日から30日以内に申請してください。". Batch inference (OpenSearch 3.3+) uses the same `inputs` format as step 5.
+
 ## References
 - [Deploying OpenSearch Sentence Highlighter Model To AWS SageMaker Guide](https://github.com/opensearch-project/opensearch-py-ml/tree/main/docs/source/examples/semantic_highlighting)
 - [Using OpenSearch Semantic Highlighting Guide](https://docs.opensearch.org/latest/tutorials/vector-search/semantic-highlighting-tutorial/)
