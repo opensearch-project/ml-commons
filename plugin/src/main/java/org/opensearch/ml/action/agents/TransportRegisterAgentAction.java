@@ -91,10 +91,22 @@ public class TransportRegisterAgentAction extends HandledTransportAction<ActionR
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<MLRegisterAgentResponse> listener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<MLRegisterAgentResponse> responseListener) {
         User user = RestActionUtils.getUserContext(client);// TODO: check access
         MLRegisterAgentRequest registerAgentRequest = MLRegisterAgentRequest.fromActionRequest(request);
         MLAgent mlAgent = registerAgentRequest.getMlAgent();
+        ActionListener<MLRegisterAgentResponse> listener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Agent "
+                    + response.getAgentId()
+                    + " created ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(mlAgent)
+                    + ")",
+                responseListener
+            );
 
         MLResourceIdUtils.validateCustomDocumentId(mlAgent.getAgentId(), "agent id");
 

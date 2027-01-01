@@ -141,10 +141,17 @@ public class DeleteModelTransportAction extends HandledTransportAction<ActionReq
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> actionListener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> listener) {
         MLModelDeleteRequest mlModelDeleteRequest = MLModelDeleteRequest.fromActionRequest(request);
         String modelId = mlModelDeleteRequest.getModelId();
         String tenantId = mlModelDeleteRequest.getTenantId();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<DeleteResponse> actionListener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Model " + modelId + " deleted: " + response.getResult() + " (" + RestActionUtils.actorForLog(user) + ")",
+                listener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;
         }
@@ -157,7 +164,6 @@ public class DeleteModelTransportAction extends HandledTransportAction<ActionReq
             .tenantId(tenantId)
             .fetchSourceContext(fetchSourceContext)
             .build();
-        User user = RestActionUtils.getUserContext(client);
         boolean isSuperAdmin = isSuperAdminUserWrapper(clusterService, client);
 
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {

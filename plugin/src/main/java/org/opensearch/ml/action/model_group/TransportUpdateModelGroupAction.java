@@ -102,15 +102,29 @@ public class TransportUpdateModelGroupAction extends HandledTransportAction<Acti
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<MLUpdateModelGroupResponse> listener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<MLUpdateModelGroupResponse> responseListener) {
         MLUpdateModelGroupRequest updateModelGroupRequest = MLUpdateModelGroupRequest.fromActionRequest(request);
         MLUpdateModelGroupInput updateModelGroupInput = updateModelGroupRequest.getUpdateModelGroupInput();
         String modelGroupId = updateModelGroupInput.getModelGroupID();
         String tenantId = updateModelGroupInput.getTenantId();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<MLUpdateModelGroupResponse> listener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Model group "
+                    + modelGroupId
+                    + " updated: "
+                    + response.getStatus()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(updateModelGroupInput)
+                    + ")",
+                responseListener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, listener)) {
             return;
         }
-        User user = RestActionUtils.getUserContext(client);
         FetchSourceContext fetchSourceContext = new FetchSourceContext(true, Strings.EMPTY_ARRAY, Strings.EMPTY_ARRAY);
         GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
             .builder()

@@ -21,6 +21,7 @@ import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.json.JsonXContent;
+import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.rest.RestStatus;
@@ -78,11 +79,26 @@ public class UpdateAgentTransportAction extends HandledTransportAction<ActionReq
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> actionListener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> listener) {
         MLAgentUpdateRequest mlAgentUpdateRequest = MLAgentUpdateRequest.fromActionRequest(request);
         MLAgentUpdateInput mlAgentUpdateInput = mlAgentUpdateRequest.getMlAgentUpdateInput();
         String agentId = mlAgentUpdateInput.getAgentId();
         String tenantId = mlAgentUpdateInput.getTenantId();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<UpdateResponse> actionListener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Agent "
+                    + agentId
+                    + " updated: "
+                    + response.getResult()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(mlAgentUpdateInput)
+                    + ")",
+                listener
+            );
 
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;

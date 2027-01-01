@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
 
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
@@ -36,11 +38,18 @@ import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.Nullable;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.common.xcontent.XContentHelper;
+import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.commons.ConfigConstants;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.core.xcontent.ToXContent;
+import org.opensearch.core.xcontent.ToXContentObject;
+import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.connector.ConnectorAction.ActionType;
@@ -231,6 +240,56 @@ public class RestActionUtils {
         String userStr = client.threadPool().getThreadContext().getTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT);
         logger.debug("Current user is " + userStr);
         return User.parse(userStr);
+    }
+
+    /**
+     * The caller of a write for its log line: {@code user=<name>} when the request carries a user, {@code user=n/a}
+     * when it does not (security disabled, or an internal caller). Only the name: roles and tenants stay out of the log.
+     */
+    public static String actorForLog(User user) {
+        return "user=" + (user == null || Strings.isNullOrEmpty(user.getName()) ? "n/a" : user.getName());
+    }
+
+    /**
+     * The names of the top-level fields {@code input} carries, sorted, as {@code fields=[a, b]}. Only the names: the
+     * values of a write request can hold credentials, model contents or prompts, which never belong in a log.
+     */
+    public static String fieldNamesForLog(ToXContentObject input) {
+        if (input == null) {
+            return "fields=[]";
+        }
+        try (XContentBuilder builder = XContentFactory.jsonBuilder()) {
+            input.toXContent(builder, ToXContent.EMPTY_PARAMS);
+            return "fields="
+                + new TreeSet<>(XContentHelper.convertToMap(BytesReference.bytes(builder), false, XContentType.JSON).v2().keySet());
+        } catch (Exception e) {
+            logger.debug("Could not list the fields of a write request for its log line", e);
+            return "fields=n/a";
+        }
+    }
+
+    /**
+     * {@code listener} with one INFO line on {@code logger} before a response is passed on: the attribution of a write
+     * (what was written, by whom, with which fields; see {@link #actorForLog} and {@link #fieldNamesForLog}). Writing
+     * the line never fails the write.
+     */
+    public static <T> ActionListener<T> logOnSuccess(Logger logger, Function<T, String> message, ActionListener<T> listener) {
+        return new ActionListener<>() {
+            @Override
+            public void onResponse(T response) {
+                try {
+                    logger.info(message.apply(response));
+                } catch (RuntimeException e) {
+                    logger.debug("Could not write the log line of a write", e);
+                }
+                listener.onResponse(response);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                listener.onFailure(e);
+            }
+        };
     }
 
     // TODO: Integration test needs to be added (MUST)

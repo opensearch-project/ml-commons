@@ -270,10 +270,13 @@ public class DeleteConnectorTransportActionTests extends OpenSearchTestCase {
     public void testDeleteConnector_SearchException() {
         when(client.threadPool()).thenThrow(new RuntimeException("Thread Context Error!"));
 
-        deleteConnectorTransportAction.doExecute(null, mlConnectorDeleteRequest, actionListener);
-        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(RuntimeException.class);
-        verify(actionListener).onFailure(argumentCaptor.capture());
-        assertEquals("Thread Context Error!", argumentCaptor.getValue().getMessage());
+        // The caller is read from the thread context before anything else, so the failure leaves doExecute itself;
+        // TransportAction passes an exception thrown there to the listener.
+        RuntimeException e = expectThrows(
+            RuntimeException.class,
+            () -> deleteConnectorTransportAction.doExecute(null, mlConnectorDeleteRequest, actionListener)
+        );
+        assertEquals("Thread Context Error!", e.getMessage());
     }
 
     public void testDeleteConnector_ResourceNotFoundException() throws InterruptedException {

@@ -67,6 +67,7 @@ import org.opensearch.ml.engine.MLEngine;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.utils.TestLogCapture;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.PutDataObjectResponse;
 import org.opensearch.remote.metadata.client.SdkClient;
@@ -1329,4 +1330,36 @@ public class TransportCreateConnectorActionTests extends OpenSearchTestCase {
         }
     }
 
+    public void test_execute_logsTheCallerAndTheFieldNamesOfTheNewConnector_butNoValue() {
+        ThreadContext context = new ThreadContext(Settings.EMPTY);
+        context.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, "alice|backend_role|all_access");
+        when(threadPool.getThreadContext()).thenReturn(context);
+        when(connectorAccessControlHelper.accessControlNotEnabled(any(User.class))).thenReturn(true);
+        input.setAddAllBackendRoles(null);
+        input.setBackendRoles(null);
+        doAnswer(invocation -> {
+            ActionListener<Boolean> listener = invocation.getArgument(0);
+            listener.onResponse(true);
+            return null;
+        }).when(mlIndicesHandler).initMLConnectorIndex(isA(ActionListener.class));
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onResponse(indexResponse);
+            return null;
+        }).when(client).index(any(IndexRequest.class), isA(ActionListener.class));
+
+        try (TestLogCapture log = TestLogCapture.infoOf(TransportCreateConnectorAction.class)) {
+            action.doExecute(task, request, actionListener);
+            String attribution = log.lines
+                .stream()
+                .filter(line -> line.startsWith("Connector " + CONNECTOR_ID + " created (user=alice, fields=["))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no attribution line in " + log.lines));
+            // The field names of the request, not its values: the credential and the endpoint parameter stay out.
+            assertTrue(attribution, attribution.contains("credential") && attribution.contains("parameters"));
+            assertFalse(log.lines.toString(), log.lines.toString().contains("mockSecret"));
+            assertFalse(log.lines.toString(), log.lines.toString().contains("api.openai.com"));
+        }
+        verify(actionListener).onResponse(any(MLCreateConnectorResponse.class));
+    }
 }
