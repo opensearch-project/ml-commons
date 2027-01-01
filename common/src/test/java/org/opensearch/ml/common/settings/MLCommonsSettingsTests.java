@@ -611,4 +611,26 @@ public class MLCommonsSettingsTests {
             .get(Settings.builder().put(MLCommonsSettings.ML_COMMONS_DYNAMIC_BATCHING_MEMORY_MIN.getKey(), "32mb").build());
         assertEquals(new ByteSizeValue(32L, ByteSizeUnit.MB), floor);
     }
+
+    @Test
+    public void testValidateRegexSafety_repeatedGroupWithAlternatives_throwsException() {
+        String key = MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.getKey();
+        for (String regex : List.of("(a|a)+b", "^https://(?:ab|a)+\\.example\\.com/.*$", "^https://(www\\.|api\\.)*example\\.com/.*$")) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX
+                    .get(Settings.builder().putList(key, List.of(regex)).build())
+            );
+            String detail = e.getMessage() + (e.getCause() == null ? "" : " " + e.getCause().getMessage());
+            assertTrue(detail, detail.contains("repeats a group with alternatives"));
+        }
+        // A group with alternatives that is not repeated, or repeated at most once, is left alone.
+        MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX
+            .get(
+                Settings
+                    .builder()
+                    .putList(key, List.of("^https://(api|beta)\\.example\\.com(?::\\d+)?/.*$", "^https://(a|b)?x\\.example\\.com/.*$"))
+                    .build()
+            );
+    }
 }

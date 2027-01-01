@@ -10,6 +10,8 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRU
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.opensearch.ml.common.connector.TrustedEndpointMatcher;
+
 /** The trusted token endpoint patterns at one point in time. A token URL is trusted when its canonical form fully matches one. */
 public final class TokenEndpointAllowlist {
     public static final String NOT_ALLOWED_MESSAGE = "auth_config.token_url does not match "
@@ -24,6 +26,7 @@ public final class TokenEndpointAllowlist {
 
     /** @param canonicalTokenUrl a URL in the form {@link OAuth2AuthConfig#canonicalTokenUrl} returns */
     public boolean matches(String canonicalTokenUrl) {
-        return patterns.stream().anyMatch(pattern -> pattern.matcher(canonicalTokenUrl).matches());
+        // Bounded like the endpoint allowlists: a pattern that backtracks is cut off instead of holding the thread.
+        return patterns.stream().anyMatch(pattern -> TrustedEndpointMatcher.matches(pattern, canonicalTokenUrl));
     }
 }

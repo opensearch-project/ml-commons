@@ -355,6 +355,12 @@ public interface Connector extends ToXContentObject, Writeable {
         return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
     }
 
+    /**
+     * The longest URL a connector sends to or requests a token from. Far above any real endpoint, it bounds the work of
+     * parsing and matching a URL a request parameter has grown.
+     */
+    int MAX_RESOLVED_URL_LENGTH = 8192;
+
     default URI validateResolvedEndpoint(String resolvedUrl, List<String> urlRegexes) {
         if (urlRegexes == null || urlRegexes.isEmpty()) {
             throw new IllegalArgumentException(
@@ -363,6 +369,10 @@ public interface Connector extends ToXContentObject, Writeable {
         }
         if (resolvedUrl == null) {
             throw new IllegalArgumentException("Resolved connector URL is null");
+        }
+        if (resolvedUrl.length() > MAX_RESOLVED_URL_LENGTH) {
+            logRejectedUrl(resolvedUrl);
+            throw new IllegalArgumentException("Connector URL is longer than " + MAX_RESOLVED_URL_LENGTH + " characters");
         }
         if (resolvedUrl.contains("${")) {
             logRejectedUrl(resolvedUrl);
