@@ -296,6 +296,46 @@ public class AuthConfigValidatorTests {
     }
 
     @Test
+    public void jwtAudience_mustBeOnTheOriginOfALiteralTokenUrl() {
+        Set<String> keys = Set.of(PRIVATE_KEY_KEY);
+        // The assertion is a credential for its audience, so the block may only name the token endpoint's origin.
+        assertEquals(
+            JwtSpec.AUDIENCE_ORIGIN_MESSAGE,
+            fails(http(jwtBearerBuilder().jwt(jwtBuilder().audience("https://api.example").build()).build()), keys)
+        );
+        assertEquals(
+            JwtSpec.AUDIENCE_ORIGIN_MESSAGE,
+            fails(http(jwtBearerBuilder().jwt(jwtBuilder().audience("urn:example:audience").build()).build()), keys)
+        );
+        assertEquals(
+            JwtSpec.AUDIENCE_ORIGIN_MESSAGE,
+            fails(http(jwtBearerBuilder().jwt(jwtBuilder().audience("https://oauth2.googleapis.com:8443/").build()).build()), keys)
+        );
+        // Any path on that origin, and the default port written out, are the same origin.
+        validate(
+            http(jwtBearerBuilder().jwt(jwtBuilder().audience("https://oauth2.googleapis.com/").build()).build()),
+            keys,
+            DEFAULT_TOKEN_ALLOWLIST
+        );
+        validate(
+            http(jwtBearerBuilder().jwt(jwtBuilder().audience("https://OAUTH2.googleapis.com:443/token").build()).build()),
+            keys,
+            DEFAULT_TOKEN_ALLOWLIST
+        );
+        // A referenced token URL or audience is checked when the assertion is signed, once the values are known.
+        validate(
+            http(jwtBearerBuilder().tokenUrl("${credential.u}").jwt(jwtBuilder().audience("https://api.example").build()).build()),
+            Set.of(PRIVATE_KEY_KEY, "u"),
+            DEFAULT_TOKEN_ALLOWLIST
+        );
+        validate(
+            http(jwtBearerBuilder().jwt(jwtBuilder().audience("${credential.a}").build()).build()),
+            Set.of(PRIVATE_KEY_KEY, "a"),
+            DEFAULT_TOKEN_ALLOWLIST
+        );
+    }
+
+    @Test
     public void clientIdAndSecret_areRequiredByBothMethods() {
         for (String method : new String[] {
             OAuth2AuthConfig.CLIENT_AUTH_METHOD_CLIENT_SECRET_BASIC,

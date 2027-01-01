@@ -91,7 +91,7 @@ public final class AuthTestFixtures {
     public static final String FULL_JWT_JSON = json(
         "{'issuer':'"
             + ISSUER
-            + "','subject':'user@example.com','audience':'https://api.example','signing_alg':'RS256','lifetime_seconds':120,"
+            + "','subject':'user@example.com','audience':'https://oauth2.googleapis.com/','signing_alg':'RS256','lifetime_seconds':120,"
             + "'additional_claims':{'scope':'https://www.googleapis.com/auth/cloud-platform','tenant':'t1'},"
             + "'header':{'kid':'k1','x5t#S256':'"
             + X5T_S256
@@ -185,7 +185,7 @@ public final class AuthTestFixtures {
         header.put(JwtSpec.KID, "k1");
         return jwtBuilder()
             .subject("user@example.com")
-            .audience("https://api.example")
+            .audience("https://oauth2.googleapis.com/")
             .lifetimeSeconds(120)
             .additionalClaims(claims)
             .header(header)

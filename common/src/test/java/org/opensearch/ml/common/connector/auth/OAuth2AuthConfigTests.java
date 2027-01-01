@@ -665,7 +665,7 @@ public class OAuth2AuthConfigTests {
         JwtSpec jwt = config.getJwt();
         assertEquals(ISSUER, jwt.getIssuer());
         assertEquals("user@example.com", jwt.getSubject());
-        assertEquals("https://api.example", jwt.getAudience());
+        assertEquals("https://oauth2.googleapis.com/", jwt.getAudience());
         assertEquals("RS256", jwt.getSigningAlg());
         assertEquals("an integral string, as some metadata stores return numbers", 120, jwt.getLifetimeSeconds());
         assertEquals(List.of("scope", "tenant"), List.copyOf(jwt.getAdditionalClaims().keySet()));
@@ -809,6 +809,27 @@ public class OAuth2AuthConfigTests {
         assertEquals(List.of(), dropped.get(OAuth2AuthConfig.JWT_FIELD));
         assertEquals(oauth2(), OAuth2AuthConfig.fromStored(dropped));
         assertTrue(oauth2().dropsMembers(jwtBearer()));
+    }
+
+    @Test
+    public void httpsOrigin_isTheCanonicalSchemeHostAndEffectivePort_orNullForAnythingElse() {
+        assertEquals("https://good.host", OAuth2AuthConfig.httpsOrigin("https://GOOD.HOST:443/a/b"));
+        assertEquals("https://good.host", OAuth2AuthConfig.httpsOrigin("https://good.host"));
+        assertEquals("https://good.host:8443", OAuth2AuthConfig.httpsOrigin("https://good.host:8443/token"));
+        assertEquals("https://[::1]", OAuth2AuthConfig.httpsOrigin("https://[0:0:0:0:0:0:0:1]/token"));
+        assertNull(OAuth2AuthConfig.httpsOrigin(null));
+        assertNull(OAuth2AuthConfig.httpsOrigin(""));
+        assertNull(OAuth2AuthConfig.httpsOrigin("http://good.host/"));
+        assertNull(OAuth2AuthConfig.httpsOrigin("api://my-app"));
+        assertNull(OAuth2AuthConfig.httpsOrigin("urn:example:audience"));
+        assertNull(OAuth2AuthConfig.httpsOrigin("https://good.host/token?x=1"));
+
+        assertTrue(OAuth2AuthConfig.sameOrigin("https://good.host/", "https://good.host:443/token"));
+        assertTrue(OAuth2AuthConfig.sameOrigin("https://GOOD.host/realm/x", "https://good.host/token"));
+        assertFalse(OAuth2AuthConfig.sameOrigin("https://good.host:8443/", "https://good.host/token"));
+        assertFalse(OAuth2AuthConfig.sameOrigin("https://other.host/", "https://good.host/token"));
+        assertFalse(OAuth2AuthConfig.sameOrigin("urn:example:audience", "https://good.host/token"));
+        assertFalse(OAuth2AuthConfig.sameOrigin(null, "https://good.host/token"));
     }
 
     @Test

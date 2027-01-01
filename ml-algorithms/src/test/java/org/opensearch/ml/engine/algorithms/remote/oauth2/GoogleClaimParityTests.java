@@ -171,14 +171,17 @@ public class GoogleClaimParityTests {
     }
 
     @Test
-    public void withItsOwnTokenUri_theAssertionIsStillAddressedToTheGoogleTokenEndpoint_asTheLibrarySendsIt() throws Exception {
+    public void withItsOwnTokenUri_theAssertionIsAddressedToThatTokenUri_whereTheLibraryKeepsTheGoogleEndpoint() throws Exception {
         String tokenUri = "https://oauth2.example.com/token";
         Jwt library = Jwt.decode(libraryAssertion(tokenUri));
         GoogleCloudConnector legacy = googleConnector(null, serviceAccountCredential(tokenUri), null, ACTION_URL);
         Jwt engine = Jwt.decode(engineForm(legacy, tokenUri).get("assertion"));
 
+        // The library keeps the Google endpoint as the audience whatever token server it is configured with; the engine
+        // addresses the assertion to the endpoint it sends it to, since an assertion for one endpoint presented to
+        // another is the shape it refuses. For a real service account the two agree: its token_uri is that endpoint.
         assertEquals(TOKEN_URL, library.claims().get("aud"));
-        assertEquals(library.claims().get("aud"), engine.claims().get("aud"));
+        assertEquals(tokenUri, engine.claims().get("aud"));
     }
 
     @Test
