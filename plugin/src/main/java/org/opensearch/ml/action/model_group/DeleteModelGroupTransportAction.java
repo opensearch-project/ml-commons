@@ -84,18 +84,30 @@ public class DeleteModelGroupTransportAction extends HandledTransportAction<Acti
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> actionListener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> listener) {
         MLModelGroupDeleteRequest deleteRequest = MLModelGroupDeleteRequest.fromActionRequest(request);
         String modelGroupId = deleteRequest.getModelGroupId();
         String tenantId = deleteRequest.getTenantId();
+        // Read the caller before stashing the thread context: stashContext() clears the security user, and a
+        // null user is treated as "access control disabled" by ModelAccessControlHelper.
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<DeleteResponse> actionListener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Model group "
+                    + modelGroupId
+                    + " deleted: "
+                    + response.getResult()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ")",
+                listener
+            );
 
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;
         }
 
-        // Read the caller before stashing the thread context: stashContext() clears the security user, and a
-        // null user is treated as "access control disabled" by ModelAccessControlHelper.
-        User user = RestActionUtils.getUserContext(client);
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             ActionListener<DeleteResponse> wrappedListener = ActionListener.runBefore(actionListener, context::restore);
 

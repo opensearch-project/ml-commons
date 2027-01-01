@@ -168,9 +168,25 @@ public class TransportRegisterModelAction extends HandledTransportAction<ActionR
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<MLRegisterModelResponse> listener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<MLRegisterModelResponse> responseListener) {
         MLRegisterModelRequest registerModelRequest = MLRegisterModelRequest.fromActionRequest(request);
         MLRegisterModelInput registerModelInput = registerModelRequest.getRegisterModelInput();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<MLRegisterModelResponse> listener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Model registration "
+                    + response.getStatus()
+                    + ": task "
+                    + response.getTaskId()
+                    + (response.getModelId() == null ? "" : ", model " + response.getModelId())
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(registerModelInput)
+                    + ")",
+                responseListener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, registerModelInput.getTenantId(), listener)) {
             return;
         }

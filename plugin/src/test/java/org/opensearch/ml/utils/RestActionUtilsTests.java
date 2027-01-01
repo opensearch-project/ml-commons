@@ -5,7 +5,10 @@
 
 package org.opensearch.ml.utils;
 
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
 import static org.opensearch.ml.common.CommonValue.MCP_HEADER_AWS_ACCESS_KEY_ID;
@@ -22,6 +25,7 @@ import static org.opensearch.ml.utils.RestActionUtils.PARAMETER_ASYNC;
 import static org.opensearch.ml.utils.RestActionUtils.PARAMETER_MODEL_ID;
 import static org.opensearch.ml.utils.RestActionUtils.UI_METADATA_EXCLUDE;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.security.Principal;
 import java.util.Arrays;
@@ -31,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -51,6 +56,7 @@ import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.plugin.MachineLearningPlugin;
@@ -719,5 +725,47 @@ public class RestActionUtilsTests extends OpenSearchTestCase {
         assertEquals("Internal server error", wrapped.getMessage());
         assertFalse(wrapped.getMessage().contains("10.0.0.5"));
         assertFalse(wrapped.getMessage().contains("abc123"));
+    }
+
+    public void test_actorForLog_isTheUserNameOrNotAvailable() {
+        assertEquals("user=n/a", RestActionUtils.actorForLog(null));
+        assertEquals("user=n/a", RestActionUtils.actorForLog(new User()));
+        assertEquals("user=alice", RestActionUtils.actorForLog(User.parse("alice|backend_role|all_access")));
+    }
+
+    public void test_fieldNamesForLog_listsTheTopLevelNamesOnly() {
+        ToXContentObject input = (builder, params) -> builder
+            .startObject()
+            .field("zeta", "secret-value")
+            .startObject("alpha")
+            .field("nested", "nested-value")
+            .endObject()
+            .field("mid", List.of(1, 2))
+            .endObject();
+        assertEquals("fields=[alpha, mid, zeta]", RestActionUtils.fieldNamesForLog(input));
+        assertEquals("fields=[]", RestActionUtils.fieldNamesForLog(null));
+        ToXContentObject failing = (builder, params) -> { throw new IOException("cannot render"); };
+        assertEquals("fields=n/a", RestActionUtils.fieldNamesForLog(failing));
+    }
+
+    @SuppressWarnings("unchecked")
+    public void test_logOnSuccess_writesOneLineOnAResponseAndNeverFailsTheWrite() {
+        Logger logger = mock(Logger.class);
+        ActionListener<String> listener = mock(ActionListener.class);
+
+        RestActionUtils.logOnSuccess(logger, response -> "wrote " + response, listener).onResponse("x");
+        verify(logger).info("wrote x");
+        verify(listener).onResponse("x");
+
+        Exception failure = new IllegalStateException("not written");
+        RestActionUtils.logOnSuccess(logger, response -> "wrote " + response, listener).onFailure(failure);
+        verify(listener).onFailure(failure);
+        verify(logger, times(1)).info(anyString());
+
+        RestActionUtils
+            .<String>logOnSuccess(logger, response -> { throw new IllegalStateException("no message"); }, listener)
+            .onResponse("y");
+        verify(listener).onResponse("y");
+        verify(logger, times(1)).info(anyString());
     }
 }

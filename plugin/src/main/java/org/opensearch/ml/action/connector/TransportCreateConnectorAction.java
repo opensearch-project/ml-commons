@@ -102,9 +102,25 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<MLCreateConnectorResponse> listener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<MLCreateConnectorResponse> responseListener) {
         MLCreateConnectorRequest mlCreateConnectorRequest = MLCreateConnectorRequest.fromActionRequest(request);
         MLCreateConnectorInput mlCreateConnectorInput = mlCreateConnectorRequest.getMlCreateConnectorInput();
+        User user = RestActionUtils.getUserContext(client);
+        // A dry run writes nothing, so it gets no attribution line.
+        ActionListener<MLCreateConnectorResponse> listener = mlCreateConnectorInput.isDryRun()
+            ? responseListener
+            : RestActionUtils
+                .logOnSuccess(
+                    log,
+                    response -> "Connector "
+                        + response.getConnectorId()
+                        + " created ("
+                        + RestActionUtils.actorForLog(user)
+                        + ", "
+                        + RestActionUtils.fieldNamesForLog(mlCreateConnectorInput)
+                        + ")",
+                    responseListener
+                );
         if (mlCreateConnectorInput.getActions() != null) {
             for (ConnectorAction action : mlCreateConnectorInput.getActions()) {
                 Map<String, String> headers = action.getHeaders();
@@ -172,7 +188,6 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
             // configuration references is parsed while it is, so a key that could not sign is refused now.
             AuthConfigValidator.validatePrivateKey(connector.getAuthConfig(), connector.getCredential());
 
-            User user = RestActionUtils.getUserContext(client);
             String connectorId = mlCreateConnectorInput.getConnectorId();
             if (connectorAccessControlHelper.accessControlNotEnabled(user)) {
                 validateSecurityDisabledOrConnectorAccessControlDisabled(mlCreateConnectorInput);

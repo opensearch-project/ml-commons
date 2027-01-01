@@ -611,7 +611,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         when(input.getFunctionName()).thenReturn(FunctionName.REMOTE);
         stubConnectorLookup(httpConnector());
         transportRegisterModelAction.doExecute(task, request, actionListener);
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), any());
     }
 
     @Test
@@ -682,7 +682,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         MLRegisterModelResponse response = mock(MLRegisterModelResponse.class);
         transportRegisterModelAction.doExecute(task, request, actionListener);
         ArgumentCaptor<MLRegisterModelResponse> argumentCaptor = ArgumentCaptor.forClass(MLRegisterModelResponse.class);
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), any());
     }
 
     @Test
@@ -928,7 +928,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         transportRegisterModelAction.doExecute(task, request, actionListener);
 
         verify(input, never()).setModelInterface(any());
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), any());
     }
 
     /** The rejection is a property of the connector's shape, not of the MCP feature flag. */
@@ -1285,7 +1285,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         MLRegisterModelResponse response = mock(MLRegisterModelResponse.class);
         transportRegisterModelAction.doExecute(task, request, actionListener);
         ArgumentCaptor<MLRegisterModelResponse> argumentCaptor = ArgumentCaptor.forClass(MLRegisterModelResponse.class);
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), eq(input), isA(MLTask.class), any());
     }
 
     @Test
@@ -1617,7 +1617,7 @@ public class TransportRegisterModelActionTests extends OpenSearchTestCase {
         transportRegisterModelAction.doExecute(task, request, actionListener);
 
         ArgumentCaptor<MLRegisterModelInput> inputCaptor = ArgumentCaptor.forClass(MLRegisterModelInput.class);
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), inputCaptor.capture(), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), inputCaptor.capture(), isA(MLTask.class), any());
         assertEquals("custom-model-id", inputCaptor.getValue().getModelId());
     }
 

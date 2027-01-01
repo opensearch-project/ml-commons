@@ -149,12 +149,27 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> actionListener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> listener) {
         MLUpdateModelRequest updateModelRequest = MLUpdateModelRequest.fromActionRequest(request);
         MLUpdateModelInput updateModelInput = updateModelRequest.getUpdateModelInput();
         String modelId = updateModelInput.getModelId();
         String tenantId = updateModelInput.getTenantId();
         MLModelConfig modelConfig = updateModelInput.getModelConfig();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<UpdateResponse> actionListener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Model "
+                    + modelId
+                    + " updated: "
+                    + response.getResult()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(updateModelInput)
+                    + ")",
+                listener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;
         }
@@ -195,7 +210,6 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                 return;
             }
         }
-        User user = RestActionUtils.getUserContext(client);
         boolean isSuperAdmin = isSuperAdminUserWrapper(clusterService, client);
 
         String[] excludes = new String[] { MLModel.MODEL_CONTENT_FIELD, MLModel.OLD_MODEL_CONTENT_FIELD };

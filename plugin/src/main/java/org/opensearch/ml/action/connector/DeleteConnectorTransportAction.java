@@ -22,6 +22,7 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
@@ -32,6 +33,7 @@ import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.connector.MLConnectorDeleteAction;
 import org.opensearch.ml.common.transport.connector.MLConnectorDeleteRequest;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
+import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
 import org.opensearch.remote.metadata.client.DeleteDataObjectRequest;
 import org.opensearch.remote.metadata.client.DeleteDataObjectResponse;
@@ -75,10 +77,23 @@ public class DeleteConnectorTransportAction extends HandledTransportAction<Actio
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> actionListener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<DeleteResponse> listener) {
         MLConnectorDeleteRequest mlConnectorDeleteRequest = MLConnectorDeleteRequest.fromActionRequest(request);
         String connectorId = mlConnectorDeleteRequest.getConnectorId();
         String tenantId = mlConnectorDeleteRequest.getTenantId();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<DeleteResponse> actionListener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Connector "
+                    + connectorId
+                    + " deleted: "
+                    + response.getResult()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ")",
+                listener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, tenantId, actionListener)) {
             return;
         }

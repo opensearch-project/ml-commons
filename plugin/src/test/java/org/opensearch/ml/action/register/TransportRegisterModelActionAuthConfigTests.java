@@ -266,7 +266,7 @@ public class TransportRegisterModelActionAuthConfigTests extends OpenSearchTestC
         register(inline(oauth2()), null);
         verify(actionListener, never()).onFailure(any());
         ArgumentCaptor<MLRegisterModelInput> handed = ArgumentCaptor.forClass(MLRegisterModelInput.class);
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), handed.capture(), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), handed.capture(), isA(MLTask.class), any());
         assertEquals(oauth2(), handed.getValue().getConnector().getAuthConfig());
 
         register(inline(oauth2()), CONNECTOR_ID);
@@ -319,7 +319,7 @@ public class TransportRegisterModelActionAuthConfigTests extends OpenSearchTestC
         when(mlFeatureEnabledSetting.isConnectorAuthEnabled()).thenReturn(true);
         register(inline(OAuth2AuthConfig.NONE), null);
         verify(actionListener, never()).onFailure(any());
-        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), any(MLRegisterModelInput.class), isA(MLTask.class), eq(actionListener));
+        verify(mlModelManager).registerMLRemoteModel(eq(sdkClient), any(MLRegisterModelInput.class), isA(MLTask.class), any());
         register(inline(OAuth2AuthConfig.NONE), CONNECTOR_ID);
         verify(connectorAccessControlHelper).validateConnectorAccess(any(), any(), eq(CONNECTOR_ID), any(), any(), any());
     }

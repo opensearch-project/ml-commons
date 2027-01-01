@@ -122,9 +122,24 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
     }
 
     @Override
-    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> listener) {
+    protected void doExecute(Task task, ActionRequest request, ActionListener<UpdateResponse> responseListener) {
         MLUpdateConnectorRequest mlUpdateConnectorAction = MLUpdateConnectorRequest.fromActionRequest(request);
         MLCreateConnectorInput mlCreateConnectorInput = mlUpdateConnectorAction.getUpdateContent();
+        User user = RestActionUtils.getUserContext(client);
+        ActionListener<UpdateResponse> listener = RestActionUtils
+            .logOnSuccess(
+                log,
+                response -> "Connector "
+                    + mlUpdateConnectorAction.getConnectorId()
+                    + " updated: "
+                    + response.getResult()
+                    + " ("
+                    + RestActionUtils.actorForLog(user)
+                    + ", "
+                    + RestActionUtils.fieldNamesForLog(mlCreateConnectorInput)
+                    + ")",
+                responseListener
+            );
         if (!TenantAwareHelper.validateTenantId(mlFeatureEnabledSetting, mlCreateConnectorInput.getTenantId(), listener)) {
             return;
         }
@@ -138,7 +153,6 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
             .tenantId(tenantId)
             .fetchSourceContext(fetchSourceContext)
             .build();
-        User user = RestActionUtils.getUserContext(client);
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
             connectorAccessControlHelper
                 .getConnector(sdkClient, client, context, getDataObjectRequest, connectorId, ActionListener.wrap(connector -> {

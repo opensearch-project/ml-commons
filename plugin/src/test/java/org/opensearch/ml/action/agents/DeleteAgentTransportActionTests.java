@@ -5,6 +5,7 @@
 package org.opensearch.ml.action.agents;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.opensearch.ml.common.CommonValue.ML_AGENT_INDEX;
@@ -31,6 +32,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.commons.ConfigConstants;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.index.shard.ShardId;
@@ -47,6 +49,7 @@ import org.opensearch.ml.common.agent.MLMemorySpec;
 import org.opensearch.ml.common.agent.MLToolSpec;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agent.MLAgentDeleteRequest;
+import org.opensearch.ml.utils.TestLogCapture;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
 import org.opensearch.tasks.Task;
@@ -143,6 +146,31 @@ public class DeleteAgentTransportActionTests {
         deleteAgentTransportAction.doExecute(task, deleteRequest, actionListener);
         ArgumentCaptor<DeleteResponse> argumentCaptor = ArgumentCaptor.forClass(DeleteResponse.class);
         verify(actionListener).onResponse(argumentCaptor.capture());
+    }
+
+    @Test
+    public void testDoExecute_Success_logsWhoDeletedTheAgent() throws IOException {
+        threadContext.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, "alice|backend_role|all_access");
+        GetResponse getResponse = prepareMLAgent("AGENT_ID", false, null);
+        MLAgentDeleteRequest deleteRequest = new MLAgentDeleteRequest("test-agent-id", null);
+        doReturn(true).when(deleteAgentTransportAction).isSuperAdminUserWrapper(clusterService, client);
+        Mockito.doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(getResponse);
+            return null;
+        }).when(client).get(any(), any());
+        Mockito.doAnswer(invocation -> {
+            ActionListener<DeleteResponse> listener = invocation.getArgument(1);
+            listener.onResponse(deleteResponse);
+            return null;
+        }).when(client).delete(any(), any());
+        ActionListener<DeleteResponse> actionListener = mock(ActionListener.class);
+
+        try (TestLogCapture log = TestLogCapture.infoOf(DeleteAgentTransportAction.class)) {
+            deleteAgentTransportAction.doExecute(mock(Task.class), deleteRequest, actionListener);
+            assertTrue(log.lines.toString(), log.lines.contains("Agent test-agent-id deleted: DELETED (user=alice)"));
+        }
+        verify(actionListener).onResponse(any(DeleteResponse.class));
     }
 
     @Test
