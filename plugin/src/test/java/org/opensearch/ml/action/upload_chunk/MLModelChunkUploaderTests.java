@@ -45,7 +45,6 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
-import org.opensearch.ml.common.exception.MLResourceNotFoundException;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkInput;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkResponse;
@@ -330,9 +329,10 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
             return null;
         }).when(client).get(any(), any());
         mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
-        ArgumentCaptor<MLResourceNotFoundException> argumentCaptor = ArgumentCaptor.forClass(MLResourceNotFoundException.class);
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Failed to find model", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.NOT_FOUND, argumentCaptor.getValue().status());
     }
 
     public void testUploadModelChunkModelIndexNotFound() {
@@ -344,9 +344,10 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
             return null;
         }).when(client).get(any(), any());
         mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
-        ArgumentCaptor<MLResourceNotFoundException> argumentCaptor = ArgumentCaptor.forClass(MLResourceNotFoundException.class);
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Failed to find model", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.NOT_FOUND, argumentCaptor.getValue().status());
     }
 
     public void testUploadModelChunkIndexNotFound() {

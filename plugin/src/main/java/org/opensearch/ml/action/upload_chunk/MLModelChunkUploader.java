@@ -32,7 +32,6 @@ import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.MLModel;
-import org.opensearch.ml.common.exception.MLResourceNotFoundException;
 import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkAction;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkInput;
@@ -207,11 +206,11 @@ public class MLModelChunkUploader {
                         wrappedListener.onFailure(e);
                     }
                 } else {
-                    wrappedListener.onFailure(new MLResourceNotFoundException("Failed to find model"));
+                    wrappedListener.onFailure(new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND));
                 }
             }, e -> {
                 if (e instanceof IndexNotFoundException) {
-                    wrappedListener.onFailure(new MLResourceNotFoundException("Failed to find model"));
+                    wrappedListener.onFailure(new OpenSearchStatusException("Failed to find model", RestStatus.NOT_FOUND));
                 } else {
                     log.error("Failed to get ML model " + modelId, e);
                     wrappedListener.onFailure(e);
