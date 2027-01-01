@@ -46,6 +46,7 @@ import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.MemoryContainerModelValidator;
 import org.opensearch.ml.helper.MemoryContainerPipelineHelper;
 import org.opensearch.ml.helper.MemoryContainerSharedIndexValidator;
+import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
@@ -70,6 +71,7 @@ public class TransportCreateMemoryContainerAction extends
     private final SdkClient sdkClient;
     private final ConnectorAccessControlHelper connectorAccessControlHelper;
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
+    private final ModelAccessControlHelper modelAccessControlHelper;
     private final MLModelManager mlModelManager;
     private final ClusterService clusterService;
 
@@ -83,7 +85,8 @@ public class TransportCreateMemoryContainerAction extends
         ConnectorAccessControlHelper connectorAccessControlHelper,
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         MLModelManager mlModelManager,
-        ClusterService clusterService
+        ClusterService clusterService,
+        ModelAccessControlHelper modelAccessControlHelper
     ) {
         super(MLCreateMemoryContainerAction.NAME, transportService, actionFilters, MLCreateMemoryContainerRequest::new);
         this.client = client;
@@ -93,6 +96,7 @@ public class TransportCreateMemoryContainerAction extends
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
         this.mlModelManager = mlModelManager;
         this.clusterService = clusterService;
+        this.modelAccessControlHelper = modelAccessControlHelper;
     }
 
     @Override
@@ -124,7 +128,7 @@ public class TransportCreateMemoryContainerAction extends
         String tenantId = input.getTenantId();
 
         // Validate configuration before creating memory container
-        validateConfiguration(input.getConfiguration(), ActionListener.wrap(isValid -> {
+        validateConfiguration(input.getConfiguration(), user, tenantId, ActionListener.wrap(isValid -> {
             // Emit warning if sessions retention is set on a container with disableSession=true
             emitDisableSessionRetentionWarning(input.getConfiguration());
 
@@ -372,10 +376,11 @@ public class TransportCreateMemoryContainerAction extends
         }
     }
 
-    private void validateConfiguration(MemoryConfiguration config, ActionListener<Boolean> listener) {
+    private void validateConfiguration(MemoryConfiguration config, User user, String tenantId, ActionListener<Boolean> listener) {
         // Validate that strategies have required AI models
         try {
             MemoryConfiguration.validateStrategiesRequireModels(config);
+            MemoryContainerModelValidator.validateIndexSettings(config);
         } catch (IllegalArgumentException e) {
             log.error("Strategy validation failed: {}", e.getMessage());
             listener.onFailure(e);
@@ -405,16 +410,41 @@ public class TransportCreateMemoryContainerAction extends
                     mlModelManager,
                     client,
                     ActionListener.wrap(embeddingValid -> {
-                        // Both models are valid, now validate shared index compatibility
-                        MemoryContainerSharedIndexValidator
-                            .validateSharedIndexCompatibility(
-                                config,
-                                config.getLongMemoryIndexName(),
+                        // The plugin later runs these models for anyone using the container, so the caller must be
+                        // allowed to run them.
+                        MemoryContainerModelValidator
+                            .validateModelAccess(
+                                MemoryContainerModelValidator.modelIds(config),
+                                user,
+                                tenantId,
+                                mlModelManager,
+                                modelAccessControlHelper,
+                                mlFeatureEnabledSetting,
                                 client,
-                                ActionListener.wrap(result -> {
-                                    // Validation successful
-                                    listener.onResponse(true);
-                                }, listener::onFailure)
+                                sdkClient,
+                                ActionListener
+                                    .wrap(
+                                        accessValid -> MemoryContainerModelValidator
+                                            .validateLlmModels(
+                                                MemoryContainerModelValidator.strategyLlmIds(config.getStrategies()),
+                                                mlModelManager,
+                                                client,
+                                                ActionListener.wrap(strategyLlmsValid -> {
+                                                    // Models are valid and allowed, now validate shared index compatibility
+                                                    MemoryContainerSharedIndexValidator
+                                                        .validateSharedIndexCompatibility(
+                                                            config,
+                                                            config.getLongMemoryIndexName(),
+                                                            client,
+                                                            ActionListener.wrap(result -> {
+                                                                // Validation successful
+                                                                listener.onResponse(true);
+                                                            }, listener::onFailure)
+                                                        );
+                                                }, listener::onFailure)
+                                            ),
+                                        listener::onFailure
+                                    )
                             );
                     }, listener::onFailure)
                 );

@@ -97,6 +97,14 @@ public class TransportUpdateMemoryContainerActionTests extends OpenSearchTestCas
     @Mock
     private ThreadPool threadPool;
 
+    @org.mockito.Mock
+    private org.opensearch.ml.helper.ModelAccessControlHelper modelAccessControlHelper;
+    private boolean modelAccessAllowed = true;
+    // Model groups the caller is denied; the default model stub puts model <id> in group "group-<id>".
+    private final java.util.Set<String> deniedModelGroups = new java.util.HashSet<>();
+    // When set, the model group check fails with this exception (how resource sharing reports a denial).
+    private Exception modelAccessFailure;
+
     @Before
     public void setup() {
         MockitoAnnotations.openMocks(this);
@@ -118,8 +126,56 @@ public class TransportUpdateMemoryContainerActionTests extends OpenSearchTestCas
             mlFeatureEnabledSetting,
             mlModelManager,
             memoryContainerHelper,
-            mlIndicesHandler
+            mlIndicesHandler,
+            modelAccessControlHelper
         );
+        // Default: any model ID resolves to a remote model, so tests that only change model IDs reach the access
+        // check. Tests that need another model stub getModel for that ID, which takes precedence.
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel> l = inv.getArgument(1);
+            l
+                .onResponse(
+                    org.opensearch.ml.common.MLModel
+                        .builder()
+                        .modelId(inv.getArgument(0))
+                        .modelGroupId("group-" + inv.getArgument(0))
+                        .name("m")
+                        .algorithm(org.opensearch.ml.common.FunctionName.REMOTE)
+                        .build()
+                );
+            return null;
+        })
+            .when(mlModelManager)
+            .getModel(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>>any()
+            );
+        // Container models are read with the tenant overload, then access-checked; delegate the read to the
+        // two-argument stubs below and allow access unless a test says otherwise.
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            mlModelManager
+                .getModel(
+                    (String) inv.getArgument(0),
+                    (org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>) inv.getArgument(2)
+                );
+            return null;
+        })
+            .when(mlModelManager)
+            .getModel(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.nullable(String.class),
+                org.mockito.ArgumentMatchers.<org.opensearch.core.action.ActionListener<org.opensearch.ml.common.MLModel>>any()
+            );
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            org.opensearch.core.action.ActionListener<Boolean> l = inv.getArgument(7);
+            if (modelAccessFailure != null) {
+                l.onFailure(modelAccessFailure);
+            } else {
+                l.onResponse(modelAccessAllowed && !deniedModelGroups.contains((String) inv.getArgument(3)));
+            }
+            return null;
+        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any(), any(), any(), any());
+
     }
 
     public void testConstructor() {
@@ -954,6 +1010,160 @@ public class TransportUpdateMemoryContainerActionTests extends OpenSearchTestCas
         action.doExecute(task, request, listener);
 
         verify(listener).onResponse(updateResponse);
+    }
+
+    public void testUpdateLlmId_RejectsModelTheCallerCannotUse() {
+        MemoryConfiguration config = MemoryConfiguration
+            .builder()
+            .indexPrefix("test")
+            .llmId("old-llm-123")
+            .strategies(new ArrayList<>())
+            .build();
+        MLMemoryContainer container = MLMemoryContainer.builder().name("test-container").configuration(config).build();
+        MLUpdateMemoryContainerRequest request = MLUpdateMemoryContainerRequest
+            .builder()
+            .memoryContainerId("test-container-id")
+            .mlUpdateMemoryContainerInput(
+                MLUpdateMemoryContainerInput.builder().configuration(MemoryConfiguration.builder().llmId("victim-llm").build()).build()
+            )
+            .build();
+        ActionListener<UpdateResponse> listener = mock(ActionListener.class);
+        doAnswer(invocation -> {
+            ActionListener<MLMemoryContainer> containerListener = invocation.getArgument(1);
+            containerListener.onResponse(container);
+            return null;
+        }).when(memoryContainerHelper).getMemoryContainer(any(), any());
+        when(memoryContainerHelper.checkMemoryContainerAccess(isNull(), eq(container))).thenReturn(true);
+        // Only the new model is denied: checking the container's current model instead would let this through.
+        deniedModelGroups.add("group-victim-llm");
+
+        action.doExecute(task, request, listener);
+
+        org.mockito.ArgumentCaptor<Exception> captor = org.mockito.ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(captor.capture());
+        assertTrue(captor.getValue().getMessage(), captor.getValue().getMessage().contains("[victim-llm]"));
+        assertTrue(captor.getValue() instanceof org.opensearch.OpenSearchStatusException);
+        assertEquals(
+            org.opensearch.core.rest.RestStatus.FORBIDDEN,
+            ((org.opensearch.OpenSearchStatusException) captor.getValue()).status()
+        );
+        verify(client, org.mockito.Mockito.never()).update(any(), any());
+    }
+
+    private Exception updateFailure(MemoryConfiguration current, MemoryConfiguration update) {
+        MLMemoryContainer container = MLMemoryContainer.builder().name("test-container").configuration(current).build();
+        MLUpdateMemoryContainerRequest request = MLUpdateMemoryContainerRequest
+            .builder()
+            .memoryContainerId("test-container-id")
+            .mlUpdateMemoryContainerInput(MLUpdateMemoryContainerInput.builder().configuration(update).build())
+            .build();
+        ActionListener<UpdateResponse> listener = mock(ActionListener.class);
+        doAnswer(invocation -> {
+            ActionListener<MLMemoryContainer> containerListener = invocation.getArgument(1);
+            containerListener.onResponse(container);
+            return null;
+        }).when(memoryContainerHelper).getMemoryContainer(any(), any());
+        when(memoryContainerHelper.checkMemoryContainerAccess(isNull(), eq(container))).thenReturn(true);
+
+        action.doExecute(task, request, listener);
+
+        org.mockito.ArgumentCaptor<Exception> captor = org.mockito.ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(captor.capture());
+        verify(client, org.mockito.Mockito.never()).update(any(), any());
+        return captor.getValue();
+    }
+
+    public void testUpdateMovingTheLlmIntoTheEmbeddingRoleIsChecked() {
+        deniedModelGroups.add("group-shared-llm");
+        MemoryConfiguration current = MemoryConfiguration
+            .builder()
+            .indexPrefix("test")
+            .llmId("shared-llm")
+            .strategies(new ArrayList<>())
+            .build();
+        MemoryConfiguration update = MemoryConfiguration
+            .builder()
+            .embeddingModelId("shared-llm")
+            .embeddingModelType(FunctionName.TEXT_EMBEDDING)
+            .dimension(384)
+            .build();
+
+        Exception e = updateFailure(current, update);
+
+        assertEquals(org.opensearch.core.rest.RestStatus.FORBIDDEN, ((org.opensearch.OpenSearchStatusException) e).status());
+        assertTrue(e.getMessage(), e.getMessage().contains("[shared-llm]"));
+    }
+
+    public void testUpdateAddingFirstStrategyRechecksExistingModels() {
+        deniedModelGroups.add("group-old-embed");
+        MemoryConfiguration current = MemoryConfiguration
+            .builder()
+            .indexPrefix("test")
+            .llmId("old-llm")
+            .embeddingModelId("old-embed")
+            .embeddingModelType(FunctionName.TEXT_EMBEDDING)
+            .dimension(384)
+            .strategies(new ArrayList<>())
+            .build();
+        MemoryStrategy strategy = MemoryStrategy
+            .builder()
+            .enabled(true)
+            .type(MemoryStrategyType.SEMANTIC)
+            .namespace(List.of("user_id"))
+            .build();
+        MemoryConfiguration update = MemoryConfiguration.builder().strategies(new ArrayList<>(List.of(strategy))).build();
+
+        Exception e = updateFailure(current, update);
+
+        assertEquals(org.opensearch.core.rest.RestStatus.FORBIDDEN, ((org.opensearch.OpenSearchStatusException) e).status());
+        assertTrue(e.getMessage(), e.getMessage().contains("[old-embed]"));
+    }
+
+    public void testUpdateResendingCurrentLlmIsNotRechecked() {
+        MemoryConfiguration config = MemoryConfiguration
+            .builder()
+            .indexPrefix("test")
+            .llmId("old-llm-123")
+            .strategies(new ArrayList<>())
+            .build();
+        MLMemoryContainer container = MLMemoryContainer.builder().name("test-container").configuration(config).build();
+        MLUpdateMemoryContainerRequest request = MLUpdateMemoryContainerRequest
+            .builder()
+            .memoryContainerId("test-container-id")
+            .mlUpdateMemoryContainerInput(
+                MLUpdateMemoryContainerInput
+                    .builder()
+                    .name("renamed")
+                    .configuration(MemoryConfiguration.builder().llmId("old-llm-123").build())
+                    .build()
+            )
+            .build();
+        ActionListener<UpdateResponse> listener = mock(ActionListener.class);
+        doAnswer(invocation -> {
+            ActionListener<MLMemoryContainer> containerListener = invocation.getArgument(1);
+            containerListener.onResponse(container);
+            return null;
+        }).when(memoryContainerHelper).getMemoryContainer(any(), any());
+        when(memoryContainerHelper.checkMemoryContainerAccess(isNull(), eq(container))).thenReturn(true);
+        deniedModelGroups.add("group-old-llm-123");
+        UpdateResponse updateResponse = new UpdateResponse(
+            new ShardId(new Index("test", "uuid"), 0),
+            "test-container-id",
+            1L,
+            1L,
+            1L,
+            org.opensearch.action.DocWriteResponse.Result.UPDATED
+        );
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> updateListener = invocation.getArgument(1);
+            updateListener.onResponse(updateResponse);
+            return null;
+        }).when(client).update(any(), any());
+
+        action.doExecute(task, request, listener);
+
+        verify(listener).onResponse(updateResponse);
+        verify(mlModelManager, org.mockito.Mockito.never()).getModel(eq("old-llm-123"), any(), any());
     }
 
     public void testUpdateLlmId_WithStrategies() {

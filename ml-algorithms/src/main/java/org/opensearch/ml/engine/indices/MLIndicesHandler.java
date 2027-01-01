@@ -269,17 +269,17 @@ public class MLIndicesHandler {
                 indexSettings.put("index.knn.algo_param.ef_search", KNN_EF_SEARCH);
             }
 
-            // Add pipeline if specified
-            if (pipelineName != null) {
-                indexSettings.put("default_pipeline", pipelineName);
-            }
-
             // Add custom settings from configuration
             if (!memoryConfig.getIndexSettings().isEmpty() && memoryConfig.getIndexSettings().containsKey(LONG_TERM_MEMORY_INDEX)) {
                 Map<String, Object> configuredIndexSettings = memoryConfig.getMemoryIndexMapping(LONG_TERM_MEMORY_INDEX);
                 indexSettings.putAll(configuredIndexSettings);
             } else {
                 indexSettings.putAll(ALL_NODES_REPLICA_INDEX_SETTINGS);
+            }
+
+            // Add pipeline if specified, after the custom settings so they cannot replace it
+            if (pipelineName != null) {
+                indexSettings.put("default_pipeline", pipelineName);
             }
 
             // Initialize index with mapping and settings
