@@ -143,7 +143,7 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
                         // check if function is remote and task is of type batch prediction
                         if (mlTask.getTaskType() == MLTaskType.BATCH_PREDICTION
                             && !mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()) {
-                            throw new IllegalStateException(BATCH_INFERENCE_DISABLED_ERR_MSG);
+                            throw new OpenSearchStatusException(BATCH_INFERENCE_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
                         }
                         if (mlTask.getTaskType() == MLTaskType.BATCH_PREDICTION && mlTask.getFunctionName() == FunctionName.REMOTE) {
                             processRemoteBatchPrediction(mlTask, actionListener);

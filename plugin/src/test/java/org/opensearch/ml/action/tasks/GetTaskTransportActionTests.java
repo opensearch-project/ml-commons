@@ -385,12 +385,13 @@ public class GetTaskTransportActionTests extends OpenSearchTestCase {
         when(mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()).thenReturn(false);
 
         getTaskTransportAction.doExecute(null, mlTaskGetRequest, actionListener);
-        ArgumentCaptor<IllegalStateException> argumentCaptor = ArgumentCaptor.forClass(IllegalStateException.class);
+        ArgumentCaptor<OpenSearchStatusException> argumentCaptor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals(
             "Offline Batch Inference is currently disabled. To enable it, update the setting \"plugins.ml_commons.offline_batch_inference_enabled\" to true.",
             argumentCaptor.getValue().getMessage()
         );
+        assertEquals(RestStatus.FORBIDDEN, argumentCaptor.getValue().status());
     }
 
     public void test_BatchPredictStatus_NoConnectorFound() throws IOException {

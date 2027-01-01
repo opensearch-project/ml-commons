@@ -25,11 +25,13 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchParseException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.ParsingException;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.controller.MLController;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -137,14 +139,14 @@ public class RestMLCreateControllerActionTests extends OpenSearchTestCase {
 
     @Test
     public void testCreateControllerRequestWithControllerDisabled() throws Exception {
-        exceptionRule.expect(IllegalStateException.class);
-        exceptionRule
-            .expectMessage(
-                "Controller is currently disabled. To enable it, update the setting \"plugins.ml_commons.controller_enabled\" to true."
-            );
         when(mlFeatureEnabledSetting.isControllerEnabled()).thenReturn(false);
         RestRequest request = getRestRequest();
-        restMLCreateControllerAction.handleRequest(request, channel, client);
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLCreateControllerAction.handleRequest(request, channel, client)
+        );
+        assertEquals("Controller is currently disabled. To enable it, update the setting \"plugins.ml_commons.controller_enabled\" to true.", e.getMessage());
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     private RestRequest getRestRequest() {

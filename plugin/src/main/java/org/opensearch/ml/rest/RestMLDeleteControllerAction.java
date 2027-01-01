@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.controller.MLControllerDeleteAction;
 import org.opensearch.ml.common.transport.controller.MLControllerDeleteRequest;
@@ -49,7 +51,7 @@ public class RestMLDeleteControllerAction extends BaseRestHandler {
     @Override
     protected RestChannelConsumer prepareRequest(RestRequest request, NodeClient client) throws IOException {
         if (!mlFeatureEnabledSetting.isControllerEnabled()) {
-            throw new IllegalStateException(CONTROLLER_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(CONTROLLER_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
         String modelId = request.param(PARAMETER_MODEL_ID);
 

@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Locale;
 
 import org.opensearch.OpenSearchParseException;
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.controller.MLController;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -68,7 +70,7 @@ public class RestMLUpdateControllerAction extends BaseRestHandler {
      */
     private MLUpdateControllerRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isControllerEnabled()) {
-            throw new IllegalStateException(CONTROLLER_DISABLED_ERR_MSG);
+            throw new OpenSearchStatusException(CONTROLLER_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
         }
 
         if (!request.hasContent()) {

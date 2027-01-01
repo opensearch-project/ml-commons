@@ -326,7 +326,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             }
 
             if (mlTask.getTaskType() == MLTaskType.BATCH_PREDICTION && !mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()) {
-                throw new IllegalStateException(BATCH_INFERENCE_DISABLED_ERR_MSG);
+                throw new OpenSearchStatusException(BATCH_INFERENCE_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
             }
 
             if (mlTask.getTaskType() == MLTaskType.BATCH_PREDICTION && mlTask.getFunctionName() == FunctionName.REMOTE) {
