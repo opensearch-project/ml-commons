@@ -159,7 +159,8 @@ public class AwsConnectorExecutor extends AbstractConnectorExecutor {
                         connector,
                         scriptService,
                         mlGuard,
-                        action
+                        action,
+                        headers
                     )
                 )
                 .build();
