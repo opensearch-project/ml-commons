@@ -13,6 +13,10 @@ import org.opensearch.ml.utils.TestHelper;
 
 public class RestMLUnknownAccessModeIT extends MLCommonsRestTestCase {
 
+    private static final String CONNECTOR = "{\"name\": \"c\", \"version\": \"1\", \"protocol\": \"http\","
+        + " \"credential\": {\"key\": \"dummy\"}, \"actions\": [{\"action_type\": \"predict\", \"method\": \"POST\","
+        + " \"url\": \"https://api.openai.com/v1/chat/completions\", \"request_body\": \"{}\"}]}";
+
     public void testRegisterModelGroupWithUnknownAccessMode_ReturnsBadRequest() throws IOException {
         assertBadRequest("POST", "/_plugins/_ml/model_groups/_register", "{\"name\": \"unknown-access\", \"access_mode\": \"privte\"}");
     }
@@ -33,6 +37,21 @@ public class RestMLUnknownAccessModeIT extends MLCommonsRestTestCase {
                 + " \"credential\": {\"key\": \"dummy\"}, \"actions\": [{\"action_type\": \"predict\", \"method\": \"POST\","
                 + " \"url\": \"https://api.openai.com/v1/chat/completions\", \"request_body\": \"{}\"}]}"
         );
+    }
+
+    public void testRegisterModelWithUnknownAccessMode_ReturnsBadRequest() throws IOException {
+        assertBadRequest(
+            "POST",
+            "/_plugins/_ml/models/_register",
+            "{\"name\": \"unknown-access-model\", \"function_name\": \"remote\", \"connector_id\": \"any\", \"access_mode\": \"privte\"}"
+        );
+    }
+
+    public void testUpdateConnectorWithUnknownAccessMode_ReturnsBadRequest() throws IOException {
+        Response response = TestHelper.makeRequest(client(), "POST", "/_plugins/_ml/connectors/_create", null, CONNECTOR, null);
+        String connectorId = (String) parseResponseToMap(response).get("connector_id");
+
+        assertBadRequest("PUT", "/_plugins/_ml/connectors/" + connectorId, "{\"access_mode\": \"privte\"}");
     }
 
     private void assertBadRequest(String method, String path, String body) {

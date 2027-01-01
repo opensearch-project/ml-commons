@@ -39,7 +39,7 @@ public class AccessModeTest {
                 IllegalArgumentException.class,
                 () -> AccessMode.from(value)
             );
-            assertEquals("Wrong access value [" + value + "], must be one of public, private, restricted", e.getMessage());
+            assertEquals("Wrong access value, must be one of public, private, restricted", e.getMessage());
         }
     }
 }

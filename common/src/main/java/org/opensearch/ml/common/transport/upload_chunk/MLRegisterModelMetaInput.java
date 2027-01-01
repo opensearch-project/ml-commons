@@ -13,7 +13,6 @@ import static org.opensearch.ml.common.utils.StringUtils.filteredParameterMap;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import org.opensearch.Version;
@@ -458,7 +457,7 @@ public class MLRegisterModelMetaInput implements ToXContentObject, Writeable {
                     }
                     break;
                 case ACCESS_MODE:
-                    accessMode = AccessMode.from(parser.text().toLowerCase(Locale.ROOT));
+                    accessMode = AccessMode.from(parser.text());
                     break;
                 case ADD_ALL_BACKEND_ROLES:
                     isAddAllBackendRoles = parser.booleanValue();

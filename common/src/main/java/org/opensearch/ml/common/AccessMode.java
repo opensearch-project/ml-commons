@@ -42,7 +42,7 @@ public enum AccessMode {
         }
         AccessMode accessMode = cache.get(value.toLowerCase(Locale.ROOT));
         if (accessMode == null) {
-            throw new IllegalArgumentException("Wrong access value [" + value + "], must be one of public, private, restricted");
+            throw new IllegalArgumentException("Wrong access value, must be one of public, private, restricted");
         }
         return accessMode;
     }
