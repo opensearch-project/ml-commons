@@ -288,10 +288,12 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                                         if (!mlFeatureEnabledSetting.isRemoteAgenticMemoryEnabled()) {
                                             boolean usesRemoteMemory = memorySpec != null
                                                 && MLMemoryType.REMOTE_AGENTIC_MEMORY.name().equalsIgnoreCase(memorySpec.getType());
-                                            String memoryConfig = requestParameters != null
-                                                ? requestParameters.get(MEMORY_CONFIGURATION_FIELD)
-                                                : null;
-                                            if (usesRemoteMemory || !Strings.isNullOrEmpty(memoryConfig)) {
+                                            // The runners merge the agent's stored parameters with the request before they
+                                            // build the memory, so a memory_configuration stored at register time reaches
+                                            // the remote memory exactly like one sent with the request.
+                                            boolean hasMemoryConfiguration = hasParameter(requestParameters, MEMORY_CONFIGURATION_FIELD)
+                                                || hasParameter(finalMlAgent.getParameters(), MEMORY_CONFIGURATION_FIELD);
+                                            if (usesRemoteMemory || hasMemoryConfiguration) {
                                                 logAgentExecutionFailure(
                                                     finalMlAgent.getType(),
                                                     agentId,
@@ -1904,4 +1906,8 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
         return retrievedStructuredHistory;
     }
 
+    /** Whether {@code parameters} holds a non-empty value for {@code name}. */
+    private static boolean hasParameter(Map<String, String> parameters, String name) {
+        return parameters != null && !Strings.isNullOrEmpty(parameters.get(name));
+    }
 }

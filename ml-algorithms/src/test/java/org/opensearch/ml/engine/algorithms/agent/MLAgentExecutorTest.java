@@ -13,6 +13,7 @@ import static org.mockito.Mockito.*;
 import static org.opensearch.ml.common.CommonValue.MCP_CONNECTORS_FIELD;
 import static org.opensearch.ml.common.agui.AGUIConstants.AGUI_PARAM_CONTEXT;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_REMOTE_AGENTIC_MEMORY_DISABLED_MESSAGE;
 import static org.opensearch.ml.engine.algorithms.agent.MLAgentExecutor.QUESTION;
 
 import java.io.IOException;
@@ -2218,6 +2219,73 @@ public class MLAgentExecutorTest {
         mlAgentExecutor.execute(agentInput, listener, channel);
 
         verify(listener, timeout(5000).atLeastOnce()).onFailure(any(OpenSearchStatusException.class));
+    }
+
+    /**
+     * A memory_configuration stored in the agent's own parameters reaches the remote memory through the runners'
+     * merged parameters, so the setting has to refuse it like one sent with the request.
+     */
+    @Test
+    public void testExecute_remoteAgenticMemoryDisabled_refusesMemoryConfigurationStoredOnTheAgent() throws IOException {
+        when(mlFeatureEnabledSetting.isRemoteAgenticMemoryEnabled()).thenReturn(false);
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test-agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test-model").build())
+            .memory(MLMemorySpec.builder().type(MLMemoryType.CONVERSATION_INDEX.name()).build())
+            .parameters(Map.of(AgentUtils.MEMORY_CONFIGURATION_FIELD, "{\"endpoint\":\"https://memory.example\"}"))
+            .build();
+
+        mockSdkClientResponse(buildAgentResponse(agent));
+
+        Map<String, String> parameters = new HashMap<>();
+        parameters.put("question", "test question");
+        RemoteInferenceInputDataSet dataset = RemoteInferenceInputDataSet.builder().parameters(parameters).build();
+        AgentMLInput agentInput = new AgentMLInput("test-agent", null, FunctionName.AGENT, dataset);
+
+        mlAgentExecutor.execute(agentInput, listener, channel);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener, timeout(5000)).onFailure(captor.capture());
+        assertTrue(captor.getValue() instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) captor.getValue()).status());
+        assertEquals(ML_COMMONS_REMOTE_AGENTIC_MEMORY_DISABLED_MESSAGE, captor.getValue().getMessage());
+    }
+
+    /** With the setting on, a stored memory_configuration is no reason to refuse the run. */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testExecute_remoteAgenticMemoryEnabled_acceptsMemoryConfigurationStoredOnTheAgent() throws IOException {
+        mockLocalNode();
+        when(mlFeatureEnabledSetting.isRemoteAgenticMemoryEnabled()).thenReturn(true);
+        MLAgent agent = MLAgent
+            .builder()
+            .name("test-agent")
+            .type(MLAgentType.CONVERSATIONAL.name())
+            .llm(LLMSpec.builder().modelId("test-model").build())
+            .parameters(Map.of(AgentUtils.MEMORY_CONFIGURATION_FIELD, "{\"endpoint\":\"https://memory.example\"}"))
+            .build();
+
+        mockSdkClientResponse(buildAgentResponse(agent));
+
+        MLAgentExecutor spyExecutor = spy(mlAgentExecutor);
+        doReturn(mlAgentRunner).when(spyExecutor).getAgentRunner(any(), any());
+        doAnswer(invocation -> {
+            ActionListener<Object> agentListener = invocation.getArgument(2);
+            agentListener.onResponse(ModelTensorOutput.builder().mlModelOutputs(new ArrayList<>()).build());
+            return null;
+        }).when(mlAgentRunner).run(any(), any(), any(), any());
+
+        Map<String, String> parameters = new HashMap<>();
+        parameters.put("question", "test question");
+        RemoteInferenceInputDataSet dataset = RemoteInferenceInputDataSet.builder().parameters(parameters).build();
+        AgentMLInput agentInput = new AgentMLInput("test-agent", null, FunctionName.AGENT, dataset);
+
+        spyExecutor.execute(agentInput, listener, channel);
+
+        verify(listener, timeout(5000).atLeastOnce()).onResponse(any());
+        verify(listener, never()).onFailure(any());
     }
 
     /**
