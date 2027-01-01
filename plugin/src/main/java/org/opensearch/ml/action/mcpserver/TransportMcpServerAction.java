@@ -17,12 +17,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.mcpserver.action.MLMcpServerAction;
 import org.opensearch.ml.common.transport.mcpserver.requests.register.McpToolRegisterInput;
@@ -66,7 +67,7 @@ public class TransportMcpServerAction extends HandledTransportAction<ActionReque
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLMcpServerResponse> listener) {
         try {
             if (!mlFeatureEnabledSetting.isMcpServerEnabled()) {
-                listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE));
+                listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
                 return;
             }
             MLMcpServerRequest mlMcpServerRequest = MLMcpServerRequest.fromActionRequest(request);

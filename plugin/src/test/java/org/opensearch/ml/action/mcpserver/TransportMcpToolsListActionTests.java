@@ -19,12 +19,14 @@ import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.cluster.DiscoveryNodeHelper;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
@@ -127,6 +129,7 @@ public class TransportMcpToolsListActionTests extends OpenSearchTestCase {
             "The MCP server is not enabled. To enable, please update the setting plugins.ml_commons.mcp_server_enabled",
             argumentCaptor.getValue().getMessage()
         );
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchException) argumentCaptor.getValue()).status());
     }
 
     public void test_doExecute_exception() {

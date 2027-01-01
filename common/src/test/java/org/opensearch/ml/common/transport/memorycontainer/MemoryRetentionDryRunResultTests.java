@@ -76,6 +76,7 @@ public class MemoryRetentionDryRunResultTests {
     public void testXContentShapeMatchesContract() throws IOException {
         String json = toJson(sampleResult());
 
+        assertTrue(json.contains("\"memory_container_id\":\"agent-customer-support-abc123\""));
         assertTrue(json.contains("\"container_id\":\"agent-customer-support-abc123\""));
         assertTrue(json.contains("\"evaluated_at\":1752634800000"));
         assertTrue(json.contains("\"policy_source\":\"stored\""));
@@ -153,6 +154,7 @@ public class MemoryRetentionDryRunResultTests {
         String json = toJson(response);
         // Single container: bare object, not an array
         assertTrue(json.startsWith("{"));
+        assertTrue(json.contains("\"memory_container_id\":\"agent-customer-support-abc123\""));
         assertTrue(json.contains("\"container_id\":\"agent-customer-support-abc123\""));
         // Single-container branch does not surface skipped_count
         assertTrue(!json.contains("skipped_count"));
@@ -199,6 +201,7 @@ public class MemoryRetentionDryRunResultTests {
                 json
             )
             .map();
+        assertEquals("agent-customer-support-abc123", parsed.get("memory_container_id"));
         assertEquals("agent-customer-support-abc123", parsed.get("container_id"));
         assertEquals(1480, ((Number) parsed.get("total_would_delete")).intValue());
     }

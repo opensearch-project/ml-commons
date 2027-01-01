@@ -195,6 +195,7 @@ public class UpdateConnectorTransportAction extends HandledTransportAction<Actio
                                         updatedProtocol,
                                         mlCreateConnectorInput.getAuthConfig(),
                                         mlCreateConnectorInput.getCredential(),
+                                        mlCreateConnectorInput.getParameters(),
                                         mlFeatureEnabledSetting,
                                         clusterService::state
                                     );

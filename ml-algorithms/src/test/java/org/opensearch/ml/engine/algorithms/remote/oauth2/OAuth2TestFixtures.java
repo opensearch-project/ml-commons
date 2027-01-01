@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CON
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED;
 import static org.opensearch.ml.engine.algorithms.remote.RemoteConnectorExecutor.RETRY_EXECUTOR;
 
@@ -439,6 +440,7 @@ public final class OAuth2TestFixtures {
             .builder()
             .put(ML_COMMONS_CONNECTOR_AUTH_ENABLED.getKey(), true)
             .put(ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.getKey(), true)
+            .put(ML_COMMONS_VERTEXAI_ADC_ENABLED.getKey(), true)
             .putList(ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX.getKey(), PUBLIC_TOKEN_URL_PATTERN)
             .build();
         return new ClusterSettings(
@@ -447,17 +449,19 @@ public final class OAuth2TestFixtures {
                 .of(
                     ML_COMMONS_CONNECTOR_AUTH_ENABLED,
                     ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED,
+                    ML_COMMONS_VERTEXAI_ADC_ENABLED,
                     ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX,
                     ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS
                 )
         );
     }
 
-    /** Feature settings whose two connector flags and trusted token endpoints are those of {@code clusterSettings}. */
+    /** Feature settings whose connector flags and trusted token endpoints are those of {@code clusterSettings}. */
     public static MLFeatureEnabledSetting featureSettings(ClusterSettings clusterSettings) {
         MLFeatureEnabledSetting settings = mock(MLFeatureEnabledSetting.class);
         when(settings.isConnectorAuthEnabled()).thenAnswer(invocation -> clusterSettings.get(ML_COMMONS_CONNECTOR_AUTH_ENABLED));
         when(settings.isVertexAIConnectorEnabled()).thenAnswer(invocation -> clusterSettings.get(ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED));
+        when(settings.isVertexAIAdcEnabled()).thenAnswer(invocation -> clusterSettings.get(ML_COMMONS_VERTEXAI_ADC_ENABLED));
         when(settings.getTrustedOAuth2TokenEndpoints())
             .thenAnswer(invocation -> new TokenEndpointAllowlist(clusterSettings.get(ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX)));
         when(settings.getOAuth2ExtensionGrants())

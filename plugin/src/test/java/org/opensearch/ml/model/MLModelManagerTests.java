@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -97,6 +98,7 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.Version;
 import org.opensearch.action.DocWriteRequest;
+import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexRequest;
@@ -1039,6 +1041,88 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         verify(mlIndicesHandler).initModelIndexIfAbsent(any());
         verify(client, times(3)).index(any(), any());
         verify(modelHelper).downloadAndSplit(eq(modelFormat), eq(modelId), eq(modelName), eq(version), eq(url), any(), any(), any());
+    }
+
+    public void testRegisterMLModel_CustomModelId_ChunkWritesAreCreateOnly() throws IOException {
+        List<IndexRequest> requests = registerFromUrlAndCaptureIndexRequests(registerModelInput.toBuilder().modelId(modelId).build());
+        assertEquals(modelId + "_0", requests.get(1).id());
+        assertEquals(DocWriteRequest.OpType.CREATE, requests.get(1).opType());
+        assertEquals(modelId + "_1", requests.get(2).id());
+        assertEquals(DocWriteRequest.OpType.CREATE, requests.get(2).opType());
+    }
+
+    public void testRegisterMLModel_GeneratedModelId_ChunkWritesStayPlainIndex() throws IOException {
+        List<IndexRequest> requests = registerFromUrlAndCaptureIndexRequests(registerModelInput);
+        assertEquals(DocWriteRequest.OpType.INDEX, requests.get(1).opType());
+        assertEquals(DocWriteRequest.OpType.INDEX, requests.get(2).opType());
+    }
+
+    public void testRegisterMLModel_HiddenModel_ChunkWritesStayPlainIndex() throws IOException {
+        // a hidden model is re-registered over its own fixed id, so its chunks must keep overwriting
+        List<IndexRequest> requests = registerFromUrlAndCaptureIndexRequests(
+            registerModelInput.toBuilder().modelId(modelName).isHidden(true).build()
+        );
+        assertEquals(DocWriteRequest.OpType.INDEX, requests.get(1).opType());
+        assertEquals(DocWriteRequest.OpType.INDEX, requests.get(2).opType());
+    }
+
+    public void testRegisterMLModel_CustomModelId_ChunkIdCollisionFailsWithoutOverwriting() throws IOException {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_client_ThreadContext(client, threadPool, threadContext);
+        mock_MLIndicesHandler_initModelIndex(mlIndicesHandler, true);
+        String chunkId = modelId + "_0";
+        // the model document is created, then chunk 0 lands on an id another document already holds
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            IndexResponse indexResponse = mock(IndexResponse.class);
+            when(indexResponse.getId()).thenReturn(modelId);
+            listener.onResponse(indexResponse);
+            return null;
+        }).doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onFailure(new VersionConflictEngineException(new ShardId("test", "test", 1), chunkId, "document already exists"));
+            return null;
+        }).when(client).index(any(), any());
+        mockDownloadAndSplitIntoTwoChunks();
+
+        modelManager.registerMLModel(registerModelInput.toBuilder().modelId(modelId).build(), mlTask);
+
+        // stops at the conflicting chunk, fails the task and removes the half-registered model
+        verify(client, times(2)).index(any(), any());
+        ArgumentCaptor<Map<String, Object>> taskUpdate = ArgumentCaptor.forClass(Map.class);
+        verify(mlTaskManager, atLeastOnce()).updateMLTask(eq("taskId1"), any(), taskUpdate.capture(), anyLong(), eq(true));
+        assertEquals(MLTaskState.FAILED, taskUpdate.getValue().get(MLTask.STATE_FIELD));
+        ArgumentCaptor<DeleteRequest> deleteCaptor = ArgumentCaptor.forClass(DeleteRequest.class);
+        verify(client, atLeastOnce()).delete(deleteCaptor.capture());
+        assertEquals(modelId, deleteCaptor.getValue().id());
+    }
+
+    private List<IndexRequest> registerFromUrlAndCaptureIndexRequests(MLRegisterModelInput input) throws IOException {
+        doNothing().when(mlTaskManager).checkLimitAndAddRunningTask(any(), any());
+        when(mlCircuitBreakerService.checkOpenCB()).thenReturn(null);
+        when(threadPool.executor(REGISTER_THREAD_POOL)).thenReturn(taskExecutorService);
+        mock_MLIndicesHandler_initModelIndex(mlIndicesHandler, true);
+        mock_client_index(client, modelId);
+        mockDownloadAndSplitIntoTwoChunks();
+
+        modelManager.registerMLModel(input, mlTask);
+
+        ArgumentCaptor<IndexRequest> captor = ArgumentCaptor.forClass(IndexRequest.class);
+        verify(client, times(3)).index(captor.capture(), any());
+        return captor.getAllValues();
+    }
+
+    // setUpMock_DownloadModelFile answers on argument 6, which is the function name since downloadAndSplit grew an argument
+    private void mockDownloadAndSplitIntoTwoChunks() throws IOException {
+        String[] chunks = createTempChunkFiles();
+        doAnswer(invocation -> {
+            ActionListener<Map<String, Object>> listener = invocation.getArgument(7);
+            listener
+                .onResponse(Map.of(MODEL_SIZE_IN_BYTES, 1000L, CHUNK_FILES, Arrays.asList(chunks[0], chunks[1]), MODEL_FILE_HASH, "hash"));
+            return null;
+        }).when(modelHelper).downloadAndSplit(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Ignore

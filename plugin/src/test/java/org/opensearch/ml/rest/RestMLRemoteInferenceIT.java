@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.rest;
 
+import static org.opensearch.ml.utils.TestHelper.OPENAI_CHAT_MODEL;
+
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -56,7 +58,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         + "    \"content_type\": \"application/json\",\n"
         + "    \"max_tokens\": 7,\n"
         + "    \"temperature\": 0,\n"
-        + "    \"model\": \"gpt-4o-mini\"\n"
+        + "    \"model\": \""
+        + OPENAI_CHAT_MODEL
+        + "\"\n"
         + "  },\n"
         + "  \"credential\": {\n"
         + "    \"openAI_key\": \""
@@ -71,7 +75,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
         + "       \"headers\": {\n"
         + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
         + "       },\n"
-        + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+        + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
         + "      }\n"
         + "  ]\n"
         + "}";
@@ -455,7 +459,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             + "      \"content_type\": \"application/json\",\n"
             + "      \"max_tokens\": 7,\n"
             + "      \"temperature\": 0,\n"
-            + "      \"model\": \"gpt-4o-mini\"\n"
+            + "      \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "  },\n"
             + "  \"credential\": {\n"
             + "      \"openAI_key\": \""
@@ -523,7 +529,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
             + "      \"endpoint\": \"api.openai.com\",\n"
             + "      \"auth\": \"API_Key\",\n"
             + "      \"content_type\": \"application/json\",\n"
-            + "      \"model\": \"gpt-4o-mini\"\n"
+            + "      \"model\": \""
+            + OPENAI_CHAT_MODEL
+            + "\"\n"
             + "  },\n"
             + "  \"credential\": {\n"
             + "      \"openAI_key\": \""
@@ -856,7 +864,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "    \"content_type\": \"application/json\",\n"
                     + "    \"max_tokens\": 7,\n"
                     + "    \"temperature\": 0,\n"
-                    + "    \"model\": \"gpt-4o-mini\",\n"
+                    + "    \"model\": \""
+                    + OPENAI_CHAT_MODEL
+                    + "\",\n"
                     + "    \"skip_validating_missing_parameters\": \"true\"\n"
                     + "  },\n"
                     + "  \"credential\": {\n"
@@ -872,7 +882,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "       \"headers\": {\n"
                     + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
                     + "       },\n"
-                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
                     + "      }\n"
                     + "  ]\n"
                     + "}";
@@ -893,7 +903,9 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "    \"content_type\": \"application/json\",\n"
                     + "    \"max_tokens\": 7,\n"
                     + "    \"temperature\": 0,\n"
-                    + "    \"model\": \"gpt-4o-mini\",\n"
+                    + "    \"model\": \""
+                    + OPENAI_CHAT_MODEL
+                    + "\",\n"
                     + "    \"skip_validating_missing_parameters\": \"false\"\n"
                     + "  },\n"
                     + "  \"credential\": {\n"
@@ -909,7 +921,7 @@ public class RestMLRemoteInferenceIT extends MLCommonsRestTestCase {
                     + "       \"headers\": {\n"
                     + "          \"Authorization\": \"Bearer ${credential.openAI_key}\"\n"
                     + "       },\n"
-                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature} }\"\n"
+                    + "       \"request_body\": \"{ \\\"model\\\": \\\"${parameters.model}\\\", \\\"messages\\\": [{\\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"${parameters.prompt}\\\"}],  \\\"max_completion_tokens\\\": ${parameters.max_tokens},  \\\"temperature\\\": ${parameters.temperature},  \\\"reasoning_effort\\\": \\\"none\\\" }\"\n"
                     + "      }\n"
                     + "  ]\n"
                     + "}";

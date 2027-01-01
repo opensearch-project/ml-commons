@@ -16,6 +16,8 @@ import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CON
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_AUTH_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_ADC_ENABLED;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.CLIENT_SECRET;
@@ -132,6 +134,10 @@ public class AuthorizationProviderFactoryTests {
 
     private void setVertexAiEnabled(boolean enabled) {
         clusterSettings.applySettings(Settings.builder().put(ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.getKey(), enabled).build());
+    }
+
+    private void setVertexAiAdcEnabled(boolean enabled) {
+        clusterSettings.applySettings(Settings.builder().put(ML_COMMONS_VERTEXAI_ADC_ENABLED.getKey(), enabled).build());
     }
 
     /** The 403 the provider answers with, and its message. */
@@ -275,6 +281,27 @@ public class AuthorizationProviderFactoryTests {
         assertEquals(ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE, forbidden(provider));
         assertTrue(recorded.isEmpty());
         assertTrue(counted.isEmpty());
+    }
+
+    @Test
+    public void aLegacyAdcConnector_isRefusedWhileTheAdcSettingIsOff_readLiveBeforeEveryHandOut() {
+        AuthorizationProvider provider = factory.providerFor(googleAdcConnector(ACTION_URL));
+
+        setVertexAiAdcEnabled(false);
+        assertEquals(ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE, forbidden(provider));
+        // With both settings off the connector's protocol setting is named first, as at write time.
+        setVertexAiEnabled(false);
+        assertEquals(ML_COMMONS_VERTEXAI_CONNECTOR_DISABLED_MESSAGE, forbidden(provider));
+        assertTrue(recorded.isEmpty());
+        assertTrue(counted.isEmpty());
+    }
+
+    @Test
+    public void aLegacyServiceAccountConnector_isNotGatedByTheAdcSetting() throws Exception {
+        AuthorizationProvider provider = factory.providerFor(googleServiceAccountConnector(ACTION_URL));
+
+        setVertexAiAdcEnabled(false);
+        assertEquals("tok-1", token(provider));
     }
 
     @Test

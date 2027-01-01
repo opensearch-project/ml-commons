@@ -119,6 +119,7 @@ public class TransportCreateConnectorAction extends HandledTransportAction<Actio
                 .validateAuth(
                     mlCreateConnectorInput.getProtocol(),
                     mlCreateConnectorInput.getAuthConfig(),
+                    mlCreateConnectorInput.getParameters(),
                     mlFeatureEnabledSetting,
                     clusterService::state
                 );
