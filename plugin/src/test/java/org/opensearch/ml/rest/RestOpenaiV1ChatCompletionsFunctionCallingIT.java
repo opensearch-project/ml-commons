@@ -88,7 +88,6 @@ public class RestOpenaiV1ChatCompletionsFunctionCallingIT extends RestBaseAgentT
                     + "    },\n"
                     + "    \"model_parameters\": {\n"
                     + "      \"max_iteration\": 5,\n"
-                    + "      \"reasoning_effort\": \"none\",\n"
                     + "      \"stop_when_no_tool_found\": true,\n"
                     + "      \"system_prompt\": \"You are a helpful assistant. Use tools when needed.\"\n"
                     + "    }\n"
