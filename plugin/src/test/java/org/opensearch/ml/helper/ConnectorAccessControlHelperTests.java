@@ -262,6 +262,56 @@ public class ConnectorAccessControlHelperTests extends OpenSearchTestCase {
     }
 
     // todo will remove later.
+    @Test
+    public void test_validateConnectorAccess_explicitUser_isCheckedInsteadOfTheThreadContext() {
+        // No user in the thread context, as inside a stashed context; the caller passes the user it captured before.
+        when(client.threadPool()).thenReturn(threadPool);
+        when(threadPool.getThreadContext()).thenReturn(threadContext);
+        HttpConnector httpConnector = HttpConnector
+            .builder()
+            .name("testConnector")
+            .protocol(ConnectorProtocols.HTTP)
+            .owner(User.parse("owner|role-3|null"))
+            .description("This is test connector")
+            .backendRoles(Collections.singletonList("role-3"))
+            .accessMode(AccessMode.RESTRICTED)
+            .build();
+        doAnswer(invocation -> {
+            ActionListener<Connector> listener = invocation.getArgument(5);
+            listener.onResponse(httpConnector);
+            return null;
+        }).when(connectorAccessControlHelper).getConnector(any(), any(), any(), any(), any(), any());
+
+        connectorAccessControlHelper
+            .validateConnectorAccess(sdkClient, client, user, "anyId", null, mlFeatureEnabledSetting, actionListener);
+
+        verify(actionListener).onResponse(false);
+    }
+
+    @Test
+    public void test_validateConnectorAccess_noUserInThreadContext_isTakenForAccessControlDisabled() {
+        // The overload without a user reads the thread context; an empty one means a cluster without the security
+        // plugin, so it grants. Callers inside a stashed context must use the overload that takes the user.
+        when(client.threadPool()).thenReturn(threadPool);
+        when(threadPool.getThreadContext()).thenReturn(threadContext);
+
+        connectorAccessControlHelper.validateConnectorAccess(sdkClient, client, "anyId", null, mlFeatureEnabledSetting, actionListener);
+
+        verify(actionListener).onResponse(true);
+        verify(connectorAccessControlHelper, never()).getConnector(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void test_validateConnectorAccess_explicitAdminUser_return_true() {
+        User admin = User.parse("admin|role-1|all_access");
+
+        connectorAccessControlHelper
+            .validateConnectorAccess(sdkClient, client, admin, "anyId", null, mlFeatureEnabledSetting, actionListener);
+
+        verify(actionListener).onResponse(true);
+        verify(connectorAccessControlHelper, never()).getConnector(any(), any(), any(), any(), any(), any());
+    }
+
     public void test_validateConnectorAccess_user_isNotAdmin_hasNoBackendRole_return_false_old() {
         GetResponse getResponse = createGetResponse(ImmutableList.of("role-3"));
         Client client = mock(Client.class);

@@ -624,10 +624,13 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         boolean isUpdateModelCache
     ) {
         if (Strings.hasLength(mlModel.getConnectorId())) {
+            // This runs inside the stashed thread context, so the check gets the user captured before the stash
+            // rather than reading an empty context and taking it for a cluster without the security plugin.
             connectorAccessControlHelper
                 .validateConnectorAccess(
                     sdkClient,
                     client,
+                    user,
                     newConnectorId,
                     tenantId,
                     mlFeatureEnabledSetting,

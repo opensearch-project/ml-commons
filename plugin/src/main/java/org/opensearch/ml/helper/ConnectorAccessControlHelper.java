@@ -54,6 +54,7 @@ import lombok.extern.log4j.Log4j2;
 public class ConnectorAccessControlHelper {
 
     private volatile Boolean connectorAccessControlEnabled;
+    private volatile boolean warnedMissingUser;
 
     public ConnectorAccessControlHelper(ClusterService clusterService, Settings settings) {
         connectorAccessControlEnabled = ML_COMMONS_CONNECTOR_ACCESS_CONTROL_ENABLED.get(settings);
@@ -97,8 +98,32 @@ public class ConnectorAccessControlHelper {
         MLFeatureEnabledSetting mlFeatureEnabledSetting,
         ActionListener<Boolean> listener
     ) {
+        validateConnectorAccess(
+            sdkClient,
+            client,
+            RestActionUtils.getUserContext(client),
+            connectorId,
+            tenantId,
+            mlFeatureEnabledSetting,
+            listener
+        );
+    }
 
-        User user = RestActionUtils.getUserContext(client);
+    /**
+     * Checks that {@code user} may use the connector {@code connectorId}. A caller that captured the requesting user
+     * before it stashed the thread context passes that user here: the overload without a user reads it from the thread
+     * context, and inside a stashed context there is none, which {@link #accessControlNotEnabled(User)} takes for a
+     * cluster without the security plugin.
+     */
+    public void validateConnectorAccess(
+        SdkClient sdkClient,
+        Client client,
+        User user,
+        String connectorId,
+        String tenantId,
+        MLFeatureEnabledSetting mlFeatureEnabledSetting,
+        ActionListener<Boolean> listener
+    ) {
         if (!mlFeatureEnabledSetting.isMultiTenancyEnabled()) {
             if (isAdmin(user) || accessControlNotEnabled(user)) {
                 listener.onResponse(true);
@@ -276,6 +301,12 @@ public class ConnectorAccessControlHelper {
     }
 
     public boolean accessControlNotEnabled(User user) {
+        if (user == null && connectorAccessControlEnabled && !warnedMissingUser) {
+            // Expected once on a cluster that enables the setting without the security plugin; on a cluster with the
+            // plugin it means a check ran inside a stashed thread context and was granted for lack of a caller.
+            warnedMissingUser = true;
+            log.warn("Connector access control is enabled but the request carries no user; treating it as access control disabled");
+        }
         return user == null || !connectorAccessControlEnabled;
     }
 
