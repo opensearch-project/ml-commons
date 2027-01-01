@@ -18,6 +18,33 @@ import tools.jackson.databind.ObjectMapper;
 /** Error Message. */
 public class ErrorMessage {
 
+    /** Standard HTTP reason phrases for the 4xx statuses other than 400. */
+    private static final Map<Integer, String> CLIENT_ERROR_REASONS = Map
+        .ofEntries(
+            Map.entry(401, "Unauthorized"),
+            Map.entry(402, "Payment Required"),
+            Map.entry(403, "Forbidden"),
+            Map.entry(404, "Not Found"),
+            Map.entry(405, "Method Not Allowed"),
+            Map.entry(406, "Not Acceptable"),
+            Map.entry(407, "Proxy Authentication Required"),
+            Map.entry(408, "Request Timeout"),
+            Map.entry(409, "Conflict"),
+            Map.entry(410, "Gone"),
+            Map.entry(411, "Length Required"),
+            Map.entry(412, "Precondition Failed"),
+            Map.entry(413, "Request Entity Too Large"),
+            Map.entry(414, "Request-URI Too Long"),
+            Map.entry(415, "Unsupported Media Type"),
+            Map.entry(416, "Requested Range Not Satisfiable"),
+            Map.entry(417, "Expectation Failed"),
+            Map.entry(421, "Misdirected Request"),
+            Map.entry(422, "Unprocessable Entity"),
+            Map.entry(423, "Locked"),
+            Map.entry(424, "Failed Dependency"),
+            Map.entry(429, "Too Many Requests")
+        );
+
     protected Throwable exception;
 
     @Getter
@@ -51,61 +78,9 @@ public class ErrorMessage {
             return "Invalid Request";
         }
         if (status > RestStatus.BAD_REQUEST.getStatus() && status < RestStatus.INTERNAL_SERVER_ERROR.getStatus()) {
-            return clientErrorReason(status);
+            return CLIENT_ERROR_REASONS.getOrDefault(status, "Client Error");
         }
         return "System Error";
-    }
-
-    /** Standard HTTP reason phrase for a 4xx status other than 400. */
-    private static String clientErrorReason(int status) {
-        switch (status) {
-            case 401:
-                return "Unauthorized";
-            case 402:
-                return "Payment Required";
-            case 403:
-                return "Forbidden";
-            case 404:
-                return "Not Found";
-            case 405:
-                return "Method Not Allowed";
-            case 406:
-                return "Not Acceptable";
-            case 407:
-                return "Proxy Authentication Required";
-            case 408:
-                return "Request Timeout";
-            case 409:
-                return "Conflict";
-            case 410:
-                return "Gone";
-            case 411:
-                return "Length Required";
-            case 412:
-                return "Precondition Failed";
-            case 413:
-                return "Request Entity Too Large";
-            case 414:
-                return "Request-URI Too Long";
-            case 415:
-                return "Unsupported Media Type";
-            case 416:
-                return "Requested Range Not Satisfiable";
-            case 417:
-                return "Expectation Failed";
-            case 421:
-                return "Misdirected Request";
-            case 422:
-                return "Unprocessable Entity";
-            case 423:
-                return "Locked";
-            case 424:
-                return "Failed Dependency";
-            case 429:
-                return "Too Many Requests";
-            default:
-                return "Client Error";
-        }
     }
 
     protected String fetchDetails() {

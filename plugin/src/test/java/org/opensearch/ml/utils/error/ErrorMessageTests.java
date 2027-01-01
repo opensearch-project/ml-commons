@@ -12,6 +12,7 @@ import static org.opensearch.core.rest.RestStatus.SERVICE_UNAVAILABLE;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Map;
 
 import org.junit.Test;
 import org.opensearch.core.common.transport.TransportAddress;
@@ -32,21 +33,41 @@ public class ErrorMessageTests {
     }
 
     @Test
-    public void fetchReason_otherClientErrorsUseStatusName() {
-        assertEquals("Unauthorized", new ErrorMessage(new IllegalStateException("x"), 401).getReason());
-        assertEquals("Forbidden", new ErrorMessage(new IllegalStateException("x"), 403).getReason());
-        assertEquals("Not Found", new ErrorMessage(new IllegalStateException("x"), 404).getReason());
-        assertEquals("Conflict", new ErrorMessage(new IllegalStateException("x"), 409).getReason());
-        assertEquals("Request Entity Too Large", new ErrorMessage(new IllegalStateException("x"), 413).getReason());
-        assertEquals("Too Many Requests", new ErrorMessage(new IllegalStateException("x"), 429).getReason());
-    }
+    public void fetchReason_otherClientErrorsUseStandardReasonPhrases() {
+        Map<Integer, String> expectedReasons = Map
+            .ofEntries(
+                Map.entry(401, "Unauthorized"),
+                Map.entry(402, "Payment Required"),
+                Map.entry(403, "Forbidden"),
+                Map.entry(404, "Not Found"),
+                Map.entry(405, "Method Not Allowed"),
+                Map.entry(406, "Not Acceptable"),
+                Map.entry(407, "Proxy Authentication Required"),
+                Map.entry(408, "Request Timeout"),
+                Map.entry(409, "Conflict"),
+                Map.entry(410, "Gone"),
+                Map.entry(411, "Length Required"),
+                Map.entry(412, "Precondition Failed"),
+                Map.entry(413, "Request Entity Too Large"),
+                Map.entry(414, "Request-URI Too Long"),
+                Map.entry(415, "Unsupported Media Type"),
+                Map.entry(416, "Requested Range Not Satisfiable"),
+                Map.entry(417, "Expectation Failed"),
+                Map.entry(421, "Misdirected Request"),
+                Map.entry(422, "Unprocessable Entity"),
+                Map.entry(423, "Locked"),
+                Map.entry(424, "Failed Dependency"),
+                Map.entry(429, "Too Many Requests")
+            );
 
-    @Test
-    public void fetchReason_usesStandardReasonPhrases() {
-        assertEquals("Proxy Authentication Required", new ErrorMessage(new IllegalStateException("x"), 407).getReason());
-        assertEquals("Request-URI Too Long", new ErrorMessage(new IllegalStateException("x"), 414).getReason());
-        assertEquals("Requested Range Not Satisfiable", new ErrorMessage(new IllegalStateException("x"), 416).getReason());
-        assertEquals("Unprocessable Entity", new ErrorMessage(new IllegalStateException("x"), 422).getReason());
+        expectedReasons
+            .forEach(
+                (status, reason) -> assertEquals(
+                    "status " + status,
+                    reason,
+                    new ErrorMessage(new IllegalStateException("x"), status).getReason()
+                )
+            );
     }
 
     @Test
