@@ -8,6 +8,7 @@ package org.opensearch.ml.rest.mcpserver;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_MCP_SERVER_ENABLED;
 
 import java.io.IOException;
@@ -22,12 +23,14 @@ import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.MediaType;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -87,6 +90,21 @@ public class RestMLMcpToolsRemoveActionTests extends OpenSearchTestCase {
             .withContent(bytesReference, MediaType.fromMediaType(XContentType.JSON.mediaType()))
             .build();
         restMLRemoveMcpToolsAction.prepareRequest(restRequest, mock(NodeClient.class));
+    }
+
+    @Test
+    public void test_prepareRequest_featureFlagDisabled() throws IOException {
+        when(mlFeatureEnabledSetting.isMcpServerEnabled()).thenReturn(false);
+        BytesReference bytesReference = BytesReference.fromByteBuffer(ByteBuffer.wrap(removeToolRequest.getBytes(StandardCharsets.UTF_8)));
+        RestRequest restRequest = new FakeRestRequest.Builder(NamedXContentRegistry.EMPTY)
+            .withContent(bytesReference, MediaType.fromMediaType(XContentType.JSON.mediaType()))
+            .build();
+        OpenSearchStatusException e = expectThrows(
+            OpenSearchStatusException.class,
+            () -> restMLRemoveMcpToolsAction.prepareRequest(restRequest, mock(NodeClient.class))
+        );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
+        assertEquals(ML_COMMONS_MCP_SERVER_DISABLED_MESSAGE, e.getMessage());
     }
 
     @Test
