@@ -17,6 +17,7 @@ import static org.junit.Assert.assertTrue;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.CLIENT_ID;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.ISSUER;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.PKCS1_PEM;
+import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.PUBLIC_TOKEN_HOST;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.PUBLIC_TOKEN_URL;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.ecPkcs8Pem;
 import static org.opensearch.ml.engine.algorithms.remote.oauth2.OAuth2TestFixtures.ecPublicKey;
@@ -302,14 +303,16 @@ public class JwtAssertionSignerTests {
 
         JwtSpec full = jwtBearerConfig(
             "",
-            "'subject':'user@example.com','audience':'https://api.example','lifetime_seconds':120,"
+            "'subject':'user@example.com','audience':'https://"
+                + PUBLIC_TOKEN_HOST
+                + "/','lifetime_seconds':120,"
                 + "'additional_claims':{'tenant':'t1','scope':'https://www.googleapis.com/auth/cloud-platform'}"
         ).getJwt();
         Map<String, Object> claims = claims(JwtAssertionSigner.assertion(full, privateKey(), PUBLIC_TOKEN_URL, NOW));
         assertEquals(List.of("iss", "sub", "aud", "iat", "exp", "jti", "scope", "tenant"), new ArrayList<>(claims.keySet()));
         assertEquals(ISSUER, claims.get("iss"));
         assertEquals("user@example.com", claims.get("sub"));
-        assertEquals("https://api.example", claims.get("aud"));
+        assertEquals("https://" + PUBLIC_TOKEN_HOST + "/", claims.get("aud"));
         assertEquals(NOW.getEpochSecond(), number(claims, "iat"));
         assertEquals(NOW.getEpochSecond() + 120, number(claims, "exp"));
         assertEquals("https://www.googleapis.com/auth/cloud-platform", claims.get("scope"));
@@ -342,9 +345,10 @@ public class JwtAssertionSignerTests {
         String again = JwtAssertionSigner.clientAssertion(jwt, CLIENT_ID, privateKey(), PUBLIC_TOKEN_URL, NOW);
         assertNotEquals(claims.get("jti"), claims(again).get("jti"));
 
-        JwtSpec tenant = jwt.toBuilder().audience("https://acme.auth0.com/").build();
+        // The block may name an audience with another path on the token endpoint's origin (Auth0 uses the tenant URL).
+        JwtSpec tenant = jwt.toBuilder().audience("https://" + PUBLIC_TOKEN_HOST + "/").build();
         assertEquals(
-            "https://acme.auth0.com/",
+            "https://" + PUBLIC_TOKEN_HOST + "/",
             claims(JwtAssertionSigner.clientAssertion(tenant, CLIENT_ID, privateKey(), PUBLIC_TOKEN_URL, NOW)).get("aud")
         );
     }
@@ -359,13 +363,63 @@ public class JwtAssertionSignerTests {
         Map<String, String> credential = new HashMap<>(privateKeyCredential(rsaPkcs8Pem()));
         credential.put("client_email", "other@project.iam.gserviceaccount.com");
         credential.put("sub", "user@example.com");
-        credential.put("aud", "https://api.example");
+        credential.put("aud", "https://" + PUBLIC_TOKEN_HOST + "/realm");
 
         Map<String, Object> claims = claims(JwtAssertionSigner.assertion(jwt, snapshot(credential), PUBLIC_TOKEN_URL, NOW));
 
         assertEquals("other@project.iam.gserviceaccount.com", claims.get("iss"));
         assertEquals("user@example.com", claims.get("sub"));
-        assertEquals("https://api.example", claims.get("aud"));
+        assertEquals("https://" + PUBLIC_TOKEN_HOST + "/realm", claims.get("aud"));
+    }
+
+    @Test
+    public void assertion_refusesAnAudienceOffTheOriginOfTheTokenEndpoint_beforeSigning() {
+        // An assertion is a credential for its audience: one addressed elsewhere would let whoever runs that endpoint
+        // replay it at the real one, so only the token endpoint's origin is accepted, for either kind of assertion.
+        for (String audience : List
+            .of(
+                "https://attacker.example/token",
+                "https://" + PUBLIC_TOKEN_HOST + ":8443/token",
+                "http://" + PUBLIC_TOKEN_HOST + "/token",
+                "api://my-app",
+                "urn:example:audience"
+            )) {
+            JwtSpec jwt = jwtBearerConfig().getJwt().toBuilder().audience(audience).build();
+            IllegalArgumentException bearer = assertThrows(
+                IllegalArgumentException.class,
+                () -> JwtAssertionSigner.assertion(jwt, privateKey(), PUBLIC_TOKEN_URL, NOW)
+            );
+            assertEquals(audience, JwtSpec.AUDIENCE_ORIGIN_MESSAGE, bearer.getMessage());
+            IllegalArgumentException client = assertThrows(
+                IllegalArgumentException.class,
+                () -> JwtAssertionSigner.clientAssertion(jwt, CLIENT_ID, privateKey(), PUBLIC_TOKEN_URL, NOW)
+            );
+            assertEquals(audience, JwtSpec.AUDIENCE_ORIGIN_MESSAGE, client.getMessage());
+        }
+        // A reference is checked once resolved, so a credential value cannot steer the assertion elsewhere either.
+        JwtSpec referenced = jwtBearerConfig("", "'audience':'${credential.aud}'").getJwt();
+        Map<String, String> credential = new HashMap<>(privateKeyCredential(rsaPkcs8Pem()));
+        credential.put("aud", "https://attacker.example/");
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> JwtAssertionSigner.assertion(referenced, snapshot(credential), PUBLIC_TOKEN_URL, NOW)
+        );
+        assertEquals(JwtSpec.AUDIENCE_ORIGIN_MESSAGE, e.getMessage());
+        assertFalse("the message repeats no URL", e.getMessage().contains("attacker"));
+    }
+
+    @Test
+    public void assertion_acceptsAnAudienceOnTheOriginOfTheTokenEndpoint_whateverItsPathOrDefaultPort() {
+        for (String audience : List
+            .of(
+                "https://" + PUBLIC_TOKEN_HOST,
+                "https://" + PUBLIC_TOKEN_HOST + "/",
+                "https://" + PUBLIC_TOKEN_HOST + ":443/realm/x",
+                PUBLIC_TOKEN_URL
+            )) {
+            JwtSpec jwt = jwtBearerConfig().getJwt().toBuilder().audience(audience).build();
+            assertEquals(audience, claims(JwtAssertionSigner.assertion(jwt, privateKey(), PUBLIC_TOKEN_URL, NOW)).get("aud"));
+        }
     }
 
     @Test

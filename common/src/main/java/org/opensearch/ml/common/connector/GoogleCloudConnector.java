@@ -163,9 +163,10 @@ public class GoogleCloudConnector extends HttpConnector {
      * identity stands for, built from the stored fields on every call and holding references only: {@code google_adc}
      * for {@code auth_mode: adc}, else the JWT bearer grant with the service account as issuer, its key, the token URI
      * the credential holds (the default when it holds none), the scopes as the single {@code scope} claim and the
-     * assertion lifetime of the Google auth library. The library addresses the assertion to the standard Google token
-     * endpoint whatever token server URI it is configured with, so a credential that holds its own {@code token_uri}
-     * gets that endpoint as the audience; without one, the signer uses the effective token URL, which is that endpoint.
+     * assertion lifetime of the Google auth library. The block names no audience, so the signer addresses the assertion
+     * to the token URI in use: the standard Google endpoint, or the one the credential holds. (The Google auth library
+     * addresses it to the standard endpoint whatever token server URI it is configured with; an assertion for one
+     * endpoint presented to another is the shape the signer refuses.)
      */
     @Override
     public OAuth2AuthConfig getEffectiveAuthConfig() {
@@ -187,7 +188,6 @@ public class GoogleCloudConnector extends HttpConnector {
                 JwtSpec
                     .builder()
                     .issuer(reference(CLIENT_EMAIL_FIELD))
-                    .audience(ownTokenUri ? DEFAULT_TOKEN_URI : null)
                     .privateKey(reference(PRIVATE_KEY_FIELD))
                     .signingAlg(JwtSpec.DEFAULT_SIGNING_ALG)
                     .lifetimeSeconds(SERVICE_ACCOUNT_ASSERTION_LIFETIME_SECONDS)

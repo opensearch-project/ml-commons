@@ -161,6 +161,15 @@ public final class AuthConfigValidator {
             if (!allowlist.matches(canonical)) {
                 throw new IllegalArgumentException(TokenEndpointAllowlist.NOT_ALLOWED_MESSAGE);
             }
+            // A literal audience is held to the token endpoint's origin here; a referenced one, or any audience with a
+            // referenced token URL, is checked when the assertion is signed and both values are known.
+            JwtSpec jwt = config.getJwt();
+            if (jwt != null
+                && jwt.getAudience() != null
+                && !CredentialReference.isReference(jwt.getAudience())
+                && !OAuth2AuthConfig.sameOrigin(jwt.getAudience(), canonical)) {
+                throw new IllegalArgumentException(JwtSpec.AUDIENCE_ORIGIN_MESSAGE);
+            }
         }
     }
 

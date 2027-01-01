@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.opensearch.ml.common.connector.auth.JwtSpec;
+import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
 import org.opensearch.ml.common.connector.auth.PrivateKeys;
 import org.opensearch.ml.common.utils.StringUtils;
 
@@ -114,6 +115,12 @@ final class JwtAssertionSigner {
             claims.put(SUBJECT_CLAIM, subject);
         }
         String audience = credentials.resolve(jwt.getAudience());
+        if (audience != null && !OAuth2AuthConfig.sameOrigin(audience, effectiveTokenUrl)) {
+            // An assertion is a credential for its audience, so the block may only name the origin of the endpoint the
+            // assertion is sent to; checked here, after resolution, so a referenced value is held to the same rule. The
+            // message repeats neither URL.
+            throw new IllegalArgumentException(JwtSpec.AUDIENCE_ORIGIN_MESSAGE);
+        }
         claims.put(AUDIENCE_CLAIM, audience != null ? audience : effectiveTokenUrl);
         long issuedAt = now.getEpochSecond();
         claims.put(ISSUED_AT_CLAIM, issuedAt);

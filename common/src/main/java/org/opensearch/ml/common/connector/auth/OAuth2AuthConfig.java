@@ -409,6 +409,27 @@ public final class OAuth2AuthConfig implements ToXContentObject, Writeable {
     }
 
     /**
+     * The origin of {@code url}: {@code https://host[:port]} with the host canonical and the default port dropped, or
+     * null when {@code url} is not an absolute https URL that {@link #canonicalTokenUrl} accepts.
+     */
+    public static String httpsOrigin(String url) {
+        String canonical;
+        try {
+            canonical = canonicalTokenUrl(url);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        int pathStart = canonical.indexOf('/', HTTPS.length() + "://".length());
+        return pathStart < 0 ? canonical : canonical.substring(0, pathStart);
+    }
+
+    /** Whether {@code url} is an https URL on the origin of {@code tokenUrl}; false when either is not such a URL. */
+    public static boolean sameOrigin(String url, String tokenUrl) {
+        String origin = httpsOrigin(url);
+        return origin != null && origin.equals(httpsOrigin(tokenUrl));
+    }
+
+    /**
      * {@code host} as the token client's URL library prints it: a host name lower-cased; an IPv6 literal in the
      * compressed form of RFC 5952, lower-case groups without leading zeros and the first longest run of two or more
      * zero groups as {@code ::}; an IPv4-mapped literal as the IPv4 address. A literal with a zone id is refused.

@@ -134,10 +134,10 @@ public class GoogleCloudConnectorAuthTests {
 
         OAuth2AuthConfig config = connector.getEffectiveAuthConfig();
 
-        // The token URI is referenced, never copied, the scopes stay one claim value, and the assertion stays addressed to
-        // the Google endpoint, as the library sends it whatever token server URI it is configured with.
-        assertEquals(derived("${credential.token_uri}", TOKEN_URI, scopes), config);
-        assertEquals(TOKEN_URI, config.getJwt().getAudience());
+        // The token URI is referenced, never copied, the scopes stay one claim value, and the block names no audience, so
+        // the assertion is addressed to the token URI in use rather than to the Google endpoint.
+        assertEquals(derived("${credential.token_uri}", null, scopes), config);
+        assertNull(config.getJwt().getAudience());
         assertEquals(List.of("client_email", "private_key", "token_uri"), List.copyOf(config.referencedCredentialKeys()));
     }
 

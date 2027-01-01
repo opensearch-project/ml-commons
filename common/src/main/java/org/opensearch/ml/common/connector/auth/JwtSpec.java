@@ -88,6 +88,9 @@ public final class JwtSpec implements ToXContentObject, Writeable {
     public static final String PRIVATE_KEY_MUST_BE_REFERENCE_MESSAGE = PATH
         + PRIVATE_KEY_FIELD
         + " must be a ${credential.<key>} reference, never the key itself";
+    public static final String AUDIENCE_ORIGIN_MESSAGE = PATH
+        + AUDIENCE_FIELD
+        + " must be an https URL on the origin (scheme, host and port) of the token endpoint";
     public static final String SIGNING_ALG_MESSAGE = PATH + SIGNING_ALG_FIELD + " must be " + RS256 + ", " + PS256 + " or " + ES256;
     public static final String LIFETIME_MESSAGE = PATH
         + LIFETIME_SECONDS_FIELD
