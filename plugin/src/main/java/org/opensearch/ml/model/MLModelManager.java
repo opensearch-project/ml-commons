@@ -1322,7 +1322,18 @@ public class MLModelManager {
                         .setIfSeqNo(getResponse.getSeqNo())
                         .setIfPrimaryTerm(getResponse.getPrimaryTerm())
                         .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-                    client.delete(deleteRequest, ActionListener.wrap(writeListener::onResponse, writeListener::onFailure));
+                    // runBefore has already restored the caller's context, so stash again for the system index write
+                    try (ThreadContext.StoredContext writeContext = client.threadPool().getThreadContext().stashContext()) {
+                        client
+                            .delete(
+                                deleteRequest,
+                                ActionListener
+                                    .runBefore(
+                                        ActionListener.wrap(writeListener::onResponse, writeListener::onFailure),
+                                        writeContext::restore
+                                    )
+                            );
+                    }
                 } else {
                     Map<String, Object> updatedFields = new HashMap<>();
                     updatedFields.put(MLModelGroup.LATEST_VERSION_FIELD, failedVersion - 1);
@@ -1332,7 +1343,17 @@ public class MLModelManager {
                         .setIfSeqNo(getResponse.getSeqNo())
                         .setIfPrimaryTerm(getResponse.getPrimaryTerm())
                         .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-                    client.update(updateRequest, ActionListener.wrap(writeListener::onResponse, writeListener::onFailure));
+                    try (ThreadContext.StoredContext writeContext = client.threadPool().getThreadContext().stashContext()) {
+                        client
+                            .update(
+                                updateRequest,
+                                ActionListener
+                                    .runBefore(
+                                        ActionListener.wrap(writeListener::onResponse, writeListener::onFailure),
+                                        writeContext::restore
+                                    )
+                            );
+                    }
                 }
             }, e -> log.error("Failed to get model group {} to roll back", modelGroupId, e)), context::restore));
         } catch (Exception e) {
