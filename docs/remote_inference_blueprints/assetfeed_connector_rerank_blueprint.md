@@ -13,12 +13,21 @@ API facts used in this blueprint:
 
 ## 0. Add the endpoint to the trusted endpoints
 
+First read the effective setting, including defaults:
+
+```json
+GET /_cluster/settings?include_defaults=true
+```
+
+`plugins.ml_commons.trusted_connector_endpoints_regex` is a list setting. Updating it replaces the entire list, so keep **every** existing pattern (including defaults and custom patterns for other providers) when adding the AssetFeed endpoint. For example, if the current list contains `"<existing-pattern>"`, send both entries in the `PUT` below. Replace that placeholder with all actual existing patterns, or remove it if the list is empty.
+
 ```json
 PUT /_cluster/settings
 {
   "persistent": {
     "plugins.ml_commons.trusted_connector_endpoints_regex": [
-      "^https://api\\.assetfeed\\.com/.*$"
+      "<existing-pattern>",
+      "^https://api\\.assetfeed\\.com/api/v1/models/rerank$"
     ]
   }
 }

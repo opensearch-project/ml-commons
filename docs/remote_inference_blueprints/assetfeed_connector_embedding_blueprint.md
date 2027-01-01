@@ -1,6 +1,6 @@
 # AssetFeed connector blueprint example for embedding model
 
-This blueprint connects OpenSearch to the AssetFeed embeddings API (`assetfeed/assetfeed-embed-v1`). The endpoint accepts and returns the OpenAI embeddings format, so the built-in `connector.pre_process.openai.embedding` and `connector.post_process.openai.embedding` functions are used.
+This blueprint connects OpenSearch to the AssetFeed embeddings API (`assetfeed/assetfeed-embed-v1.3`). The endpoint accepts and returns the OpenAI embeddings format, so the built-in `connector.pre_process.openai.embedding` and `connector.post_process.openai.embedding` functions are used.
 
 Model details: [assetfeed.com/models/embeddings](https://assetfeed.com/models/embeddings). Create an API key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) (sign-in required).
 
@@ -8,18 +8,27 @@ API facts used in this blueprint:
 
 - Endpoint: `POST https://api.assetfeed.com/api/v1/models/embeddings`, header `Authorization: Bearer <key>`.
 - Request: `model`, `input`, and optional `dimensions`, `encoding_format`, `input_type`.
-- `dimensions`: `1024` (default), `512` or `256`.
+- `dimensions`: `768` (default), `512` or `256`.
 - `input_type`: `query` or `document`. Queries are truncated at 512 tokens, documents at 1024 tokens.
 - Up to 64 inputs per request.
 
 ## 0. Add the endpoint to the trusted endpoints
+
+First read the effective setting, including defaults:
+
+```json
+GET /_cluster/settings?include_defaults=true
+```
+
+`plugins.ml_commons.trusted_connector_endpoints_regex` is a list setting. Updating it replaces the entire list, so keep **every** existing pattern (including defaults and custom patterns for other providers) when adding the AssetFeed endpoint. For example, if the current list contains `"<existing-pattern>"`, send both entries in the `PUT` below. Replace that placeholder with all actual existing patterns, or remove it if the list is empty.
 
 ```json
 PUT /_cluster/settings
 {
   "persistent": {
     "plugins.ml_commons.trusted_connector_endpoints_regex": [
-      "^https://api\\.assetfeed\\.com/.*$"
+      "<existing-pattern>",
+      "^https://api\\.assetfeed\\.com/api/v1/models/embeddings$"
     ]
   }
 }
@@ -37,8 +46,8 @@ POST /_plugins/_ml/connectors/_create
   "version": "1",
   "protocol": "http",
   "parameters": {
-    "model": "assetfeed/assetfeed-embed-v1",
-    "dimensions": 1024,
+    "model": "assetfeed/assetfeed-embed-v1.3",
+    "dimensions": 768,
     "input_type": "document"
   },
   "credential": {
@@ -72,8 +81,8 @@ POST /_plugins/_ml/connectors/_create
   "version": "1",
   "protocol": "http",
   "parameters": {
-    "model": "assetfeed/assetfeed-embed-v1",
-    "dimensions": 1024,
+    "model": "assetfeed/assetfeed-embed-v1.3",
+    "dimensions": 768,
     "input_type": "document"
   },
   "credential": {
@@ -106,7 +115,7 @@ Sample response:
 
 ### Dimensions
 
-Set `dimensions` in the connector `parameters` to `1024`, `512` or `256`. The `knn_vector` field in the index (step 6) must use the same value.
+Set `dimensions` in the connector `parameters` to `768`, `512` or `256`. The `knn_vector` field in the index (step 6) must use the same value.
 
 ### Input type
 
@@ -122,8 +131,8 @@ POST /_plugins/_ml/connectors/_create
   "version": "1",
   "protocol": "http",
   "parameters": {
-    "model": "assetfeed/assetfeed-embed-v1",
-    "dimensions": 1024,
+    "model": "assetfeed/assetfeed-embed-v1.3",
+    "dimensions": 768,
     "input_type": "query"
   },
   "credential": {
@@ -178,7 +187,7 @@ POST /_plugins/_ml/models/_register?deploy=true
   "name": "AssetFeed embedding model (document)",
   "function_name": "remote",
   "model_group_id": "TWR0josByE8GuSOJ629m",
-  "description": "assetfeed/assetfeed-embed-v1, input_type document",
+  "description": "assetfeed/assetfeed-embed-v1.3, input_type document",
   "connector_id": "OyB0josB2yd36FqHy3lO"
 }
 ```
@@ -205,7 +214,7 @@ POST /_plugins/_ml/models/_register?deploy=true
   "name": "AssetFeed embedding model (query)",
   "function_name": "remote",
   "model_group_id": "TWR0josByE8GuSOJ629m",
-  "description": "assetfeed/assetfeed-embed-v1, input_type query",
+  "description": "assetfeed/assetfeed-embed-v1.3, input_type query",
   "connector_id": "<QUERY CONNECTOR ID>"
 }
 ```
@@ -231,7 +240,7 @@ Response:
           "name": "sentence_embedding",
           "data_type": "FLOAT32",
           "shape": [
-            1024
+            768
           ],
           "data": [
             ...
@@ -291,7 +300,7 @@ PUT /assetfeed-docs
       "text": { "type": "text" },
       "text_embedding": {
         "type": "knn_vector",
-        "dimension": 1024,
+        "dimension": 768,
         "method": {
           "name": "hnsw",
           "space_type": "cosinesimil",
