@@ -47,6 +47,20 @@ public class DefaultSentenceSegmenterTest {
     public void testClosingQuotesAndRepeatedMarksStayWithTheSentence() {
         assertEquals(List.of("彼は「ありがとう。」と言った。", "本当？！", "次です。"), texts("彼は「ありがとう。」と言った。本当？！次です。"));
         assertEquals(List.of("他说：“你好。”然后走了。", "好。"), texts("他说：“你好。”然后走了。好。"));
+        assertEquals(List.of("他说\"你好。\"然后走了。", "好。"), texts("他说\"你好。\"然后走了。好。"));
+        assertEquals(List.of("他说'你好。'然后走了。", "好。"), texts("他说'你好。'然后走了。好。"));
+        assertEquals(List.of("《你好。》是书名。", "好。"), texts("《你好。》是书名。好。"));
+    }
+
+    @Test
+    public void testIdeographicSpaceBetweenSentences() {
+        assertEquals(List.of("東京です。", "次の文です。"), texts("東京です。\u3000次の文です。"));
+    }
+
+    @Test
+    public void testNoEmptySentenceAtEndOfText() {
+        assertEquals(List.of("東京です。"), texts("東京です。"));
+        assertEquals(List.of("東京です。"), texts("東京です。\u3000"));
     }
 
     @Test
