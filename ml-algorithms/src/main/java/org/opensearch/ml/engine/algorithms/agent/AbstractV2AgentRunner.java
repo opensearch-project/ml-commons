@@ -417,7 +417,9 @@ public abstract class AbstractV2AgentRunner implements MLAgentRunner {
         // confirms the response has nothing in it; otherwise the response is in a shape we can't read.
         String provider = modelProvider.getClass().getSimpleName();
         if (modelProvider.isEmptyReply(dataAsMap)) {
-            throw new EmptyModelResponseException(provider, modelProvider.extractFinishReason(dataAsMap));
+            // The provider says what its own finish reason means: a retry, the error hint and the status follow from that
+            String finishReason = modelProvider.extractFinishReason(dataAsMap);
+            throw new EmptyModelResponseException(provider, finishReason, modelProvider.classifyFinishReason(finishReason));
         }
         if (messageJson == null) {
             throw new IllegalStateException(
