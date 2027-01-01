@@ -28,12 +28,13 @@ dependencies {
     compileOnly group: 'com.google.code.gson', name: 'gson', version: "${versions.gson}"
     compileOnly group: 'org.json', name: 'json', version: '20260719'
     testImplementation group: 'org.json', name: 'json', version: '20260719'
-    implementation('com.google.guava:guava:32.1.3-jre') {
+    implementation('com.google.guava:guava:33.7.2-jre') {
         exclude group: 'com.google.guava', module: 'failureaccess'
         exclude group: 'com.google.code.findbugs', module: 'jsr305'
         exclude group: 'org.checkerframework', module: 'checker-qual'
         exclude group: 'com.google.errorprone', module: 'error_prone_annotations'
         exclude group: 'com.google.j2objc', module: 'j2objc-annotations'
+        exclude group: 'org.jspecify', module: 'jspecify'
         exclude group: 'com.google.guava', module: 'listenablefuture'
     }
     compileOnly ('com.jayway.jsonpath:json-path:2.9.0') {
