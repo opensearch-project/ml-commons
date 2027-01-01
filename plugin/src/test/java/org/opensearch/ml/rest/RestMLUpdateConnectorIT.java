@@ -63,7 +63,7 @@ public class RestMLUpdateConnectorIT extends MLCommonsRestTestCase {
         RequestOptions.Builder options = RequestOptions.DEFAULT.toBuilder();
         options.setWarningsHandler(WarningsHandler.PERMISSIVE);
         request.setOptions(options);
-        Map<String, Object> doc = parseResponseToMap(client().performRequest(request));
+        Map<String, Object> doc = parseResponseToMap(adminClient().performRequest(request));
         return (Map<String, Object>) doc.get("_source");
     }
 }
