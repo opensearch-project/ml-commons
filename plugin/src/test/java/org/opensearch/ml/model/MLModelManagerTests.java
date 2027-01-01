@@ -83,6 +83,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -3020,22 +3021,22 @@ public class MLModelManagerTests extends OpenSearchTestCase {
     private static final Map<String, Object> DEPLOY_FAILED_FIELDS = Map
         .of(MLModel.MODEL_STATE_FIELD, MLModelState.DEPLOY_FAILED, MLModel.CURRENT_WORKER_NODE_COUNT_FIELD, 0);
 
-    public void testMarkDeployFailedUnlessUndeployed_UndeployedModelIsLeftAsIs() {
+    public void testUpdateDeployStateUnlessUndeployed_UndeployedModelIsLeftAsIs() {
         stubStoredModelState("UNDEPLOYED");
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
         verify(client, never()).update(any(UpdateRequest.class), any());
         verify(onDone).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_WriteIsGatedOnTheRead() {
+    public void testUpdateDeployStateUnlessUndeployed_WriteIsGatedOnTheRead() {
         stubStoredModelState("DEPLOYING");
         stubModelStateUpdate(null);
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
         ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
         verify(client).update(updateCaptor.capture(), any());
@@ -3049,38 +3050,132 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         verify(onDone).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_ConcurrentWriteWins() {
-        stubStoredModelState("DEPLOYING");
-        stubModelStateUpdate(new VersionConflictEngineException(new ShardId(ML_MODEL_INDEX, "_na_", 0), modelId, "version conflict"));
+    public void testUpdateDeployStateUnlessUndeployed_ConflictIsRetriedWithAFreshRead() {
+        // A concurrent write from the sync up job or an update model call is not an undeploy, so the failure is still recorded
+        stubStoredModelStates("DEPLOYING", "DEPLOYING");
+        stubModelStateUpdates(versionConflict(), null);
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
-        verify(client).update(any(UpdateRequest.class), any());
-        verify(onDone).run();
+        verify(client, times(2)).get(any(GetRequest.class), any());
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client, times(2)).update(updateCaptor.capture(), any());
+        assertEquals("DEPLOY_FAILED", updateCaptor.getValue().doc().sourceAsMap().get(MLModel.MODEL_STATE_FIELD));
+        assertEquals(6, updateCaptor.getValue().ifSeqNo());
+        verify(onDone, times(1)).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_UpdateFailure() {
-        stubStoredModelState("DEPLOYING");
-        stubModelStateUpdate(new RuntimeException("update failure"));
+    public void testUpdateDeployStateUnlessUndeployed_ConflictFromUndeployLeavesModelUndeployed() {
+        stubStoredModelStates("DEPLOYING", "UNDEPLOYED");
+        stubModelStateUpdates(versionConflict());
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
-        verify(onDone).run();
+        verify(client, times(2)).get(any(GetRequest.class), any());
+        verify(client, times(1)).update(any(UpdateRequest.class), any());
+        verify(onDone, times(1)).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_ModelDeleted() {
-        stubStoredModelState(null);
+    public void testUpdateDeployStateUnlessUndeployed_ConflictRetriesAreBounded() {
+        stubStoredModelStates("DEPLOYING");
+        stubModelStateUpdates(versionConflict());
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client, times(MLModelManager.DEPLOY_STATE_CONFLICT_RETRIES + 1)).update(any(UpdateRequest.class), any());
+        verify(onDone, times(1)).run();
+    }
+
+    public void testUpdateDeployStateUnlessUndeployed_PartialDeployKeepsUndeployed() {
+        // A node finished before the undeploy cancelled the others: the partial result must not overwrite UNDEPLOYED either
+        stubStoredModelState("UNDEPLOYED");
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager
+            .updateDeployStateUnlessUndeployed(
+                modelId,
+                null,
+                Map.of(MLModel.MODEL_STATE_FIELD, MLModelState.PARTIALLY_DEPLOYED, MLModel.CURRENT_WORKER_NODE_COUNT_FIELD, 1),
+                onDone
+            );
 
         verify(client, never()).update(any(UpdateRequest.class), any());
         verify(onDone).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_ReadFailure() {
+    private VersionConflictEngineException versionConflict() {
+        return new VersionConflictEngineException(new ShardId(ML_MODEL_INDEX, "_na_", 0), modelId, "version conflict");
+    }
+
+    /**
+     * Each read returns the next stored state, with the sequence number going up by one per read. The last state repeats.
+     */
+    private void stubStoredModelStates(String... modelStates) {
+        AtomicInteger reads = new AtomicInteger();
+        doAnswer(invocation -> {
+            int read = reads.getAndIncrement();
+            String modelState = modelStates[Math.min(read, modelStates.length - 1)];
+            GetResult getResult = new GetResult(
+                ML_MODEL_INDEX,
+                modelId,
+                5 + read,
+                2,
+                3,
+                true,
+                new BytesArray("{\"model_state\":\"" + modelState + "\"}"),
+                null,
+                null
+            );
+            ActionListener<GetResponse> getListener = invocation.getArgument(1);
+            getListener.onResponse(new GetResponse(getResult));
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+    }
+
+    /**
+     * Each update fails with the next given exception, or succeeds for a null one. The last outcome repeats.
+     */
+    private void stubModelStateUpdates(Exception... failures) {
+        AtomicInteger updates = new AtomicInteger();
+        doAnswer(invocation -> {
+            Exception failure = failures[Math.min(updates.getAndIncrement(), failures.length - 1)];
+            ActionListener<UpdateResponse> updateListener = invocation.getArgument(1);
+            if (failure != null) {
+                updateListener.onFailure(failure);
+            } else {
+                updateListener
+                    .onResponse(
+                        new UpdateResponse(new ShardId(ML_MODEL_INDEX, "_na_", 0), modelId, 6, 2, 4, DocWriteResponse.Result.UPDATED)
+                    );
+            }
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+    }
+
+    public void testUpdateDeployStateUnlessUndeployed_UpdateFailure() {
+        stubStoredModelState("DEPLOYING");
+        stubModelStateUpdate(new RuntimeException("update failure"));
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(onDone).run();
+    }
+
+    public void testUpdateDeployStateUnlessUndeployed_ModelDeleted() {
+        stubStoredModelState(null);
+        Runnable onDone = mock(Runnable.class);
+
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        verify(onDone).run();
+    }
+
+    public void testUpdateDeployStateUnlessUndeployed_ReadFailure() {
         doAnswer(invocation -> {
             ActionListener<GetResponse> getListener = invocation.getArgument(1);
             getListener.onFailure(new RuntimeException("read failure"));
@@ -3088,17 +3183,17 @@ public class MLModelManagerTests extends OpenSearchTestCase {
         }).when(client).get(any(GetRequest.class), any());
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
         verify(client, never()).update(any(UpdateRequest.class), any());
         verify(onDone).run();
     }
 
-    public void testMarkDeployFailedUnlessUndeployed_ThreadPoolException() {
+    public void testUpdateDeployStateUnlessUndeployed_ThreadPoolException() {
         mock_client_ThreadContext_Exception(client, threadPool, threadContext);
         Runnable onDone = mock(Runnable.class);
 
-        modelManager.markDeployFailedUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
+        modelManager.updateDeployStateUnlessUndeployed(modelId, null, DEPLOY_FAILED_FIELDS, onDone);
 
         verify(onDone).run();
     }

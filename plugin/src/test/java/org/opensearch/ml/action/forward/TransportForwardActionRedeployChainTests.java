@@ -190,7 +190,7 @@ public class TransportForwardActionRedeployChainTests extends OpenSearchTestCase
 
     private Map<String, Object> modelUpdateFields() {
         ArgumentCaptor<Map<String, Object>> fields = ArgumentCaptor.forClass(Map.class);
-        verify(mlModelManager).updateModel(eq(MODEL_ID), any(), fields.capture(), any(ActionListener.class));
+        verify(mlModelManager).updateDeployStateUnlessUndeployed(eq(MODEL_ID), any(), fields.capture(), any(Runnable.class));
         return fields.getValue();
     }
 
@@ -203,6 +203,8 @@ public class TransportForwardActionRedeployChainTests extends OpenSearchTestCase
         assertEquals(MLTaskState.COMPLETED_WITH_ERROR, completedTaskFields().get(MLTask.STATE_FIELD));
         Map<String, Object> model = modelUpdateFields();
         assertEquals(MLModelState.PARTIALLY_DEPLOYED, model.get(MLModel.MODEL_STATE_FIELD));
+        // A node that failed may have been cancelled by an undeploy, so a partial result is not written blindly either
+        verify(mlModelManager, never()).updateModel(eq(MODEL_ID), any(), any(Map.class), any(ActionListener.class));
         assertFalse(model.containsKey(MLModel.AUTO_REDEPLOY_RETRY_TIMES_FIELD));
         verify(mlModelAutoReDeployer, times(1)).redeployAModel();
         verify(mlModelAutoReDeployer).onDeployTaskResult(MODEL_ID, TASK_ID, false);

@@ -312,7 +312,7 @@ public class TransportForwardActionTests extends OpenSearchTestCase {
         // a deploy that failed on all nodes may have been cancelled by an undeploy, so the model state is not written blindly
         ArgumentCaptor<Map<String, Object>> modelFields = ArgumentCaptor.forClass(Map.class);
         ArgumentCaptor<Runnable> onDone = ArgumentCaptor.forClass(Runnable.class);
-        verify(mlModelManager).markDeployFailedUnlessUndeployed(eq(modelId), any(), modelFields.capture(), onDone.capture());
+        verify(mlModelManager).updateDeployStateUnlessUndeployed(eq(modelId), any(), modelFields.capture(), onDone.capture());
         verify(mlModelManager, never()).updateModel(anyString(), any(), any(Map.class), any());
         assertEquals(MLModelState.DEPLOY_FAILED, modelFields.getValue().get(MLModel.MODEL_STATE_FIELD));
         assertEquals(0, modelFields.getValue().get(MLModel.CURRENT_WORKER_NODE_COUNT_FIELD));
