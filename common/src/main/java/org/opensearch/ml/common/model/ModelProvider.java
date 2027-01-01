@@ -129,12 +129,52 @@ public abstract class ModelProvider {
     public abstract String extractMessageFromResponse(Map<String, ?> responseData);
 
     /**
+     * The provider's reason for ending a response, read from the full LLM response (for example
+     * OpenAI {@code finish_reason}, Bedrock {@code stopReason}, Gemini {@code finishReason}).
+     * Used to explain an empty reply and decide whether retrying it can help.
+     *
+     * @param responseData the full LLM response data map
+     * @return the finish reason as the provider reports it, or null if it reports none
+     */
+    public String extractFinishReason(Map<String, ?> responseData) {
+        return null;
+    }
+
+    /**
+     * Whether a response is a reply with nothing in it: the provider's usual response shape, but no text
+     * and no tool calls (for example only reasoning, or no content at all after a token limit). The agent
+     * reports such a reply as empty, and may retry it. A response that can't be read for any other reason
+     * is reported as an unexpected format instead.
+     *
+     * The default is false, so every unreadable response is reported as an unexpected format.
+     *
+     * @param responseData the full LLM response data map
+     * @return true if the response is well formed but has no text and no tool calls
+     */
+    public boolean isEmptyReply(Map<String, ?> responseData) {
+        return false;
+    }
+
+    /**
      * Parses an provider-specific format response message JSON string into a unified Message object.
      *
      * @param json JSON string in the provider's native message format
      * @return a Message with content blocks
      */
     public abstract Message parseToUnifiedMessage(String json);
+
+    /**
+     * Parses a provider-specific message into one or more unified messages. Override when one
+     * message can carry several tool results, as Gemini's can. Defaults to
+     * {@link #parseToUnifiedMessage}.
+     *
+     * @param json JSON string in the provider's native message format
+     * @return the parsed messages; empty if the message has no content
+     */
+    public List<Message> parseToUnifiedMessages(String json) {
+        Message message = parseToUnifiedMessage(json);
+        return message == null ? List.of() : List.of(message);
+    }
 
     /**
      * Adds prompt-cache breakpoints after the tool definitions and at the end of the conversation, when

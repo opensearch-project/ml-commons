@@ -8,10 +8,15 @@ package org.opensearch.ml.action.upload_chunk;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 import org.junit.Before;
@@ -21,7 +26,10 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.update.UpdateRequest;
+import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentFactory;
@@ -38,6 +46,7 @@ import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
+import org.opensearch.ml.common.model.MLModelState;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkInput;
 import org.opensearch.ml.common.transport.upload_chunk.MLUploadModelChunkResponse;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
@@ -94,10 +103,10 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         }).when(executorService).execute(any(Runnable.class));
 
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onResponse(true);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         doAnswer(invocation -> {
             ActionListener<IndexResponse> listener = invocation.getArgument(1);
@@ -110,6 +119,12 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
             listener.onResponse(indexResponse);
             return null;
         }).when(client).index(any(), any());
+
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            listener.onResponse(mock(UpdateResponse.class));
+            return null;
+        }).when(client).update(any(), any());
 
         doAnswer(invocation -> {
             ActionListener<Boolean> actionListener = invocation.getArgument(0);
@@ -181,12 +196,57 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         verify(actionListener).onResponse(argumentCaptor.capture());
     }
 
+    public void testUploadLastChunk_UpdatesModelStateWithoutReindexingMetaDoc() {
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        uploadModelChunkInput.setChunkNumber(1);
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+
+        // only the chunk document is indexed; the meta document gets a partial update
+        ArgumentCaptor<IndexRequest> indexCaptor = ArgumentCaptor.forClass(IndexRequest.class);
+        verify(client, times(1)).index(indexCaptor.capture(), any());
+        assertEquals("someModelId_1", indexCaptor.getValue().id());
+
+        ArgumentCaptor<UpdateRequest> updateCaptor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(updateCaptor.capture(), any());
+        UpdateRequest updateRequest = updateCaptor.getValue();
+        assertEquals("someModelId", updateRequest.id());
+        Map<String, Object> doc = updateRequest.doc().sourceAsMap();
+        assertEquals(Set.of(MLModel.MODEL_STATE_FIELD, MLModel.LAST_UPDATED_TIME_FIELD), doc.keySet());
+        assertEquals(MLModelState.REGISTERED.name(), doc.get(MLModel.MODEL_STATE_FIELD));
+        assertEquals(3, updateRequest.retryOnConflict());
+        verify(actionListener).onResponse(any(MLUploadModelChunkResponse.class));
+    }
+
+    public void testUploadLastChunk_ModelStateUpdateFailureFailsTheRequest() {
+        RuntimeException updateFailure = new RuntimeException("update failure");
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            listener.onFailure(updateFailure);
+            return null;
+        }).when(client).update(any(), any());
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        uploadModelChunkInput.setChunkNumber(1);
+
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+
+        // the model never became REGISTERED, so the caller must not be told the upload is done
+        verify(actionListener).onFailure(updateFailure);
+        verify(actionListener, never()).onResponse(any());
+    }
+
+    public void testUploadIntermediateChunk_DoesNotTouchModelState() {
+        mlModelChunkUploader.uploadModelChunk(prepareRequest(), actionListener);
+
+        verify(client, never()).update(any(), any());
+        verify(actionListener).onResponse(any(MLUploadModelChunkResponse.class));
+    }
+
     public void testDoExecute_userHasNoAccessException() {
         doAnswer(invocation -> {
-            ActionListener<Boolean> listener = invocation.getArgument(4);
+            ActionListener<Boolean> listener = invocation.getArgument(5);
             listener.onResponse(false);
             return null;
-        }).when(modelAccessControlHelper).validateModelGroupAccess(any(), any(), any(), any(), any());
+        }).when(modelAccessControlHelper).validateModelAccess(any(), any(), any(), any(), any(), any());
 
         MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
         uploadModelChunkInput.setChunkNumber(1);
@@ -225,6 +285,7 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk size either 0 or null", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
     }
 
     public void testUploadModelChunkNumberGreaterThanTotalCount() {
@@ -234,6 +295,18 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk number exceeds total chunks", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
+    }
+
+    public void testUploadModelChunkNegativeNumber() {
+        MLUploadModelChunkInput uploadModelChunkInput = prepareRequest();
+        uploadModelChunkInput.setChunkNumber(-1);
+        mlModelChunkUploader.uploadModelChunk(uploadModelChunkInput, actionListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertEquals("Chunk number must not be negative", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
+        verify(client, never()).index(any(), any());
     }
 
     public void testUploadModelChunkSizeMorethan10MB() {
@@ -245,6 +318,7 @@ public class MLModelChunkUploaderTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
         assertEquals("Chunk size exceeds 10MB", argumentCaptor.getValue().getMessage());
+        assertEquals(RestStatus.BAD_REQUEST, ((OpenSearchStatusException) argumentCaptor.getValue()).status());
     }
 
     public void testUploadModelChunkModelNotFound() {

@@ -44,6 +44,8 @@ import static org.opensearch.ml.engine.memory.ConversationIndexMemory.LAST_N_INT
 
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.security.AccessController;
 import java.security.PrivilegedActionException;
 import java.security.PrivilegedExceptionAction;
@@ -54,6 +56,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -61,9 +65,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -125,6 +131,8 @@ import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
 
 import io.modelcontextprotocol.client.McpSyncClient;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 
 @Log4j2
@@ -179,6 +187,9 @@ public class AgentUtils {
     public static final String LLM_FINISH_REASON_TOOL_USE = "llm_finish_reason_tool_use";
     public static final String TOOL_FILTERS_FIELD = "tool_filters";
     public static final String TOOL_DESCRIPTIONS_FIELD = "tool_descriptions";
+    // Connector problems ml-commons finds itself. Their messages name only the connector id, so an agent run can return them.
+    static final String CONNECTOR_NOT_FOUND_MESSAGE = "Failed to find connector";
+    static final String NOT_AN_MCP_CONNECTOR_MESSAGE = " is not of type McpConnector or McpStreamableHttpConnector";
     public static final String MEMORY_CONFIGURATION_FIELD = "memory_configuration";
     public static final String AGENT_TYPE_PARAM = "agent_type";
 
@@ -255,10 +266,10 @@ public class AgentUtils {
                 for (String key : attributes.keySet()) {
                     toolParams.put("attributes." + key, attributes.get(key));
                 }
-                // For Gemini, clean input_schema to remove additionalProperties
+                // For Gemini, reduce input_schema to the subset its function declarations accept
                 if (parameters.containsKey("gemini.schema.cleaner") && attributes.containsKey("input_schema")) {
                     String schema = String.valueOf(attributes.get("input_schema"));
-                    String cleanedSchema = removeAdditionalPropertiesFromSchema(schema);
+                    String cleanedSchema = cleanSchemaForGemini(schema);
                     toolParams.put("attributes.input_schema_cleaned", cleanedSchema);
                 }
             }
@@ -279,6 +290,424 @@ public class AgentUtils {
         parameters.put(TOOL_DESCRIPTIONS, parameters.getOrDefault(TOOL_DESCRIPTIONS, ""));
         parameters.put(TOOL_NAMES, parameters.getOrDefault(TOOL_NAMES, ""));
         return prompt;
+    }
+
+    /** Keys under which JSON Schema keeps shared definitions; "defs" is how "$defs" arrives from some MCP servers. */
+    private static final List<String> SCHEMA_DEFINITION_KEYS = List.of("$defs", "defs", "definitions");
+    /** The Schema fields Gemini function declarations accept; any other field fails the whole request. */
+    private static final Set<String> GEMINI_SCHEMA_FIELDS = Set
+        .of(
+            "type",
+            "format",
+            "title",
+            "description",
+            "nullable",
+            "enum",
+            "items",
+            "minItems",
+            "maxItems",
+            "properties",
+            "required",
+            "minProperties",
+            "maxProperties",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "pattern",
+            "example",
+            "anyOf",
+            "propertyOrdering",
+            "default"
+        );
+    private static final int MAX_SCHEMA_REF_DEPTH = 10;
+    /** Bounds the schema objects inlined from references, so definitions that fan out can't grow exponentially. */
+    private static final int MAX_INLINED_SCHEMA_OBJECTS = 1000;
+
+    /** State for cleaning one tool schema: the original document, to resolve pointers, and the work done so far. */
+    private static final class GeminiSchemaContext {
+        private final JsonObject root;
+        private final Map<String, JsonObject> cleanedDefinitions = new HashMap<>();
+        private final Map<String, Integer> definitionSizes = new HashMap<>();
+        private final Set<String> expanding = new HashSet<>();
+        private int inlineBudget = MAX_INLINED_SCHEMA_OBJECTS;
+        /** References replaced by an object schema because of a cycle, the depth limit or the budget. */
+        private int cuts;
+
+        private GeminiSchemaContext(JsonObject root) {
+            this.root = root;
+            // The root itself is being expanded: a "#" reference back to it is a cycle.
+            expanding.add("#");
+        }
+    }
+
+    /**
+     * Reduces a tool's JSON input schema to what Gemini function declarations accept. Only the fields of
+     * Gemini's Schema are kept, at schema positions (never property names): "oneOf" becomes "anyOf", a
+     * string "const" becomes a one-value "enum", "allOf" is merged into its schema, a type list such as
+     * ["string", "null"] becomes a single type and "nullable", and an enum of non-string values is noted in
+     * the description. "$ref" is rejected, so references are inlined by their full JSON pointer; an
+     * unresolvable or recursive one, or one past the inlining budget, becomes a plain object schema. The
+     * schema's own top-level reference is always inlined, so a tool never loses all of its parameters.
+     * Falls back to {@link #removeAdditionalPropertiesFromSchema} if the schema isn't a JSON object.
+     */
+    public static String cleanSchemaForGemini(String schema) {
+        if (schema == null || schema.trim().isEmpty()) {
+            return schema;
+        }
+        JsonObject root;
+        try {
+            root = JsonParser.parseString(schema).getAsJsonObject();
+        } catch (Exception e) {
+            return removeAdditionalPropertiesFromSchema(schema);
+        }
+        return gson.toJson(cleanGeminiSchemaNode(root, new GeminiSchemaContext(root)));
+    }
+
+    private static JsonObject cleanGeminiSchemaNode(JsonObject node, GeminiSchemaContext context) {
+        if (node.has("$ref")) {
+            JsonObject siblings = node.deepCopy();
+            JsonObject resolved = resolveSchemaRef(siblings.remove("$ref"), context, node == context.root);
+            // Keys next to "$ref" (typically a description) refine the referenced schema.
+            for (Map.Entry<String, com.google.gson.JsonElement> entry : cleanGeminiSchemaNode(siblings, context).entrySet()) {
+                resolved.add(entry.getKey(), entry.getValue());
+            }
+            return resolved;
+        }
+        JsonObject cleaned = new JsonObject();
+        com.google.gson.JsonArray anyOf = new com.google.gson.JsonArray();
+        List<JsonObject> allOf = new ArrayList<>();
+        com.google.gson.JsonElement enumValues = null;
+        com.google.gson.JsonElement constValue = null;
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : node.entrySet()) {
+            String key = entry.getKey();
+            com.google.gson.JsonElement value = entry.getValue();
+            switch (key) {
+                case "properties" -> cleaned
+                    .add(key, value.isJsonObject() ? cleanGeminiProperties(value.getAsJsonObject(), context) : value);
+                case "items" -> cleaned.add(key, cleanGeminiSchemaElement(value, context));
+                // Gemini has no oneOf; anyOf is the closest it accepts.
+                case "anyOf", "oneOf" -> {
+                    com.google.gson.JsonElement options = cleanGeminiSchemaElement(value, context);
+                    if (options.isJsonArray()) {
+                        anyOf.addAll(options.getAsJsonArray());
+                    }
+                }
+                case "allOf" -> {
+                    if (value.isJsonArray()) {
+                        for (com.google.gson.JsonElement part : value.getAsJsonArray()) {
+                            if (part.isJsonObject()) {
+                                allOf.add(cleanGeminiSchemaNode(part.getAsJsonObject(), context));
+                            }
+                        }
+                    }
+                }
+                case "type" -> addGeminiType(cleaned, value);
+                case "enum" -> enumValues = value;
+                case "const" -> constValue = value;
+                default -> {
+                    if (GEMINI_SCHEMA_FIELDS.contains(key)) {
+                        cleaned.add(key, value);
+                    }
+                }
+            }
+        }
+        // After the loop, so the type and description are already in place
+        if (enumValues != null) {
+            addGeminiEnum(cleaned, enumValues);
+        } else if (constValue != null) {
+            addGeminiConst(cleaned, constValue);
+        }
+        if (!anyOf.isEmpty()) {
+            cleaned.add("anyOf", anyOf);
+        }
+        for (JsonObject part : allOf) {
+            mergeGeminiSchema(cleaned, part);
+        }
+        return cleaned;
+    }
+
+    /** Gemini's type is a single value: ["X", "null"] becomes X and nullable, and a union of types leaves it open. */
+    private static void addGeminiType(JsonObject cleaned, com.google.gson.JsonElement type) {
+        if (!type.isJsonArray()) {
+            cleaned.add("type", type);
+            return;
+        }
+        List<com.google.gson.JsonElement> types = new ArrayList<>();
+        boolean nullable = false;
+        for (com.google.gson.JsonElement item : type.getAsJsonArray()) {
+            if (item.isJsonPrimitive() && "null".equals(item.getAsString())) {
+                nullable = true;
+            } else {
+                types.add(item);
+            }
+        }
+        if (types.size() == 1) {
+            cleaned.add("type", types.get(0));
+        }
+        if (nullable) {
+            cleaned.addProperty("nullable", true);
+        }
+    }
+
+    /**
+     * Gemini's enum lists string values. A null value makes the schema nullable. Other values are kept as
+     * strings for a string schema; for any other schema the enum is dropped and its values go in the description.
+     */
+    private static void addGeminiEnum(JsonObject cleaned, com.google.gson.JsonElement values) {
+        if (!values.isJsonArray()) {
+            return;
+        }
+        com.google.gson.JsonArray nonNull = new com.google.gson.JsonArray();
+        boolean allStrings = true;
+        boolean allPrimitives = true;
+        for (com.google.gson.JsonElement value : values.getAsJsonArray()) {
+            if (value.isJsonNull()) {
+                cleaned.addProperty("nullable", true);
+                continue;
+            }
+            nonNull.add(value);
+            allStrings &= value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
+            allPrimitives &= value.isJsonPrimitive();
+        }
+        if (nonNull.isEmpty()) {
+            return;
+        }
+        if (allStrings) {
+            cleaned.add("enum", nonNull);
+        } else if (allPrimitives && isGeminiStringSchema(cleaned)) {
+            com.google.gson.JsonArray strings = new com.google.gson.JsonArray();
+            nonNull.forEach(value -> strings.add(value.getAsString()));
+            cleaned.add("enum", strings);
+        } else {
+            addAllowedValuesToDescription(cleaned, nonNull);
+        }
+    }
+
+    /**
+     * A string const becomes a one-value enum. Any other const keeps or infers its type, and its value goes in
+     * the description, since Gemini's enum takes strings only.
+     */
+    private static void addGeminiConst(JsonObject cleaned, com.google.gson.JsonElement value) {
+        if (!value.isJsonPrimitive()) {
+            return;
+        }
+        com.google.gson.JsonPrimitive primitive = value.getAsJsonPrimitive();
+        if (primitive.isString()) {
+            com.google.gson.JsonArray single = new com.google.gson.JsonArray();
+            single.add(primitive);
+            cleaned.add("enum", single);
+            if (!cleaned.has("type")) {
+                cleaned.addProperty("type", "string");
+            }
+            return;
+        }
+        if (!cleaned.has("type")) {
+            boolean whole = primitive.isNumber() && primitive.getAsBigDecimal().stripTrailingZeros().scale() <= 0;
+            cleaned.addProperty("type", primitive.isBoolean() ? "boolean" : whole ? "integer" : "number");
+        }
+        com.google.gson.JsonArray single = new com.google.gson.JsonArray();
+        single.add(primitive);
+        addAllowedValuesToDescription(cleaned, single);
+    }
+
+    private static boolean isGeminiStringSchema(JsonObject cleaned) {
+        com.google.gson.JsonElement type = cleaned.get("type");
+        return type != null && type.isJsonPrimitive() && "string".equals(type.getAsString());
+    }
+
+    private static void addAllowedValuesToDescription(JsonObject cleaned, com.google.gson.JsonArray values) {
+        List<String> shown = new ArrayList<>();
+        values.forEach(value -> shown.add(value.isJsonPrimitive() ? value.getAsString() : value.toString()));
+        String note = "Allowed values: " + String.join(", ", shown) + ".";
+        com.google.gson.JsonElement description = cleaned.get("description");
+        String text = description != null && description.isJsonPrimitive() ? description.getAsString() : "";
+        cleaned.addProperty("description", text.isBlank() ? note : text + " " + note);
+    }
+
+    private static JsonObject cleanGeminiProperties(JsonObject properties, GeminiSchemaContext context) {
+        JsonObject cleaned = new JsonObject();
+        for (String name : properties.keySet()) {
+            com.google.gson.JsonElement property = properties.get(name);
+            cleaned.add(name, property.isJsonObject() ? cleanGeminiSchemaNode(property.getAsJsonObject(), context) : property);
+        }
+        return cleaned;
+    }
+
+    private static com.google.gson.JsonElement cleanGeminiSchemaElement(com.google.gson.JsonElement element, GeminiSchemaContext context) {
+        if (element.isJsonObject()) {
+            return cleanGeminiSchemaNode(element.getAsJsonObject(), context);
+        }
+        if (element.isJsonArray()) {
+            com.google.gson.JsonArray cleaned = new com.google.gson.JsonArray();
+            for (com.google.gson.JsonElement item : element.getAsJsonArray()) {
+                cleaned.add(item.isJsonObject() ? cleanGeminiSchemaNode(item.getAsJsonObject(), context) : item);
+            }
+            return cleaned;
+        }
+        return element;
+    }
+
+    /** Merges an allOf part into its schema: properties and required add up, other fields fill gaps. */
+    private static void mergeGeminiSchema(JsonObject target, JsonObject part) {
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : part.entrySet()) {
+            String key = entry.getKey();
+            com.google.gson.JsonElement value = entry.getValue();
+            if ("properties".equals(key) && value.isJsonObject() && target.has(key) && target.get(key).isJsonObject()) {
+                JsonObject properties = target.getAsJsonObject(key);
+                for (String name : value.getAsJsonObject().keySet()) {
+                    if (!properties.has(name)) {
+                        properties.add(name, value.getAsJsonObject().get(name));
+                    }
+                }
+            } else if ("required".equals(key) && value.isJsonArray() && target.has(key) && target.get(key).isJsonArray()) {
+                // A copy: the array can still be the one in the original document
+                com.google.gson.JsonArray required = target.getAsJsonArray(key).deepCopy();
+                for (com.google.gson.JsonElement name : value.getAsJsonArray()) {
+                    if (!required.contains(name)) {
+                        required.add(name);
+                    }
+                }
+                target.add(key, required);
+            } else if (!target.has(key)) {
+                target.add(key, value);
+            }
+        }
+    }
+
+    /**
+     * Inlines a reference. Each schema object it adds is charged to the inlining budget once: a definition
+     * cleaned for the first time is charged only for its own objects, since the references inside it were
+     * charged as they were inlined. A definition whose cleaning hit a cut isn't reused: the same reference
+     * reached elsewhere, for example less deep, may resolve in full.
+     *
+     * @param atRoot true for the schema's own top-level reference, which the budget never cuts
+     */
+    private static JsonObject resolveSchemaRef(com.google.gson.JsonElement ref, GeminiSchemaContext context, boolean atRoot) {
+        String pointer = ref != null && ref.isJsonPrimitive() ? ref.getAsString() : "";
+        JsonObject cached = context.cleanedDefinitions.get(pointer);
+        if (cached != null) {
+            int size = context.definitionSizes.get(pointer);
+            if (size > context.inlineBudget && !atRoot) {
+                return cutSchemaRef(pointer, context, "the inlining budget is used up");
+            }
+            context.inlineBudget -= size;
+            return cached.deepCopy();
+        }
+        JsonObject target = pointer.startsWith("#") ? resolveJsonPointer(context.root, pointer) : null;
+        if (target == null) {
+            log.debug("Replacing unresolvable schema reference [{}] with an object schema for Gemini", pointer);
+            return objectSchema();
+        }
+        // A pointer already being expanded is a cycle; expanding it again would grow without bound.
+        if (context.expanding.contains(pointer)) {
+            return cutSchemaRef(pointer, context, null);
+        }
+        if (context.expanding.size() > MAX_SCHEMA_REF_DEPTH) {
+            return cutSchemaRef(pointer, context, "references are nested more than " + MAX_SCHEMA_REF_DEPTH + " deep");
+        }
+        if (context.inlineBudget <= 0 && !atRoot) {
+            return cutSchemaRef(pointer, context, "the inlining budget is used up");
+        }
+        int budgetBefore = context.inlineBudget;
+        int cutsBefore = context.cuts;
+        JsonObject cleaned;
+        context.expanding.add(pointer);
+        try {
+            cleaned = cleanGeminiSchemaNode(target, context);
+        } finally {
+            context.expanding.remove(pointer);
+        }
+        int size = countSchemaObjects(cleaned);
+        int chargedForNestedReferences = budgetBefore - context.inlineBudget;
+        context.inlineBudget -= size - chargedForNestedReferences;
+        if (context.cuts != cutsBefore) {
+            return cleaned;
+        }
+        context.cleanedDefinitions.put(pointer, cleaned);
+        context.definitionSizes.put(pointer, size);
+        return cleaned.deepCopy();
+    }
+
+    /**
+     * Replaces a reference with an object schema because of a cycle, the depth limit or the budget.
+     *
+     * @param reason why detail is lost, logged as a warning; null for a cycle, which is expected for recursive types
+     */
+    private static JsonObject cutSchemaRef(String pointer, GeminiSchemaContext context, String reason) {
+        context.cuts++;
+        if (reason == null) {
+            log.debug("Replacing recursive schema reference [{}] with an object schema for Gemini", pointer);
+        } else {
+            log.warn("Replacing schema reference [{}] with an object schema for Gemini: {}", pointer, reason);
+        }
+        return objectSchema();
+    }
+
+    private static JsonObject objectSchema() {
+        JsonObject fallback = new JsonObject();
+        fallback.addProperty("type", "object");
+        return fallback;
+    }
+
+    /**
+     * Resolves a local JSON pointer such as "#/$defs/Item" or "#/properties/a/$defs/B" in the schema
+     * document. A definition block also matches under its other names ("$defs", "defs", "definitions").
+     */
+    private static JsonObject resolveJsonPointer(JsonObject root, String pointer) {
+        if (!pointer.startsWith("#/")) {
+            return null;
+        }
+        com.google.gson.JsonElement current = root;
+        for (String rawSegment : pointer.substring(2).split("/", -1)) {
+            String segment = decodePointerSegment(rawSegment);
+            if (current.isJsonObject()) {
+                JsonObject object = current.getAsJsonObject();
+                com.google.gson.JsonElement next = object.get(segment);
+                if (next == null && SCHEMA_DEFINITION_KEYS.contains(segment)) {
+                    next = SCHEMA_DEFINITION_KEYS.stream().filter(object::has).findFirst().map(object::get).orElse(null);
+                }
+                current = next;
+            } else if (current.isJsonArray()
+                && segment.matches("\\d{1,9}")
+                && Integer.parseInt(segment) < current.getAsJsonArray().size()) {
+                current = current.getAsJsonArray().get(Integer.parseInt(segment));
+            } else {
+                current = null;
+            }
+            if (current == null) {
+                return null;
+            }
+        }
+        return current.isJsonObject() ? current.getAsJsonObject() : null;
+    }
+
+    /** Undoes URI percent-encoding (as in "%24defs"), then JSON pointer escaping ("~1" for "/", "~0" for "~"). */
+    private static String decodePointerSegment(String segment) {
+        String decoded = segment;
+        if (segment.indexOf('%') >= 0) {
+            try {
+                decoded = URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                decoded = segment;
+            }
+        }
+        return decoded.replace("~1", "/").replace("~0", "~");
+    }
+
+    private static int countSchemaObjects(com.google.gson.JsonElement element) {
+        int count = 0;
+        if (element.isJsonObject()) {
+            count++;
+            for (Map.Entry<String, com.google.gson.JsonElement> entry : element.getAsJsonObject().entrySet()) {
+                count += countSchemaObjects(entry.getValue());
+            }
+        } else if (element.isJsonArray()) {
+            for (com.google.gson.JsonElement item : element.getAsJsonArray()) {
+                count += countSchemaObjects(item);
+            }
+        }
+        return count;
     }
 
     /**
@@ -900,24 +1329,154 @@ public class AgentUtils {
         Encryptor encryptor,
         ActionListener<List<MLToolSpec>> finalListener
     ) {
+        // Not ActionListener.wrap: a throw from the caller's onResponse would also reach its onFailure, running its fallback again.
+        loadMcpToolSpecs(mlAgent, client, sdkClient, encryptor, false, new ActionListener<>() {
+            @Override
+            public void onResponse(McpToolLoadResult result) {
+                finalListener.onResponse(result.getToolSpecs());
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                finalListener.onFailure(e);
+            }
+        });
+    }
+
+    /**
+     * Like {@link #getMcpToolSpecs}, but also reports which MCP connectors failed and why.
+     * Connector failures are carried in the result, not sent to onFailure.
+     */
+    public static void getMcpToolSpecsWithFailures(
+        MLAgent mlAgent,
+        Client client,
+        SdkClient sdkClient,
+        Encryptor encryptor,
+        ActionListener<McpToolLoadResult> listener
+    ) {
+        loadMcpToolSpecs(mlAgent, client, sdkClient, encryptor, true, listener);
+    }
+
+    /**
+     * Some connectors failing is tolerated, as before. If every connector failed and the agent has
+     * no other tools, the run fails instead of letting the model answer with no tools: with the failures'
+     * shared 4xx status when each is a client or configuration error (such as a deleted connector), 400 if
+     * their 4xx statuses differ, else 502.
+     *
+     * @return the exception to fail the run with, or null to continue
+     */
+    public static Exception mcpLoadFailure(McpToolLoadResult result, boolean noOtherTools, String agentId) {
+        Map<String, McpConnectorFailure> failed = result.getFailedConnectors();
+        if (failed.isEmpty()) {
+            return null;
+        }
+        String failures = describeFailures(failed, true);
+        if (result.allConnectorsFailed() && noOtherTools) {
+            log
+                .error(
+                    "No MCP connector could be loaded and the agent has no other tools; failing the run. agentId={}, {}",
+                    agentId,
+                    failures
+                );
+            // A missing or non-MCP connector keeps its message, which names only the connector id. Causes from the
+            // remote MCP call are reduced to their type and status: they can name internal hosts. The log above has them.
+            return new OpenSearchStatusException(
+                "None of the agent's MCP connectors could be loaded, and it has no other tools. Failed connectors: "
+                    + describeFailures(failed, false),
+                mcpRunFailureStatus(failed.values())
+            );
+        }
+        log
+            .warn(
+                "Some MCP connectors failed to load; continuing with the tools that did. agentId={}, failed {} of {}: {}",
+                agentId,
+                result.getFailedConnectorsCount(),
+                result.getConfiguredConnectorsCount(),
+                failures
+            );
+        return null;
+    }
+
+    /** The failures' status if they all share one 4xx status, 400 if they are all other 4xx, else 502. */
+    private static RestStatus mcpRunFailureStatus(Collection<McpConnectorFailure> failures) {
+        if (!failures.stream().allMatch(McpConnectorFailure::isClientError)) {
+            return RestStatus.BAD_GATEWAY;
+        }
+        Set<RestStatus> statuses = failures.stream().map(McpConnectorFailure::getStatus).collect(Collectors.toSet());
+        return statuses.size() == 1 ? statuses.iterator().next() : RestStatus.BAD_REQUEST;
+    }
+
+    /**
+     * "id (cause)" per failed connector, sorted by id.
+     *
+     * @param withMessages true for the full "ExceptionType: message" cause, false for what the caller may see: the
+     *                     message of a missing or non-MCP connector, else the exception type (and status for a 4xx)
+     */
+    private static String describeFailures(Map<String, McpConnectorFailure> failedConnectors, boolean withMessages) {
+        return new TreeMap<>(failedConnectors)
+            .entrySet()
+            .stream()
+            .map(entry -> entry.getKey() + " (" + describeFailure(entry.getValue(), withMessages) + ")")
+            .collect(Collectors.joining(", "));
+    }
+
+    private static String describeFailure(McpConnectorFailure failure, boolean withMessage) {
+        if (withMessage) {
+            return failure.toString();
+        }
+        if (failure.isMessageReturnable()) {
+            return failure.getMessage() + ", " + failure.getStatus().getStatus();
+        }
+        return failure.isClientError() ? failure.getType() + ", " + failure.getStatus().getStatus() : failure.getType();
+    }
+
+    /**
+     * @param propagateConnectorFailures when true, a connector that isn't an MCP connector, or that
+     *                                   fails synchronously, counts as failed instead of contributing no tools
+     */
+    private static void loadMcpToolSpecs(
+        MLAgent mlAgent,
+        Client client,
+        SdkClient sdkClient,
+        Encryptor encryptor,
+        boolean propagateConnectorFailures,
+        ActionListener<McpToolLoadResult> finalListener
+    ) {
         String tenantId = mlAgent.getTenantId();
 
         String mcpConnectorConfigJSON = (mlAgent.getParameters() != null) ? mlAgent.getParameters().get(MCP_CONNECTORS_FIELD) : null;
-        // If mcpConnectorConfigJSON is null i.e no config for MCP Connectors, return an empty list
-        if (mcpConnectorConfigJSON == null) {
-            finalListener.onResponse(Collections.emptyList());
-            return;
-        }
-
         Type listType = new TypeToken<List<Map<String, Object>>>() {
         }.getType();
-        List<Map<String, Object>> mcpConnectorConfigs = gson.fromJson(mcpConnectorConfigJSON, listType);
+        List<Map<String, Object>> mcpConnectorConfigs = mcpConnectorConfigJSON == null
+            ? null
+            : gson.fromJson(mcpConnectorConfigJSON, listType);
+        // No MCP connectors (no config, "null" or "[]"): an empty result. The loop below would never complete for an empty list.
+        if (mcpConnectorConfigs == null || mcpConnectorConfigs.isEmpty()) {
+            finalListener.onResponse(new McpToolLoadResult(Collections.emptyList(), 0, 0, Map.of()));
+            return;
+        }
 
         // Use AtomicInteger to track completion of all async operations
         AtomicInteger remainingConnectors = new AtomicInteger(mcpConnectorConfigs.size());
         List<MLToolSpec> finalToolSpecs = Collections.synchronizedList(new ArrayList<>());
         boolean isLogWarnEnabled = log.isWarnEnabled();
         Map<String, List<String>> toolNameToConnectorIds = isLogWarnEnabled ? new ConcurrentHashMap<>() : null;
+        Map<String, McpConnectorFailure> failedConnectors = new ConcurrentHashMap<>();
+        AtomicInteger failedConnectorsCount = new AtomicInteger();
+        BiConsumer<String, Throwable> recordFailure = (connectorId, cause) -> {
+            failedConnectorsCount.incrementAndGet();
+            failedConnectors.put(String.valueOf(connectorId), McpConnectorFailure.of(cause));
+        };
+        // Copies: the result stays as it was at completion, whatever the connector callbacks do afterwards.
+        Runnable onAllDone = () -> finalListener
+            .onResponse(
+                new McpToolLoadResult(
+                    new ArrayList<>(finalToolSpecs),
+                    mcpConnectorConfigs.size(),
+                    failedConnectorsCount.get(),
+                    Map.copyOf(failedConnectors)
+                )
+            );
 
         // We make multiple Async calls in for loop, which happen in parallel
         for (Map<String, Object> mcpConnectorConfig : mcpConnectorConfigs) {
@@ -957,17 +1516,20 @@ public class AgentUtils {
                         finalToolSpecs.addAll(filteredTools);
                     } catch (Throwable t) {
                         log.error("Error post-processing MCP tool specs for connector: " + connectorId, t);
+                        recordFailure.accept(connectorId, t);
                     } finally {
-                        completeIfLast(remainingConnectors, toolNameToConnectorIds, finalToolSpecs, finalListener);
+                        completeIfLast(remainingConnectors, toolNameToConnectorIds, onAllDone);
                     }
                 }, e -> {
-                    log.error("Error processing connector: " + connectorId, e);
-                    completeIfLast(remainingConnectors, toolNameToConnectorIds, finalToolSpecs, finalListener);
-                }));
+                    log.error("Failed to load tools from MCP connector: " + connectorId, e);
+                    recordFailure.accept(connectorId, e);
+                    completeIfLast(remainingConnectors, toolNameToConnectorIds, onAllDone);
+                }), propagateConnectorFailures);
             } catch (Throwable t) {
                 // Catch synchronous throws (including Errors) so one bad connector can't strand the counter.
                 log.error("Synchronous failure initiating MCP tool spec lookup for connector: " + connectorId, t);
-                completeIfLast(remainingConnectors, toolNameToConnectorIds, finalToolSpecs, finalListener);
+                recordFailure.accept(connectorId, t);
+                completeIfLast(remainingConnectors, toolNameToConnectorIds, onAllDone);
             }
         }
     }
@@ -990,14 +1552,13 @@ public class AgentUtils {
     private static void completeIfLast(
         AtomicInteger remainingConnectors,
         Map<String, List<String>> toolNameToConnectorIds,
-        List<MLToolSpec> finalToolSpecs,
-        ActionListener<List<MLToolSpec>> finalListener
+        Runnable onAllDone
     ) {
         if (remainingConnectors.decrementAndGet() == 0) {
             if (toolNameToConnectorIds != null) {
                 warnOnDuplicateMcpToolNames(toolNameToConnectorIds);
             }
-            finalListener.onResponse(finalToolSpecs);
+            onAllDone.run();
         }
     }
 
@@ -1146,6 +1707,22 @@ public class AgentUtils {
         getMCPToolSpecsFromConnector(connectorId, tenantId, sdkClient, client, encryptor, toolListener, true);
     }
 
+    private static List<MLToolSpec> listMcpTools(Connector connector, Client client) {
+        if (client == null) {
+            throw new IllegalArgumentException("Client cannot be null for MCP connector execution");
+        }
+        // getMCPToolSpecsFromConnector has already rejected anything that isn't one of the two MCP connector types.
+        if (connector instanceof McpConnector) {
+            McpConnectorExecutor connectorExecutor = MLEngineClassLoader.initInstance(connector.getProtocol(), connector, Connector.class);
+            connectorExecutor.setClient(client);
+            return connectorExecutor.getMcpToolSpecs();
+        }
+        McpStreamableHttpConnectorExecutor connectorExecutor = MLEngineClassLoader
+            .initInstance(connector.getProtocol(), connector, Connector.class);
+        connectorExecutor.setClient(client);
+        return connectorExecutor.getMcpToolSpecs();
+    }
+
     private static void getMCPToolSpecsFromConnector(
         String connectorId,
         String tenantId,
@@ -1158,7 +1735,7 @@ public class AgentUtils {
         getConnector(connectorId, tenantId, sdkClient, client, ActionListener.wrap(connector -> {
             try {
                 if (!(connector instanceof McpConnector) && !(connector instanceof McpStreamableHttpConnector)) {
-                    String errorMessage = "Connector with ID " + connectorId + " is not of type McpConnector or McpStreamableHttpConnector";
+                    String errorMessage = "Connector with ID " + connectorId + NOT_AN_MCP_CONNECTOR_MESSAGE;
                     log.error(errorMessage);
                     if (isPropagatingFailures) {
                         toolListener.onFailure(new OpenSearchStatusException(errorMessage, RestStatus.BAD_REQUEST));
@@ -1167,32 +1744,33 @@ public class AgentUtils {
                     }
                     return;
                 }
-                ActionListener<Boolean> decryptSuccessfulListener = ActionListener.wrap(r -> {
-                    List<MLToolSpec> mcpToolSpecs;
-                    if (client == null) {
-                        throw new IllegalArgumentException("Client cannot be null for MCP connector execution");
+                // Not ActionListener.wrap: it would report a tool-listing failure as a decrypt failure.
+                ActionListener<Boolean> decryptSuccessfulListener = new ActionListener<>() {
+                    @Override
+                    public void onResponse(Boolean decrypted) {
+                        List<MLToolSpec> mcpToolSpecs;
+                        try {
+                            mcpToolSpecs = listMcpTools(connector, client);
+                        } catch (Throwable t) {
+                            // Throwable, not Exception: ServiceConfigurationError would otherwise stall the async chain.
+                            log.error("Failed to list tools from MCP connector: " + connectorId, t);
+                            toolListener
+                                .onFailure(
+                                    t instanceof Exception
+                                        ? (Exception) t
+                                        : new RuntimeException("Failed to list tools from MCP connector: " + connectorId, t)
+                                );
+                            return;
+                        }
+                        toolListener.onResponse(mcpToolSpecs);
                     }
 
-                    if (connector instanceof McpConnector) {
-                        McpConnectorExecutor connectorExecutor = MLEngineClassLoader
-                            .initInstance(connector.getProtocol(), connector, Connector.class);
-                        connectorExecutor.setClient(client);
-                        mcpToolSpecs = connectorExecutor.getMcpToolSpecs();
-                        toolListener.onResponse(mcpToolSpecs);
-                        return;
+                    @Override
+                    public void onFailure(Exception e) {
+                        log.error("Failed to decrypt credentials in MCP connector: " + connectorId, e);
+                        toolListener.onFailure(e);
                     }
-                    if (connector instanceof McpStreamableHttpConnector) {
-                        McpStreamableHttpConnectorExecutor connectorExecutor = MLEngineClassLoader
-                            .initInstance(connector.getProtocol(), connector, Connector.class);
-                        connectorExecutor.setClient(client);
-                        mcpToolSpecs = connectorExecutor.getMcpToolSpecs();
-                        toolListener.onResponse(mcpToolSpecs);
-                        return;
-                    }
-                }, e -> {
-                    log.error("Failed to decrypt credentials in connector", e);
-                    toolListener.onFailure(e);
-                });
+                };
                 connector.decrypt("", encryptor::decrypt, tenantId, decryptSuccessfulListener);
             } catch (Throwable t) {
                 // Throwable, not Exception: ServiceConfigurationError would otherwise stall the async chain.
@@ -1240,7 +1818,7 @@ public class AgentUtils {
                     Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
                     if (ExceptionsHelper.unwrap(cause, IndexNotFoundException.class) != null) {
                         log.error("Failed to get connector index", cause);
-                        listener.onFailure(new OpenSearchStatusException("Failed to find connector", RestStatus.NOT_FOUND));
+                        listener.onFailure(new OpenSearchStatusException(CONNECTOR_NOT_FOUND_MESSAGE, RestStatus.NOT_FOUND));
                     } else {
                         log.error("Failed to get ML connector {}", connectorId, cause);
                         listener.onFailure(cause);
@@ -1264,7 +1842,9 @@ public class AgentUtils {
                             }
                         } else {
                             listener
-                                .onFailure(new OpenSearchStatusException("Failed to find connector:" + connectorId, RestStatus.NOT_FOUND));
+                                .onFailure(
+                                    new OpenSearchStatusException(CONNECTOR_NOT_FOUND_MESSAGE + ":" + connectorId, RestStatus.NOT_FOUND)
+                                );
                         }
                     } catch (Exception e) {
                         listener.onFailure(e);
@@ -2168,5 +2748,102 @@ public class AgentUtils {
      */
     public static void logTimeToFirstToken(String modelId, String tenantId, long timeToFirstTokenMs) {
         logMetric(false, "TimeToFirstToken", "modelId", modelId, "tenantId", tenantId, "timeToFirstTokenMs", timeToFirstTokenMs);
+    }
+
+    /** Tools loaded from an agent's MCP connectors, plus the connectors that failed and why. */
+    @Getter
+    @AllArgsConstructor
+    public static class McpToolLoadResult {
+        private final List<MLToolSpec> toolSpecs;
+        /** Number of mcp_connectors entries. */
+        private final int configuredConnectorsCount;
+        /**
+         * Number of mcp_connectors entries that failed. Kept besides failedConnectors because that map is keyed
+         * by connector id, so a repeated or missing id is one key; allConnectorsFailed compares per entry.
+         */
+        private final int failedConnectorsCount;
+        private final Map<String, McpConnectorFailure> failedConnectors;
+
+        /** True when MCP connectors are configured and every one of them failed. */
+        public boolean allConnectorsFailed() {
+            return configuredConnectorsCount > 0 && failedConnectorsCount >= configuredConnectorsCount;
+        }
+    }
+
+    /** Why an MCP connector failed: the root cause's type and message, and the HTTP status of the failure. */
+    @Getter
+    @AllArgsConstructor
+    public static class McpConnectorFailure {
+        /**
+         * Exceptions from this package name the actual network problem (unknown host, refused connection, timeout).
+         * They are preferred over the innermost cause, which for a refused connection is often a bare
+         * ClosedChannelException that says nothing about what went wrong.
+         */
+        private static final String NETWORK_EXCEPTION_PACKAGE = "java.net.";
+
+        private final String type;
+        /** The root cause's message, or null if it has none. */
+        private final String message;
+        private final RestStatus status;
+
+        static McpConnectorFailure of(Throwable t) {
+            if (t == null) {
+                return new McpConnectorFailure("unknown error", null, RestStatus.INTERNAL_SERVER_ERROR);
+            }
+            Throwable cause = rootCause(t);
+            String message = cause.getMessage();
+            return new McpConnectorFailure(
+                exceptionType(cause),
+                message == null || message.isBlank() ? null : message,
+                ExceptionsHelper.status(ExceptionsHelper.unwrapCause(t))
+            );
+        }
+
+        /** True for a 4xx failure, such as a deleted connector, a connector that isn't an MCP connector or a bad tool filter. */
+        public boolean isClientError() {
+            return status.getStatus() >= 400 && status.getStatus() < 500;
+        }
+
+        /**
+         * True when ml-commons raised the failure itself because the connector is missing or isn't an MCP connector.
+         * Those messages name only the connector id, so they can be returned, unlike causes from the remote MCP call.
+         */
+        public boolean isMessageReturnable() {
+            return OpenSearchStatusException.class.getSimpleName().equals(type)
+                && message != null
+                && (message.startsWith(CONNECTOR_NOT_FOUND_MESSAGE) || message.endsWith(NOT_AN_MCP_CONNECTOR_MESSAGE));
+        }
+
+        /** "ExceptionType: message", or the type alone when there is no message. */
+        @Override
+        public String toString() {
+            return message == null ? type : type + ": " + message;
+        }
+
+        /**
+         * The first network exception (see {@link #NETWORK_EXCEPTION_PACKAGE}) in the cause chain, else the innermost
+         * cause. The walk stops at a cause already seen, since a chain can loop through more than one exception.
+         */
+        private static Throwable rootCause(Throwable t) {
+            Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            Throwable cause = t;
+            while (true) {
+                if (cause.getClass().getName().startsWith(NETWORK_EXCEPTION_PACKAGE)) {
+                    return cause;
+                }
+                seen.add(cause);
+                Throwable next = cause.getCause();
+                if (next == null || seen.contains(next)) {
+                    return cause;
+                }
+                cause = next;
+            }
+        }
+
+        /** The simple class name, or the full name for an anonymous class, whose simple name is empty. */
+        private static String exceptionType(Throwable t) {
+            String simpleName = t.getClass().getSimpleName();
+            return simpleName.isEmpty() ? t.getClass().getName() : simpleName;
+        }
     }
 }

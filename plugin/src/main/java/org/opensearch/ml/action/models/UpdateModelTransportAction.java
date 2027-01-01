@@ -5,6 +5,7 @@
 
 package org.opensearch.ml.action.models;
 
+import static org.opensearch.ml.common.CommonValue.CREDENTIAL_FIELD;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
 import static org.opensearch.ml.common.CommonValue.ML_MODEL_INDEX;
 import static org.opensearch.ml.common.FunctionName.REMOTE;
@@ -12,20 +13,27 @@ import static org.opensearch.ml.common.FunctionName.TEXT_EMBEDDING;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.FailedNodeException;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.action.update.UpdateRequest;
@@ -35,10 +43,15 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.core.xcontent.MediaTypeRegistry;
+import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.ml.common.FunctionName;
@@ -48,6 +61,9 @@ import org.opensearch.ml.common.connector.AbstractConnector;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
 import org.opensearch.ml.common.connector.ConnectorProtocols;
+import org.opensearch.ml.common.connector.auth.AuthConfigValidator;
+import org.opensearch.ml.common.connector.auth.ExtensionGrantAllowlist;
+import org.opensearch.ml.common.connector.auth.TokenEndpointAllowlist;
 import org.opensearch.ml.common.controller.MLRateLimiter;
 import org.opensearch.ml.common.model.BaseModelConfig;
 import org.opensearch.ml.common.model.MLModelConfig;
@@ -60,6 +76,7 @@ import org.opensearch.ml.common.transport.update_cache.MLUpdateModelCacheAction;
 import org.opensearch.ml.common.transport.update_cache.MLUpdateModelCacheNodesRequest;
 import org.opensearch.ml.common.transport.update_cache.MLUpdateModelCacheNodesResponse;
 import org.opensearch.ml.engine.MLEngine;
+import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelGroupManager;
@@ -67,8 +84,11 @@ import org.opensearch.ml.model.MLModelManager;
 import org.opensearch.ml.utils.ConnectorProtocolValidator;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.ml.utils.TenantAwareHelper;
+import org.opensearch.remote.metadata.client.GetDataObjectRequest;
+import org.opensearch.remote.metadata.client.PutDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
+import org.opensearch.remote.metadata.client.UpdateDataObjectResponse;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -92,6 +112,7 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
     final MLModelManager mlModelManager;
     final MLModelGroupManager mlModelGroupManager;
     final MLEngine mlEngine;
+    final MLIndicesHandler mlIndicesHandler;
     volatile List<String> trustedConnectorEndpointsRegex;
 
     @Inject
@@ -107,7 +128,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         Settings settings,
         ClusterService clusterService,
         MLEngine mlEngine,
-        MLFeatureEnabledSetting mlFeatureEnabledSetting
+        MLFeatureEnabledSetting mlFeatureEnabledSetting,
+        MLIndicesHandler mlIndicesHandler
     ) {
         super(MLUpdateModelAction.NAME, transportService, actionFilters, MLUpdateModelRequest::new);
         this.client = client;
@@ -119,6 +141,7 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         this.clusterService = clusterService;
         this.mlEngine = mlEngine;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
+        this.mlIndicesHandler = mlIndicesHandler;
         trustedConnectorEndpointsRegex = ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX.get(settings);
         clusterService
             .getClusterSettings()
@@ -144,6 +167,33 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
             actionListener
                 .onFailure(new OpenSearchStatusException("Cannot update this model to use an MCP connector.", RestStatus.BAD_REQUEST));
             return;
+        }
+        // A caller-supplied connector is written as it is, so its auth_config gets the checks of a create. Whether it
+        // keeps the model's stored declaration is checked once the model has been read.
+        if (updateModelInput.getUpdatedConnector() != null) {
+            Connector supplied = updateModelInput.getUpdatedConnector();
+            try {
+                ConnectorProtocolValidator
+                    .validateAuth(
+                        supplied.getProtocol(),
+                        supplied.getAuthConfig(),
+                        supplied.getParameters(),
+                        mlFeatureEnabledSetting,
+                        clusterService::state
+                    );
+                AuthConfigValidator
+                    .validate(
+                        supplied,
+                        supplied.getAuthConfig(),
+                        AuthConfigValidator.keysOf(supplied.getCredential()),
+                        mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints(),
+                        mlFeatureEnabledSetting.getOAuth2ExtensionGrants()
+                    );
+            } catch (Exception e) {
+                log.error("Rejected update of model {} with a caller-supplied connector: {}", modelId, e.getMessage());
+                actionListener.onFailure(e);
+                return;
+            }
         }
         User user = RestActionUtils.getUserContext(client);
         boolean isSuperAdmin = isSuperAdminUserWrapper(clusterService, client);
@@ -191,10 +241,11 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                                 }
                             } else {
                                 modelAccessControlHelper
-                                    .validateModelGroupAccess(
+                                    .validateModelAccess(
                                         user,
                                         mlFeatureEnabledSetting,
                                         tenantId,
+                                        modelId,
                                         mlModel.getModelGroupId(),
                                         MLUpdateModelAction.NAME,
                                         client,
@@ -300,6 +351,15 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         User user,
         ActionListener<UpdateResponse> wrappedListener
     ) throws IOException {
+        // Before any branch below writes a caller-supplied connector.
+        if (updateModelInput.getUpdatedConnector() != null) {
+            try {
+                ConnectorProtocolValidator.validateSuppliedConnector(mlModel.getConnector(), updateModelInput.getUpdatedConnector());
+            } catch (IllegalArgumentException e) {
+                wrappedListener.onFailure(e);
+                return;
+            }
+        }
         String newModelGroupId = (Strings.hasLength(updateModelInput.getModelGroupId())
             && !Objects.equals(updateModelInput.getModelGroupId(), mlModel.getModelGroupId())) ? updateModelInput.getModelGroupId() : null;
         String newConnectorId = Strings.hasLength(updateModelInput.getConnectorId()) ? updateModelInput.getConnectorId() : null;
@@ -330,7 +390,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     user,
                     updateModelInput,
                     wrappedListener,
-                    isUpdateModelCache
+                    isUpdateModelCache,
+                    false
                 );
             } else {
                 wrappedListener
@@ -397,6 +458,18 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                                 );
                             }
                         }
+                        // Outside the protocol block: an update that only changes auth_config sets no protocol. Runs
+                        // before update(), which changes the connector in place.
+                        ConnectorProtocolValidator
+                            .validateAuthAfterUpdate(
+                                connector,
+                                updatedProtocol,
+                                updateModelInput.getConnector().getAuthConfig(),
+                                updateModelInput.getConnector().getCredential(),
+                                updateModelInput.getConnector().getParameters(),
+                                mlFeatureEnabledSetting,
+                                clusterService::state
+                            );
                         ConnectorProtocolValidator
                             .validateMutualTlsSupportedAfterUpdate(
                                 connector.getProtocol(),
@@ -441,6 +514,15 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     // model document unreadable and undeletable.
                     Map<String, String> suppliedCredential = updateModelInput.getConnector().getCredential();
                     boolean hasSuppliedCredential = suppliedCredential != null && !suppliedCredential.isEmpty();
+                    // Before update(), which changes the connector in place. The stored credential values are
+                    // ciphertext; only their keys are needed.
+                    boolean authOrProtocolTouched = ConnectorProtocolValidator
+                        .touchesAuthOrProtocol(updateModelInput.getConnector().getAuthConfig(), updatedProtocol, connector.getProtocol())
+                        || AuthConfigValidator.actionsAreJudgedAsNew(connector, updateModelInput.getConnector().getActions() != null);
+                    Set<String> storedKeys = AuthConfigValidator.keysOf(connector.getCredential());
+                    TokenEndpointAllowlist allowlist = mlFeatureEnabledSetting.getTrustedOAuth2TokenEndpoints();
+                    ExtensionGrantAllowlist grants = mlFeatureEnabledSetting.getOAuth2ExtensionGrants();
+                    boolean storedPassed = AuthConfigValidator.passes(connector, connector.getAuthConfig(), storedKeys, allowlist, grants);
                     connector.update(updateModelInput.getConnector());
 
                     // Only validate headers if connector actions were modified in this update
@@ -451,6 +533,32 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                             Map<String, String> headers = action.getHeaders();
                             AbstractConnector.validateConnectorHeaders(headers, connector.getProtocol());
                         }
+                    }
+                    // A supplied credential replaces the stored one, so its keys are the ones the references must name.
+                    Set<String> keyView = hasSuppliedCredential ? AuthConfigValidator.keysOf(suppliedCredential) : storedKeys;
+                    try {
+                        if (AuthConfigValidator
+                            .validateOrGrandfather(
+                                connector,
+                                connector.getAuthConfig(),
+                                keyView,
+                                allowlist,
+                                grants,
+                                authOrProtocolTouched,
+                                storedPassed
+                            )) {
+                            log
+                                .warn(
+                                    "Model {} keeps a stored inline auth_config that fails validation; this update leaves it unchanged",
+                                    modelId
+                                );
+                        }
+                        // A private key the supplied credential holds is parsed while it is plaintext.
+                        AuthConfigValidator.validatePrivateKey(connector.getAuthConfig(), suppliedCredential);
+                    } catch (IllegalArgumentException e) {
+                        log.error("Rejected inline connector update for model {}", modelId, e);
+                        wrappedListener.onFailure(e);
+                        return;
                     }
                     ActionListener<Boolean> encryptSuccessfulListener = ActionListener.wrap(r -> {
                         connector.validateConnectorURL(trustedConnectorEndpointsRegex);
@@ -464,7 +572,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                             user,
                             updateModelInput,
                             wrappedListener,
-                            isUpdateModelCache
+                            isUpdateModelCache,
+                            hasSuppliedCredential
                         );
                     }, e -> {
                         log.error("Failed to encrypt connector settings for model {}", modelId, e);
@@ -483,7 +592,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                         user,
                         updateModelInput,
                         wrappedListener,
-                        isPredictorUpdate
+                        isPredictorUpdate,
+                        false
                     );
                 }
             } else {
@@ -546,7 +656,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                                     user,
                                     updateModelInput,
                                     wrappedListener,
-                                    isUpdateModelCache
+                                    isUpdateModelCache,
+                                    false
                                 );
                             }, e -> {
                                 log.error("Failed to load new connector {} while updating model {}", newConnectorId, modelId, e);
@@ -584,7 +695,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         User user,
         MLUpdateModelInput updateModelInput,
         ActionListener<UpdateResponse> wrappedListener,
-        boolean isUpdateModelCache
+        boolean isUpdateModelCache,
+        boolean replaceConnectorCredential
     ) {
         UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_INDEX, modelId);
         if (newModelGroupId != null) {
@@ -605,7 +717,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                                         updateModelInput,
                                         newModelGroupResponse,
                                         wrappedListener,
-                                        isUpdateModelCache
+                                        isUpdateModelCache,
+                                        replaceConnectorCredential
                                     );
                                 },
                                     exception -> wrappedListener
@@ -633,7 +746,15 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
                     })
                 );
         } else {
-            buildUpdateRequest(modelId, tenantId, updateRequest, updateModelInput, wrappedListener, isUpdateModelCache);
+            buildUpdateRequest(
+                modelId,
+                tenantId,
+                updateRequest,
+                updateModelInput,
+                wrappedListener,
+                isUpdateModelCache,
+                replaceConnectorCredential
+            );
         }
     }
 
@@ -643,7 +764,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         UpdateRequest updateRequest,
         MLUpdateModelInput updateModelInput,
         ActionListener<UpdateResponse> wrappedListener,
-        boolean isUpdateModelCache
+        boolean isUpdateModelCache,
+        boolean replaceConnectorCredential
     ) {
         updateModelInput.setLastUpdateTime(Instant.now());
         UpdateDataObjectRequest updateDataObjectRequest = UpdateDataObjectRequest
@@ -663,17 +785,19 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         } else {
             updateListener = getUpdateResponseListener(modelId, wrappedListener);
         }
-        sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((ur, ut) -> {
-            if (ut == null) {
-                try {
-                    updateListener.onResponse(ur.updateResponse());
-                } catch (Exception e) {
+        initModelIndexThenWrite(wrappedListener, () -> {
+            writeModel(updateDataObjectRequest, replaceConnectorCredential).whenComplete((ur, ut) -> {
+                if (ut == null) {
+                    try {
+                        updateListener.onResponse(ur);
+                    } catch (Exception e) {
+                        updateListener.onFailure(e);
+                    }
+                } else {
+                    Exception e = SdkClientUtils.unwrapAndConvertToException(ut);
                     updateListener.onFailure(e);
                 }
-            } else {
-                Exception e = SdkClientUtils.unwrapAndConvertToException(ut);
-                updateListener.onFailure(e);
-            }
+            });
         });
     }
 
@@ -684,7 +808,8 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         MLUpdateModelInput updateModelInput,
         GetResponse newModelGroupResponse,
         ActionListener<UpdateResponse> wrappedListener,
-        boolean isUpdateModelCache
+        boolean isUpdateModelCache,
+        boolean replaceConnectorCredential
     ) {
         Map<String, Object> newModelGroupSourceMap = newModelGroupResponse.getSourceAsMap();
         String updatedVersion = incrementLatestVersion(newModelGroupSourceMap);
@@ -713,32 +838,52 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
         } else {
             updateListener = getUpdateResponseListener(modelId, wrappedListener);
         }
-        sdkClient.updateDataObjectAsync(updateModelGroupRequest).whenComplete((r, throwable) -> {
-            if (throwable == null) {
-                sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((ur, ut) -> {
-                    if (ut == null) {
-                        try {
-                            updateListener.onResponse(ur.updateResponse());
-                        } catch (Exception e) {
+        // Before the model-group write as well, so a mapping failure leaves nothing half applied.
+        initModelIndexThenWrite(wrappedListener, () -> {
+            sdkClient.updateDataObjectAsync(updateModelGroupRequest).whenComplete((r, throwable) -> {
+                if (throwable == null) {
+                    writeModel(updateDataObjectRequest, replaceConnectorCredential).whenComplete((ur, ut) -> {
+                        if (ut == null) {
+                            try {
+                                updateListener.onResponse(ur);
+                            } catch (Exception e) {
+                                updateListener.onFailure(e);
+                            }
+                        } else {
+                            Exception e = SdkClientUtils.unwrapAndConvertToException(ut);
                             updateListener.onFailure(e);
                         }
-                    } else {
-                        Exception e = SdkClientUtils.unwrapAndConvertToException(ut);
-                        updateListener.onFailure(e);
-                    }
-                });
-            } else {
-                Exception e = SdkClientUtils.unwrapAndConvertToException(throwable);
-                log
-                    .error(
-                        "Failed to register ML model with model ID {} to the new model group with model group ID {}",
-                        modelId,
-                        newModelGroupId,
-                        e
-                    );
-                wrappedListener.onFailure(e);
-            }
+                    });
+                } else {
+                    Exception e = SdkClientUtils.unwrapAndConvertToException(throwable);
+                    log
+                        .error(
+                            "Failed to register ML model with model ID {} to the new model group with model group ID {}",
+                            modelId,
+                            newModelGroupId,
+                            e
+                        );
+                    wrappedListener.onFailure(e);
+                }
+            });
         });
+    }
+
+    /**
+     * As register does: brings the model index mapping up to date, so a document whose connector carries
+     * {@code auth_config} is never mapped dynamically, then runs {@code write}. A failure fails {@code listener} instead.
+     */
+    private void initModelIndexThenWrite(ActionListener<UpdateResponse> listener, Runnable write) {
+        mlIndicesHandler.initModelIndexIfAbsent(ActionListener.wrap(indexCreated -> {
+            if (!indexCreated) {
+                listener.onFailure(new RuntimeException("No response to create ML Model index"));
+                return;
+            }
+            write.run();
+        }, e -> {
+            log.error("Failed to init ML model index", e);
+            listener.onFailure(e);
+        }));
     }
 
     private ActionListener<UpdateResponse> getUpdateResponseListenerWithUpdateModelCache(
@@ -819,6 +964,116 @@ public class UpdateModelTransportAction extends HandledTransportAction<ActionReq
 
     private String incrementLatestVersion(Map<String, Object> modelGroupSourceMap) {
         return Integer.toString((int) modelGroupSourceMap.get(MLModelGroup.LATEST_VERSION_FIELD) + 1);
+    }
+
+    /**
+     * Writes the model update. Normally this is a partial-document update. When the update replaces the credential
+     * of the model's internal connector, a partial update can't be used: it merges object fields recursively, so
+     * stored credential keys left out of the new credential (for example an AWS session_token) would stay. In that
+     * case the stored model is read, the update is merged into it the same way a partial update would merge it, the
+     * connector credential is replaced with the new one, and the whole document is written back. The write is gated
+     * on the seq_no and primary_term of that read, so a write landing between the read and the put returns 409.
+     */
+    @SuppressWarnings("unchecked")
+    private CompletionStage<UpdateResponse> writeModel(
+        UpdateDataObjectRequest updateDataObjectRequest,
+        boolean replaceConnectorCredential
+    ) {
+        if (!replaceConnectorCredential) {
+            return sdkClient.updateDataObjectAsync(updateDataObjectRequest).thenApply(UpdateDataObjectResponse::updateResponse);
+        }
+        String modelId = updateDataObjectRequest.id();
+        GetDataObjectRequest getDataObjectRequest = GetDataObjectRequest
+            .builder()
+            .index(updateDataObjectRequest.index())
+            .id(modelId)
+            .tenantId(updateDataObjectRequest.tenantId())
+            .build();
+        return sdkClient.getDataObjectAsync(getDataObjectRequest).thenCompose(getDataObjectResponse -> {
+            GetResponse storedModel = getDataObjectResponse.getResponse();
+            if (storedModel == null || !storedModel.isExists()) {
+                throw new OpenSearchStatusException(
+                    "Failed to find model to update with the provided model id: " + modelId,
+                    RestStatus.NOT_FOUND
+                );
+            }
+            // An owned copy, since the merge below changes it in place.
+            Map<String, Object> source = new HashMap<>(storedModel.getSourceAsMap());
+            Map<String, Object> changes;
+            try {
+                changes = XContentHelper
+                    .convertToMap(
+                        BytesReference
+                            .bytes(updateDataObjectRequest.dataObject().toXContent(XContentFactory.jsonBuilder(), ToXContent.EMPTY_PARAMS)),
+                        false,
+                        MediaTypeRegistry.JSON
+                    )
+                    .v2();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            // Taken before the merge: the merge combines the new credential with the stored one, and the new one has to
+            // replace it on the merged connector, whatever the stored document held.
+            Object updatedConnector = changes.get(MLUpdateModelInput.CONNECTOR_FIELD);
+            boolean updatesCredential = updatedConnector instanceof Map
+                && ((Map<String, Object>) updatedConnector).containsKey(CREDENTIAL_FIELD);
+            Object requestedCredential = updatesCredential ? ((Map<String, Object>) updatedConnector).get(CREDENTIAL_FIELD) : null;
+            Object newCredential = requestedCredential instanceof Map
+                ? new HashMap<>((Map<String, Object>) requestedCredential)
+                : requestedCredential;
+            XContentHelper.update(source, changes, false);
+            Object mergedConnector = source.get(MLUpdateModelInput.CONNECTOR_FIELD);
+            if (updatesCredential) {
+                if (mergedConnector instanceof Map) {
+                    ((Map<String, Object>) mergedConnector).put(CREDENTIAL_FIELD, newCredential);
+                } else {
+                    log.warn("Model {} has no connector object after the merge, so its credential was not replaced", modelId);
+                }
+            }
+            PutDataObjectRequest putDataObjectRequest = PutDataObjectRequest
+                .builder()
+                .index(updateDataObjectRequest.index())
+                .id(modelId)
+                .tenantId(updateDataObjectRequest.tenantId())
+                .ifSeqNo(storedModel.getSeqNo())
+                .ifPrimaryTerm(storedModel.getPrimaryTerm())
+                .overwriteIfExists(true)
+                .dataObject(source)
+                .build();
+            return sdkClient.putDataObjectAsync(putDataObjectRequest).handle((putDataObjectResponse, throwable) -> {
+                if (throwable != null) {
+                    Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
+                    if (ExceptionsHelper.status(cause) == RestStatus.CONFLICT) {
+                        throw new CompletionException(
+                            new OpenSearchStatusException(
+                                "Model " + modelId + " was updated concurrently. Retry the update.",
+                                RestStatus.CONFLICT,
+                                cause
+                            )
+                        );
+                    }
+                    throw new CompletionException(cause);
+                }
+                IndexResponse indexResponse = putDataObjectResponse.indexResponse();
+                if (indexResponse == null) {
+                    throw new CompletionException(
+                        new OpenSearchStatusException("Failed to update model " + modelId, RestStatus.INTERNAL_SERVER_ERROR)
+                    );
+                }
+                return new UpdateResponse(
+                    indexResponse.getShardInfo(),
+                    indexResponse.getShardId(),
+                    indexResponse.getId(),
+                    indexResponse.getSeqNo(),
+                    indexResponse.getPrimaryTerm(),
+                    indexResponse.getVersion(),
+                    // The model was read just before and the put is gated on that read, so this always overwrites an
+                    // existing document. Report UPDATED: some metadata backends (DDB) report every put as CREATED, and
+                    // the model cache refresh for a deployed model only runs on UPDATED.
+                    DocWriteResponse.Result.UPDATED
+                );
+            });
+        });
     }
 
     private UpdateDataObjectRequest createUpdateModelGroupRequest(

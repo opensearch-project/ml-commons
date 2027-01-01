@@ -8,6 +8,8 @@ package org.opensearch.ml.engine;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,6 +65,7 @@ import org.opensearch.ml.common.input.execute.samplecalculator.LocalSampleCalcul
 import org.opensearch.ml.common.input.parameter.MLAlgoParams;
 import org.opensearch.ml.common.input.parameter.clustering.KMeansParams;
 import org.opensearch.ml.common.input.parameter.regression.LinearRegressionParams;
+import org.opensearch.ml.common.input.parameter.regression.LogisticRegressionParams;
 import org.opensearch.ml.common.model.MLModelFormat;
 import org.opensearch.ml.common.output.MLPredictionOutput;
 import org.opensearch.ml.common.output.Output;
@@ -612,6 +615,40 @@ public class MLEngineTest extends MLStaticMockBase {
     }
 
     @Test
+    public void testGetConnectorCredentialWithoutParameters() throws IOException {
+        ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
+            String test_connector_string = "{\"name\":\"test_connector_name\",\"version\":\"1\","
+                + "\"description\":\"this is a test connector\",\"protocol\":\"http\","
+                + "\"credential\":{\"key\":\""
+                + r.getFirst()
+                + "\"},"
+                + "\"actions\":[{\"action_type\":\"PREDICT\",\"method\":\"POST\",\"url\":\"https://test.com\","
+                + "\"headers\":{\"api_key\":\"${credential.key}\"},"
+                + "\"request_body\":\"{\\\"input\\\": \\\"${parameters.input}\\\"}\"}],"
+                + "\"retry_backoff_millis\":10,\"retry_timeout_seconds\":10,\"max_retry_times\":-1,\"retry_backoff_policy\":\"constant\"}}";
+
+            XContentParser parser = XContentType.JSON
+                .xContent()
+                .createParser(
+                    new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                    null,
+                    test_connector_string
+                );
+            parser.nextToken();
+
+            HttpConnector connector = new HttpConnector("http", parser);
+            assertNull(connector.getParameters());
+            ActionListener<Map<String, String>> credentialListener = ActionListener.wrap(credential -> {
+                assertNotNull(credential);
+                assertEquals(credential.get("key"), "test_key_value");
+                assertEquals(credential.get("region"), null);
+            }, e -> { fail("Failed to get credential"); });
+            mlEngine.getConnectorCredential(connector, credentialListener);
+        }, e -> { fail("Failed to encrypt"); });
+        mlEngine.encrypt(List.of("test_key_value"), null, resultListener);
+    }
+
+    @Test
     public void testDeploy_withPredictableActionListener_successful() throws IOException {
         ActionListener<List<String>> resultListener = ActionListener.wrap(r -> {
             String testConnector = String.format(Locale.ROOT, """
@@ -665,6 +702,50 @@ public class MLEngineTest extends MLStaticMockBase {
             verify(actionListener).onResponse(any(Predictable.class));
         }, e -> { fail("Failed to encrypt"); });
         mlEngine.encrypt(List.of("access-key", "secret-key"), null, resultListener);
+    }
+
+    @Test
+    public void trainAndPredict_KMeansInvalidParameters_ReportsParameterError() {
+        MLInputDataset inputDataset = DataFrameInputDataset.builder().dataFrame(constructTestDataFrame(10)).build();
+        Input centroids = MLInput
+            .builder()
+            .algorithm(FunctionName.KMEANS)
+            .parameters(KMeansParams.builder().centroids(0).build())
+            .inputDataset(inputDataset)
+            .build();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mlEngine.trainAndPredict(centroids));
+        assertEquals("K should be positive.", e.getMessage());
+
+        Input iterations = MLInput
+            .builder()
+            .algorithm(FunctionName.KMEANS)
+            .parameters(KMeansParams.builder().iterations(-1).build())
+            .inputDataset(inputDataset)
+            .build();
+        e = assertThrows(IllegalArgumentException.class, () -> mlEngine.train(iterations));
+        assertEquals("Iterations should be positive.", e.getMessage());
+    }
+
+    @Test
+    public void train_RegressionInvalidParameters_ReportsParameterError() {
+        MLInputDataset inputDataset = DataFrameInputDataset.builder().dataFrame(constructLinearRegressionTrainDataFrame()).build();
+        Input linear = MLInput
+            .builder()
+            .algorithm(FunctionName.LINEAR_REGRESSION)
+            .parameters(LinearRegressionParams.builder().target("price").learningRate(-1.0).build())
+            .inputDataset(inputDataset)
+            .build();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> mlEngine.train(linear));
+        assertEquals("Learning rate should not be negative.", e.getMessage());
+
+        Input logistic = MLInput
+            .builder()
+            .algorithm(FunctionName.LOGISTIC_REGRESSION)
+            .parameters(LogisticRegressionParams.builder().target("price").epochs(-1).build())
+            .inputDataset(inputDataset)
+            .build();
+        e = assertThrows(IllegalArgumentException.class, () -> mlEngine.train(logistic));
+        assertEquals("Epochs should not be negative.", e.getMessage());
     }
 
     @Test

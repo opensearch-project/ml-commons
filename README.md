@@ -9,6 +9,10 @@
 <!-- TOC -->
 
 - [OpenSearch Machine Learning Commons](#opensearch-machine-learning-commons)
+- [Features](#features)
+- [Getting Started](#getting-started)
+- [Related Plugins](#related-plugins)
+- [Background](#background)
 - [Contributing](#contributing)
 - [Code of Conduct](#code-of-conduct)
 - [Security](#security)
@@ -19,39 +23,49 @@
 
 ## OpenSearch Machine Learning Commons
 
-Machine Learning Commons for OpenSearch is a new solution that make it easy to develop new machine learning feature. It allows engineers to leverage existing opensource machine learning algorithms and reduce the efforts to build any new machine learning feature. It also removes the necessity from engineers to manage the machine learning tasks which will help to speed the feature developing process.
+ML Commons is the machine learning plugin for OpenSearch. It lets you connect to externally hosted models such as Amazon Bedrock, OpenAI and Cohere, run models inside your cluster, and build AI agents that use your OpenSearch data. Features such as semantic search, conversational search, and retrieval-augmented generation (RAG) are built on top of it.
 
-### Problem Statement
+For developers, it gives a common way to add ML features to OpenSearch: it builds on open-source ML libraries and manages ML tasks and resources, so each feature does not have to build its own.
 
-Until today, the challenge is significant to build a new machine learning feature inside OpenSearch. The reasons include:
+## Features
 
-* **Disruption to OpenSearch Core features**. Machine learning is very computationally intensive. But currently there is no way to add dedicated computation resources in OpenSearch for machine learning jobs, hence these jobs have to share same resources with Core features, such as: indexing and searching. That might cause the latency increasing on search request, and cause circuit breaker exception on memory usage. To address this, we have to carefully distribute models and limit the data size to run the AD job. When more and more ML features are added into OpenSearch, it will become much harder to manage.
-* **Lack of support for machine learning algorithms.** Customers need more algorithms within Opensearch, otherwise the data need be exported to outside of OpenSearch, such as s3 first to do the job, which will bring extra cost and latency.
-* **Lack of resource management mechanism between multiple machine learning jobs.** It's hard to coordinate the resources between multi features.
+* **Remote models**: Connect to externally hosted models, such as Amazon Bedrock, Amazon SageMaker, OpenAI, and Cohere, through connectors. Ready-to-use connector blueprints are in [docs/remote_inference_blueprints](docs/remote_inference_blueprints).
+* **Local models**: Register and deploy text embedding, sparse encoding, cross-encoder, and question-answering models (TorchScript and ONNX) inside the cluster. See [pretrained models](https://opensearch.org/docs/latest/ml-commons-plugin/pretrained-models/).
+* **Model management**: Register, deploy, undeploy, and version models, and control who can use them with model groups. See [model access control](docs/model_access_control.md).
+* **Agents and tools**: Build flow, conversational, and plan-execute-reflect agents that call tools such as search, index mapping, and other models. See [agent framework tutorials](docs/tutorials/agent_framework).
+* **Agentic memory**: Store and search short-term and long-term memory for agents in memory containers, with retention policies. See [agentic memory tutorials](docs/tutorials/agentic_memory).
+* **MCP**: Connect agents to external Model Context Protocol (MCP) servers, and expose OpenSearch tools through the built-in MCP server (turned off by default). See [using MCP tools](https://opensearch.org/docs/latest/ml-commons-plugin/agents-tools/mcp/index/).
+* **Search integrations**: Power semantic search, conversational search, agentic search, reranking, and ML inference processors. See [ML inference tutorials](docs/tutorials/ml_inference) and [rerank tutorials](docs/tutorials/rerank).
+* **Batch inference**: Run offline batch predictions with remote models. See [Batch Predict API](https://opensearch.org/docs/latest/ml-commons-plugin/api/model-apis/batch-predict/).
+* **Guardrails**: Check model input and output against your rules. See [guardrails tutorials](docs/tutorials/guardrails).
+* **Classic ML algorithms**: Train and predict with built-in algorithms such as k-means, linear regression, and Random Cut Forest. See [supported algorithms](https://opensearch.org/docs/latest/ml-commons-plugin/algorithms/).
 
+## Getting Started
 
-In the meanwhile, we observe more and more machine learning features required to be supported in OpenSearch to power end users’ business needs. For instance:
+* [ML Commons documentation](https://opensearch.org/docs/latest/ml-commons-plugin/)
+* [API reference](https://opensearch.org/docs/latest/ml-commons-plugin/api/)
+* [Tutorials](docs/tutorials)
+* [Remote inference guide](docs/tutorials/remote_inference.md)
+* [How to add a new ML function](docs/how-to-add-new-function.md)
+* [Release notes](release-notes): what changed in each release.
 
-* **Forecasting**: Forecasting is very popular in time series data analysis. Although the past data isn’t always an indicator for the future, it’s still very powerful tool used in some use cases, such as capacity planning to scale up/down the service hosts in IT operation.
-* **Root Cause Analysis in DevOps**: Today some customers use OpenSearch for IT operations. It becomes more and more complicated to identify the root cause of an outage or incident since it needs to gather all the information in the ecosystem, such as log, traces, metrics. Machine learning technique is a great fit to address this issue by building topology models of the system automatically, and understanding the similarity and casual relations between events, etc.
-* **Machine Learning in SIEM**: SIEM(Security Information and Event Management) is another domain in OpenSearch. Machine learning is also very useful in SIEM to help facilitate security analytics, and it can reduce the effort on sophisticated tasks, enable real time threat analysis and uncover anomalies.
+## Related Plugins
 
-### Solution
-The solution is to introduce a new Machine Learning library inside the OpenSearch cluster. The major functionalities in this solution include:
+Other OpenSearch plugins build on ML Commons:
 
-* **Unified Client Interfaces:** clients can use common interfaces for training and inference tasks, and then follow the algorithm interface to give right input parameters, such as input data, hyperparameters. A client library will be built for easy use.
-* **ML Plugin:** ML plugin will help to initiate the ML nodes, and choose the right nodes and allocate the resources for each request, and manage machine learning tasks with monitoring and failure handing supports, and store the model results; it will be the bridge for the communication between OpenSearch process and ML engine.
-* **ML Engine**: This engine will be the host for ML algorithms.  Java based machine learning algorithms will be supported in the first release.
+* [neural-search](https://github.com/opensearch-project/neural-search): semantic, hybrid, and sparse search using ML Commons models.
+* [flow-framework](https://github.com/opensearch-project/flow-framework): templates that set up connectors, models, and agents in one step.
+* [skills](https://github.com/opensearch-project/skills): extra tools for ML Commons agents.
 
-This solution makes it easy to develop new machine learning features. It allows engineers to leverage existing open-source machine learning algorithms, and reduce the efforts to build any new machine learning feature. It also removes the necessity from engineers to manage the machine learning tasks which will help to speed up the feature developing process.
+## Background
 
-### How to use it for new feature development
-
-See [How to add new function](docs/how-to-add-new-function.md).
+ML Commons started as a shared library so that OpenSearch features could use machine learning without each building its own. It was motivated by use cases such as forecasting, root cause analysis in DevOps, and machine learning in SIEM. The original problem statement and design are in the [ML Commons RFC](docs/ml-rfc.md).
 
 ## Contributing
 
 See [developer guide](DEVELOPER_GUIDE.md) and [how to contribute to this project](CONTRIBUTING.md).
+
+For how CI runs on pull requests, see [GitHub CI/CD workflow](DEVELOPER_GUIDE.md#github-cicd-workflow-approval).
 
 ## Code of Conduct
 
@@ -67,5 +81,4 @@ This project is licensed under the [Apache v2.0 License](LICENSE).
 
 ## Copyright
 
-Copyright 2020-2021 Amazon.com, Inc. or its affiliates. All Rights Reserved.
-
+Copyright OpenSearch Contributors. See [NOTICE](NOTICE.txt) for details.

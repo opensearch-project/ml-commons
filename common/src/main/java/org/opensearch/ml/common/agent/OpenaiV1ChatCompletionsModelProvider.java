@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -56,6 +57,11 @@ import org.opensearch.ml.common.utils.ToolUtils;
  * - IMAGE: Supported (BASE64 and URL formats)
  * - VIDEO: NOT supported in Chat Completions API (throws IllegalArgumentException)
  * - DOCUMENT: NOT supported in Chat Completions API (throws IllegalArgumentException)
+ *
+ * Reasoning effort, read from the agent's model_parameters:
+ * - Set: sent as given, without temperature and top_p.
+ * - Not set, gpt-6-luna or gpt-6-sol: sent as "none", because they reject function tools with any other effort.
+ * - Not set, any other model: not sent.
  */
 // todo: refactor the processing so providers have to only provide the constants
 public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
@@ -87,6 +93,18 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
         + ",\"max_completion_tokens\":${parameters.max_tokens:-4096}"
         + ",\"reasoning_effort\":\"${parameters.reasoning_effort}\"}";
 
+    // REQUEST_BODY_TEMPLATE plus reasoning_effort "none". The value is fixed rather than a placeholder, so an effort
+    // passed at execute time can't be combined with temperature, which the model only accepts with "none".
+    private static final String REQUEST_BODY_NO_REASONING_TEMPLATE = "{\"model\":\"${parameters.model}\","
+        + "\"messages\":["
+        + SYSTEM_MESSAGE_TEMPLATE
+        + "${parameters._chat_history:-}${parameters.body}${parameters._interactions:-}]"
+        + "${parameters.tool_configs:-}"
+        + ",\"max_completion_tokens\":${parameters.max_tokens:-4096}"
+        + ",\"reasoning_effort\":\"none\""
+        + ",\"temperature\":${parameters.temperature:-1.0}"
+        + "${parameters.top_p_field:-}}";
+
     // Body templates for different input types
     private static final String TEXT_INPUT_BODY_TEMPLATE = "{\"role\":\"user\",\"content\":\"${parameters.user_text}\"}";
 
@@ -111,6 +129,11 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
 
     private static final String OPENAI_REASONING_EFFORT = "reasoning_effort";
 
+    // Models that default to a reasoning effort with which Chat Completions rejects function tools, and that accept
+    // "none". Not every reasoning model accepts "none" (gpt-6.2-sol rejects it), so this can't apply to all of them.
+    // The optional suffix matches dated snapshots.
+    private static final Pattern NO_REASONING_BY_DEFAULT_MODELS = Pattern.compile("gpt-6-(luna|sol)(-\\d{4}-\\d{2}-\\d{2})?");
+
     @Override
     public Connector createConnector(String modelId, Map<String, String> credential, Map<String, String> modelParameters) {
         Map<String, String> parameters = new HashMap<>();
@@ -129,16 +152,13 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
         headers.put("Content-Type", "application/json");
         headers.put("Authorization", "Bearer ${credential.openai_api_key}");
 
-        // handle reasoning effort
-        String requestBody = parameters.containsKey(OPENAI_REASONING_EFFORT) ? REQUEST_BODY_REASONING_TEMPLATE : REQUEST_BODY_TEMPLATE;
-
         ConnectorAction predictAction = ConnectorAction
             .builder()
             .actionType(ConnectorAction.ActionType.PREDICT)
             .method("POST")
             .url("https://api.openai.com/v1/chat/completions")
             .headers(headers)
-            .requestBody(requestBody)
+            .requestBody(requestBodyTemplate(parameters))
             .build();
 
         // Set agent connector to have default 3 retries
@@ -156,6 +176,21 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
             .actions(List.of(predictAction))
             .connectorClientConfig(connectorClientConfig)
             .build();
+    }
+
+    /**
+     * Picks the request body for the connector parameters, which hold the model that is sent: model_parameters can
+     * override the agent's model_id.
+     */
+    private static String requestBodyTemplate(Map<String, String> parameters) {
+        if (parameters.containsKey(OPENAI_REASONING_EFFORT)) {
+            return REQUEST_BODY_REASONING_TEMPLATE;
+        }
+        String model = parameters.get("model");
+        if (model != null && NO_REASONING_BY_DEFAULT_MODELS.matcher(model).matches()) {
+            return REQUEST_BODY_NO_REASONING_TEMPLATE;
+        }
+        return REQUEST_BODY_TEMPLATE;
     }
 
     @Override
@@ -405,6 +440,53 @@ public class OpenaiV1ChatCompletionsModelProvider extends ModelProvider {
             }
         }
 
+        return null;
+    }
+
+    /**
+     * Extracts the finish reason from an OpenAI Chat Completions API response, read from choices[0].finish_reason
+     * (for example "stop" or "length"). A refusal is reported as "refusal": OpenAI puts it in message.refusal
+     * and still sets finish_reason to "stop".
+     *
+     * @param responseData Map containing the OpenAI Chat Completions API response data
+     * @return the finish reason, or null if not present
+     */
+    @Override
+    public String extractFinishReason(Map<String, ?> responseData) {
+        Map<?, ?> choice = firstChoice(responseData);
+        if (choice == null) {
+            return null;
+        }
+        if (choice.get("message") instanceof Map<?, ?> message && message.get("refusal") instanceof String refusal && !refusal.isBlank()) {
+            return "refusal";
+        }
+        Object reason = choice.get("finish_reason");
+        return reason == null ? null : reason.toString();
+    }
+
+    /**
+     * A reply is empty when choices[0].message has no content (null, "" or an empty list) and no tool calls.
+     * A refusal has no content either, and is reported through its finish reason.
+     */
+    @Override
+    public boolean isEmptyReply(Map<String, ?> responseData) {
+        Map<?, ?> choice = firstChoice(responseData);
+        if (choice == null || !(choice.get("message") instanceof Map<?, ?> message)) {
+            return false;
+        }
+        Object content = message.get("content");
+        boolean noContent = content == null
+            || (content instanceof String text && text.isEmpty())
+            || (content instanceof List<?> parts && parts.isEmpty());
+        Object toolCalls = message.get("tool_calls");
+        return noContent && (toolCalls == null || (toolCalls instanceof List<?> calls && calls.isEmpty()));
+    }
+
+    private static Map<?, ?> firstChoice(Map<String, ?> responseData) {
+        Object choicesObj = responseData == null ? null : responseData.get("choices");
+        if (choicesObj instanceof List<?> choices && !choices.isEmpty() && choices.get(0) instanceof Map<?, ?> choice) {
+            return choice;
+        }
         return null;
     }
 

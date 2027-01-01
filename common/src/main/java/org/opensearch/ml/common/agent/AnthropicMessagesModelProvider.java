@@ -498,6 +498,7 @@ public class AnthropicMessagesModelProvider extends ModelProvider {
      * @param responseData Map containing the Anthropic Messages API response data
      * @return the stop reason, or null if not present
      */
+    @Override
     public String extractFinishReason(Map<String, ?> responseData) {
         Object reason = responseData == null ? null : responseData.get("stop_reason");
         return reason == null ? null : reason.toString();
@@ -507,6 +508,7 @@ public class AnthropicMessagesModelProvider extends ModelProvider {
      * A reply is empty when its content holds only thinking blocks or blank text (for example a token limit
      * spent on thinking). A missing content list, or a block of another kind, is not an empty reply.
      */
+    @Override
     public boolean isEmptyReply(Map<String, ?> responseData) {
         if (responseData == null || !(responseData.get("content") instanceof List<?> blocks)) {
             return false;

@@ -15,6 +15,10 @@ import static org.opensearch.remote.metadata.common.CommonValue.REMOTE_METADATA_
 import static org.opensearch.remote.metadata.common.CommonValue.REMOTE_METADATA_TYPE_KEY;
 import static org.opensearch.remote.metadata.common.CommonValue.REMOTE_OPENSEARCH;
 
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -24,8 +28,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.core.common.unit.ByteSizeUnit;
 import org.opensearch.core.common.unit.ByteSizeValue;
+import org.opensearch.ml.common.connector.auth.OAuth2AuthConfig;
 
 import com.google.common.collect.ImmutableList;
 
@@ -436,6 +442,21 @@ public final class MLCommonsSettings {
             Setting.Property.Dynamic
         );
 
+    /**
+     * Keeps the previous, allowlist-only execution check for a connector whose own parameters give no scheme or host for an
+     * action URL, so such a connector, stored before the write-time check required them, is migrated after an upgrade
+     * rather than before it. A connector whose parameters give an origin is held to it whatever this setting says. On by
+     * default in 3.x and deprecated: the setting and the lenient path are removed in 4.0.
+     */
+    public static final Setting<Boolean> ML_COMMONS_CONNECTOR_LEGACY_ACTION_URL_ORIGIN_ENABLED = Setting
+        .boolSetting(
+            ML_PLUGIN_SETTING_PREFIX + "connector.legacy_action_url_origin_enabled",
+            true,
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic,
+            Setting.Property.Deprecated
+        );
+
     public static final Setting<List<String>> ML_COMMONS_CONNECTOR_RESTRICTED_IP_PATTERNS = Setting
         .listSetting(
             ML_PLUGIN_SETTING_PREFIX + "connector.restricted_ip_patterns",
@@ -643,6 +664,20 @@ public final class MLCommonsSettings {
         "The Vertex AI (google_cloud) connector is not enabled. To enable it, please update the cluster setting "
             + ML_COMMONS_VERTEXAI_CONNECTOR_ENABLED.getKey();
 
+    // Feature flag for application default credentials on google_cloud connectors (auth_mode: adc). Disabled by
+    // default (opt-in), and needed on top of connector.vertexai_enabled: ADC mints tokens for the node's own identity,
+    // so whoever controls cluster settings, not the connector author, decides whether connectors may use it.
+    public static final Setting<Boolean> ML_COMMONS_VERTEXAI_ADC_ENABLED = Setting
+        .boolSetting(
+            ML_PLUGIN_SETTING_PREFIX + "connector.vertexai_adc_enabled",
+            false,
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+    public static final String ML_COMMONS_VERTEXAI_ADC_DISABLED_MESSAGE =
+        "Application default credentials (auth_mode: adc) are not enabled for google_cloud connectors. To enable them, please update the cluster setting "
+            + ML_COMMONS_VERTEXAI_ADC_ENABLED.getKey();
+
     // Feature flag for connector mutual TLS. Disabled by default (opt-in).
     //
     // Support for mutual_tls_enabled is not complete: it is not applied on the streaming path, and some
@@ -774,6 +809,114 @@ public final class MLCommonsSettings {
             Setting.Property.NodeScope,
             Setting.Property.Dynamic
         );
+
+    // Feature flag for connector auth_config. Every write of the object needs it, type "none" included, since a stored
+    // object cannot be removed again; the one exception is switching a stored type that attaches credentials to "none".
+    // Disabled by default (opt-in).
+    //
+    // Enable it only after every node in the cluster runs a release that contains this setting: older nodes do not
+    // support auth_config.
+    public static final Setting<Boolean> ML_COMMONS_CONNECTOR_AUTH_ENABLED = Setting
+        .boolSetting(ML_PLUGIN_SETTING_PREFIX + "connector.auth_enabled", false, Setting.Property.NodeScope, Setting.Property.Dynamic);
+    public static final String ML_COMMONS_CONNECTOR_AUTH_DISABLED_MESSAGE =
+        "Connector auth_config is not enabled. To enable it, please update the cluster setting "
+            + ML_COMMONS_CONNECTOR_AUTH_ENABLED.getKey();
+
+    // Token endpoints a connector auth_config token_url may name. Patterns are matched against the canonical URL:
+    // https, lower-case host, no default port, then the path as written. The defaults fix the host with literal
+    // domains or explicit label classes and restrict the path.
+    //
+    // Unlike the inference endpoint lists, a pattern with a wildcard in the host position is rejected rather than
+    // logged: such a pattern lets a URL whose real host is elsewhere match. This setting has no values persisted
+    // before the check existed, so rejecting cannot break a restart.
+    public static final Setting<List<String>> ML_COMMONS_TRUSTED_OAUTH2_TOKEN_ENDPOINTS_REGEX = Setting
+        .listSetting(
+            ML_PLUGIN_SETTING_PREFIX + "trusted_oauth2_token_endpoints_regex",
+            ImmutableList
+                .of(
+                    "^https://login\\.microsoftonline\\.com/[A-Za-z0-9][A-Za-z0-9.-]*/oauth2/v2\\.0/token$",
+                    "^https://login\\.microsoftonline\\.us/[A-Za-z0-9][A-Za-z0-9.-]*/oauth2/v2\\.0/token$",
+                    "^https://login\\.partner\\.microsoftonline\\.cn/[A-Za-z0-9][A-Za-z0-9.-]*/oauth2/v2\\.0/token$",
+                    "^https://oauth2\\.googleapis\\.com/token$",
+                    "^https://iam\\.cloud\\.ibm\\.com/identity/token$",
+                    "^https://[a-z0-9-]+\\.okta\\.com/oauth2/([A-Za-z0-9]+/)?v1/token$",
+                    "^https://login\\.salesforce\\.com/services/oauth2/token$",
+                    "^https://[a-z0-9-]+\\.my\\.salesforce\\.com/services/oauth2/token$",
+                    "^https://accounts\\.cloud\\.databricks\\.com/oidc/accounts/[a-z0-9-]+/v1/token$"
+                ),
+            Function.identity(),
+            new Setting.Validator<List<String>>() {
+                @Override
+                public void validate(List<String> value) {
+                    for (String regex : value) {
+                        validateRegexSafety(regex);
+                        if (authorityContainsWildcard(authorityPart(regex))) {
+                            throw new IllegalArgumentException(
+                                "Trusted OAuth2 token endpoint pattern \""
+                                    + regex
+                                    + "\" uses a wildcard in the host position that can match path or query characters;"
+                                    + " write the host with literal labels or [a-z0-9-]+"
+                            );
+                        }
+                    }
+                }
+            },
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+
+    // The longest time a connector may use an OAuth2 access token from the node's cache, whatever lifetime the token
+    // endpoint reports. A lower value applies to tokens obtained after the change.
+    public static final Setting<Integer> ML_COMMONS_OAUTH2_TOKEN_CACHE_MAX_SECONDS = Setting
+        .intSetting(
+            ML_PLUGIN_SETTING_PREFIX + "connector.oauth2_token_cache_max_seconds",
+            3600,
+            60,
+            86400,
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+
+    /**
+     * The extension grants (RFC 6749 section 4.5) a connector auth_config may request a token with, each an absolute
+     * URI. The client credentials and JWT bearer grants need no entry. Widening the list is safe; a grant removed from
+     * it fails the connectors that use it at their next request, since the list is read live.
+     */
+    public static final Setting<List<String>> ML_COMMONS_CONNECTOR_OAUTH2_EXTENSION_GRANTS = Setting
+        .listSetting(
+            ML_PLUGIN_SETTING_PREFIX + "connector.oauth2_extension_grants",
+            ImmutableList.of("urn:ibm:params:oauth:grant-type:apikey"),
+            Function.identity(),
+            new Setting.Validator<List<String>>() {
+                @Override
+                public void validate(List<String> value) {
+                    for (String grant : value) {
+                        if (!isAbsoluteUri(grant)) {
+                            throw new IllegalArgumentException(
+                                "Extension grant \""
+                                    + grant
+                                    + "\" is not an absolute URI; RFC 6749 section 4.5 names extension grants by one"
+                            );
+                        }
+                        if (OAuth2AuthConfig.DENIED_GRANT_TYPES.contains(grant)) {
+                            throw new IllegalArgumentException(
+                                "Grant \"" + grant + "\" acts for a user and cannot be admitted for a connector"
+                            );
+                        }
+                    }
+                }
+            },
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+
+    private static boolean isAbsoluteUri(String value) {
+        try {
+            return new URI(value).isAbsolute();
+        } catch (URISyntaxException e) {
+            return false;
+        }
+    }
 
     /**
      * Operators may persist patterns that let the host position match path or query characters.
@@ -907,6 +1050,32 @@ public final class MLCommonsSettings {
         return false;
     }
 
+    // Tool search for agents (experimental). Everything else is per agent, in MLToolSelectionConfig.
+    public static final Setting<Boolean> ML_COMMONS_TOOL_SELECTION_ENABLED = Setting
+        .boolSetting(ML_PLUGIN_SETTING_PREFIX + "tool_selection.enabled", false, Setting.Property.NodeScope, Setting.Property.Dynamic);
+
+    /** Default TEXT_EMBEDDING model for tool search; an agent may name its own. Blank keeps the feature off. */
+    public static final Setting<String> ML_COMMONS_TOOL_SELECTION_EMBEDDING_MODEL_ID = Setting
+        .simpleString(
+            ML_PLUGIN_SETTING_PREFIX + "tool_selection.embedding_model_id",
+            "",
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+
+    /**
+     * Time budget for one search; on expiry the model is told search is unavailable. The default
+     * leaves headroom for a remote embedding model's round trip.
+     */
+    public static final Setting<TimeValue> ML_COMMONS_TOOL_SELECTION_SEARCH_TIMEOUT = Setting
+        .timeSetting(
+            ML_PLUGIN_SETTING_PREFIX + "tool_selection.search_timeout",
+            TimeValue.timeValueSeconds(5),
+            TimeValue.timeValueMillis(100),
+            Setting.Property.NodeScope,
+            Setting.Property.Dynamic
+        );
+
     private static void validateRegexSafety(String regex) {
         // Reject nested quantifiers or backreferences. The outer quantifier set intentionally includes '{':
         // a counted repetition of a group that already contains a quantifier, such as "(a+){1,1000}", is the
@@ -936,5 +1105,106 @@ public final class MLCommonsSettings {
         } catch (PatternSyntaxException e) {
             throw new IllegalArgumentException("Invalid regex pattern: " + regex, e);
         }
+
+        // java.util.regex runs the minimum count of a counted repetition without checking for zero-length matches,
+        // so "(?:(?:){2147483647}){2147483647}" loops without ever reading the input and the match budget in
+        // TrustedEndpointMatcher never applies. Reject large nested minimum counts; the defaults top out at 2.
+        if (maxRepetitionMinimum(regex) > MAX_REPETITION_MINIMUM) {
+            throw new IllegalArgumentException(
+                "Regex pattern repeats too many times (nested minimum repetition count above " + MAX_REPETITION_MINIMUM + "): " + regex
+            );
+        }
+    }
+
+    static final long MAX_REPETITION_MINIMUM = 10_000L;
+
+    /**
+     * Returns the largest product of nested counted-repetition minimums ({@code {n}}, {@code {n,}}, {@code {n,m}})
+     * in the regex, capped just above {@link #MAX_REPETITION_MINIMUM}. Expects a regex that compiles.
+     */
+    static long maxRepetitionMinimum(String regex) {
+        // Each open group keeps the largest minimum seen among its items so far.
+        Deque<Long> groups = new ArrayDeque<>();
+        groups.push(1L);
+        int i = 0;
+        int length = regex.length();
+        while (i < length) {
+            char c = regex.charAt(i);
+            long item = 1L;
+            if (c == '(') {
+                groups.push(1L);
+                i++;
+                continue;
+            } else if (c == ')') {
+                item = groups.size() > 1 ? groups.pop() : 1L;
+                i++;
+            } else if (c == '\\') {
+                if (i + 1 < length && regex.charAt(i + 1) == 'Q') {
+                    int end = regex.indexOf("\\E", i + 2);
+                    i = end < 0 ? length : end + 2;
+                } else {
+                    i += 2;
+                }
+            } else if (c == '[') {
+                i = skipCharacterClass(regex, i);
+            } else {
+                i++;
+            }
+            // Quantifiers can be stacked ("x{100}{100}" compiles), and '?' or '+' after one makes it lazy or possessive.
+            while (i < length) {
+                char next = regex.charAt(i);
+                if (next == '*' || next == '+' || next == '?') {
+                    i++;
+                    continue;
+                }
+                if (next != '{') {
+                    break;
+                }
+                int j = i + 1;
+                long minimum = 0;
+                while (j < length && Character.isDigit(regex.charAt(j))) {
+                    minimum = Math.min(minimum * 10 + (regex.charAt(j) - '0'), MAX_REPETITION_MINIMUM + 1);
+                    j++;
+                }
+                if (j == i + 1 || j >= length || (regex.charAt(j) != ',' && regex.charAt(j) != '}')) {
+                    break;
+                }
+                int close = regex.indexOf('}', j);
+                if (close < 0) {
+                    break;
+                }
+                item = Math.min(item * Math.max(minimum, 1L), MAX_REPETITION_MINIMUM + 1);
+                i = close + 1;
+            }
+            groups.push(Math.max(groups.pop(), item));
+        }
+        long max = 1L;
+        for (long value : groups) {
+            max = Math.max(max, value);
+        }
+        return max;
+    }
+
+    private static int skipCharacterClass(String regex, int start) {
+        int i = start + 1;
+        if (i < regex.length() && regex.charAt(i) == '^') {
+            i++;
+        }
+        if (i < regex.length() && regex.charAt(i) == ']') {
+            i++;
+        }
+        int depth = 1;
+        while (i < regex.length() && depth > 0) {
+            char c = regex.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            }
+            i++;
+        }
+        return i;
     }
 }
