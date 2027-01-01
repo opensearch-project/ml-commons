@@ -1094,6 +1094,13 @@ public final class MLCommonsSettings {
             );
         }
 
+        // A repeated group with alternatives, such as "(a|a)+" or "(?:ab|a)+", backtracks exponentially when its
+        // alternatives can match the same text, and passes the check above. Shallow in the same way: it sees one
+        // group without nested groups, and an optional group ("(a|b)?") is left alone as it matches at most once.
+        if (regex.matches(".*\\((?:\\?:)?(?:[^()\\\\]|\\\\.)*\\|(?:[^()\\\\]|\\\\.)*\\)[*+{].*")) {
+            throw new IllegalArgumentException("Regex pattern repeats a group with alternatives, which may cause ReDoS: " + regex);
+        }
+
         // Limit pattern length
         if (regex.length() > 256) {
             throw new IllegalArgumentException("Regex pattern too long (max 256 chars): " + regex);

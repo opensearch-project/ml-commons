@@ -29,6 +29,7 @@ import org.opensearch.core.common.io.stream.Writeable;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.utils.StringUtils;
 
 import lombok.Builder;
@@ -139,6 +140,9 @@ public final class OAuth2AuthConfig implements ToXContentObject, Writeable {
     public static final String CLIENT_SECRET_MUST_BE_REFERENCE_MESSAGE =
         "auth_config.client_secret must be a ${credential.<key>} reference; put the secret itself in the connector credential";
     public static final String TOKEN_URL_MUST_USE_HTTPS_MESSAGE = "auth_config.token_url must use https";
+    public static final String TOKEN_URL_TOO_LONG_MESSAGE = "auth_config.token_url is longer than "
+        + Connector.MAX_RESOLVED_URL_LENGTH
+        + " characters";
     public static final String TOKEN_URL_MUST_NAME_A_HOST_MESSAGE = "auth_config.token_url must name a host";
     public static final String TOKEN_URL_SCOPED_IPV6_MESSAGE = "auth_config.token_url must not use an IPv6 address with a zone id";
     public static final Set<String> CLIENT_AUTH_METHODS = Set
@@ -375,6 +379,9 @@ public final class OAuth2AuthConfig implements ToXContentObject, Writeable {
     public static String canonicalTokenUrl(String tokenUrl) {
         if (tokenUrl == null || tokenUrl.isEmpty()) {
             throw new IllegalArgumentException("auth_config.token_url is required");
+        }
+        if (tokenUrl.length() > Connector.MAX_RESOLVED_URL_LENGTH) {
+            throw new IllegalArgumentException(TOKEN_URL_TOO_LONG_MESSAGE);
         }
         URI uri;
         try {

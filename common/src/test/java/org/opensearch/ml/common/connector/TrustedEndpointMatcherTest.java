@@ -14,6 +14,7 @@ import static org.junit.Assert.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 import org.junit.Test;
@@ -119,5 +120,13 @@ public class TrustedEndpointMatcherTest {
         CharSequence sub = new TrustedEndpointMatcher.BudgetedCharSequence("abcdef", 100).subSequence(1, 4);
         assertThrows(IndexOutOfBoundsException.class, () -> sub.charAt(3));
         assertThrows(IndexOutOfBoundsException.class, () -> sub.subSequence(2, 5));
+    }
+
+    @Test(timeout = 10_000)
+    public void matches_compiledPattern_isBoundedToo() {
+        Pattern pattern = Pattern.compile(CATASTROPHIC_REGEX);
+        assertFalse(TrustedEndpointMatcher.matches(pattern, "https://host/" + "a".repeat(40) + "/nope"));
+        assertTrue(TrustedEndpointMatcher.matches(pattern, "https://host/" + "a".repeat(25) + "/path"));
+        assertFalse(TrustedEndpointMatcher.matches(Pattern.compile(OPENAI_REGEX), "https://attacker.example.com/?https://api.openai.com/"));
     }
 }

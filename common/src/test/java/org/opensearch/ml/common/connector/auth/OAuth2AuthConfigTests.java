@@ -47,6 +47,7 @@ import java.util.Set;
 
 import org.junit.Test;
 import org.opensearch.Version;
+import org.opensearch.ml.common.connector.Connector;
 
 public class OAuth2AuthConfigTests {
 
@@ -877,5 +878,16 @@ public class OAuth2AuthConfigTests {
             assertNull("the message is the whole report; no cause carries the input", e.getCause());
         }
         canonicalFails(null);
+    }
+
+    @Test
+    public void canonicalTokenUrl_refusesAUrlLongerThanTheCap() {
+        String prefix = "https://idp.example.com/";
+        String longest = prefix + "a".repeat(Connector.MAX_RESOLVED_URL_LENGTH - prefix.length());
+        assertEquals(longest, OAuth2AuthConfig.canonicalTokenUrl(longest));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> OAuth2AuthConfig.canonicalTokenUrl(longest + "a"));
+        assertEquals(OAuth2AuthConfig.TOKEN_URL_TOO_LONG_MESSAGE, e.getMessage());
+        assertEquals("auth_config.token_url is longer than 8192 characters", e.getMessage());
     }
 }

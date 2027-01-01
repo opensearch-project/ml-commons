@@ -725,7 +725,9 @@ public class ConnectorTest {
     @Test
     public void validateResolvedEndpoint_veryLongUrl_matches() {
         HttpConnector connector = createHttpConnector();
-        String url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/invoke?q=" + "x".repeat(500_000);
+        // The longest URL accepted: the cap, not the regex, bounds the work on a long URL.
+        String prefix = "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/invoke?q=";
+        String url = prefix + "x".repeat(Connector.MAX_RESOLVED_URL_LENGTH - prefix.length());
         connector.validateResolvedEndpoint(url, Arrays.asList("^https://bedrock-runtime\\..*[a-z0-9-]\\.amazonaws\\.com/.*$"));
     }
 
@@ -734,7 +736,8 @@ public class ConnectorTest {
         exceptionRule.expect(IllegalArgumentException.class);
         exceptionRule.expectMessage("Connector URL is not matching the trusted connector endpoint regex");
         HttpConnector connector = createHttpConnector();
-        String url = "https://bedrock-runtime.evil.example.com/" + "x".repeat(500_000);
+        String prefix = "https://bedrock-runtime.evil.example.com/";
+        String url = prefix + "x".repeat(Connector.MAX_RESOLVED_URL_LENGTH - prefix.length());
         connector.validateResolvedEndpoint(url, Arrays.asList("^https://bedrock-runtime\\..*[a-z0-9-]\\.amazonaws\\.com/.*$"));
     }
 
@@ -767,5 +770,19 @@ public class ConnectorTest {
         exceptionRule.expect(PatternSyntaxException.class);
         HttpConnector connector = createHttpConnector();
         connector.validateResolvedEndpoint("https://api.openai.com/v1/chat/completions", Arrays.asList("^https://(unclosed"));
+    }
+
+    @Test
+    public void validateResolvedEndpoint_urlLongerThanTheCap_rejected() {
+        HttpConnector connector = createHttpConnector();
+        String prefix = "https://api.openai.com/";
+        List<String> regexes = Arrays.asList("^https://api\\.openai\\.com/.*$");
+        connector.validateResolvedEndpoint(prefix + "a".repeat(Connector.MAX_RESOLVED_URL_LENGTH - prefix.length()), regexes);
+
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> connector.validateResolvedEndpoint(prefix + "a".repeat(Connector.MAX_RESOLVED_URL_LENGTH - prefix.length() + 1), regexes)
+        );
+        assertEquals("Connector URL is longer than 8192 characters", e.getMessage());
     }
 }

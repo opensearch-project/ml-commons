@@ -795,4 +795,17 @@ public class ConnectorAddressValidatorTests {
             );
         }
     }
+
+    @Test(timeout = 10_000)
+    public void test_trustedPrivateEndpoint_patternThatBacktracksIsBounded() throws Exception {
+        List<Pattern> trustedEndpoints = Arrays.asList(Pattern.compile("http://10\\.0\\.0\\.1/((a+)){1,100}/path"));
+        ConnectorAddressValidator client = new ConnectorAddressValidator(PRIVATE_IP_ENABLED, trustedEndpoints, Collections.emptyList());
+
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> client.validate("http://10.0.0.1/" + "a".repeat(40) + "/nope", HTTP, "10.0.0.1", 80)
+        );
+        assertEquals("Connector URL is not matching the trusted connector private endpoint regex", e.getMessage());
+        client.validate("http://10.0.0.1/" + "a".repeat(25) + "/path", HTTP, "10.0.0.1", 80);
+    }
 }

@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 
 import org.opensearch.common.network.InetAddresses;
 import org.opensearch.ml.common.connector.Connector;
+import org.opensearch.ml.common.connector.TrustedEndpointMatcher;
 
 import lombok.extern.log4j.Log4j2;
 
@@ -105,7 +106,7 @@ public final class ConnectorAddressValidator {
         if (hasPrivateIpAddress && connectorTrustedPrivateEndpoints != null && !connectorTrustedPrivateEndpoints.isEmpty()) {
             String canonical = canonicalPrivateEndpoint(endpoint);
             boolean hasMatchedUrl = canonical != null
-                && connectorTrustedPrivateEndpoints.stream().anyMatch(pattern -> pattern.matcher(canonical).matches());
+                && connectorTrustedPrivateEndpoints.stream().anyMatch(pattern -> TrustedEndpointMatcher.matches(pattern, canonical));
             if (!hasMatchedUrl) {
                 throw new IllegalArgumentException("Connector URL is not matching the trusted connector private endpoint regex");
             }
@@ -138,7 +139,7 @@ public final class ConnectorAddressValidator {
         return deliveryAddresses(address)
             .stream()
             .map(InetAddress::getHostAddress)
-            .anyMatch(text -> patterns.stream().anyMatch(pattern -> pattern.matcher(text).matches()));
+            .anyMatch(text -> patterns.stream().anyMatch(pattern -> TrustedEndpointMatcher.matches(pattern, text)));
     }
 
     /**

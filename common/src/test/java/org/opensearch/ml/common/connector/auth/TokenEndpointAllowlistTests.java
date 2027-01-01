@@ -43,4 +43,11 @@ public class TokenEndpointAllowlistTests {
             TokenEndpointAllowlist.NOT_ALLOWED_MESSAGE
         );
     }
+
+    @Test(timeout = 10_000)
+    public void matches_isBoundedForAPatternThatBacktracks() {
+        TokenEndpointAllowlist allowlist = new TokenEndpointAllowlist(List.of("^https://idp\\.example\\.com/((a+)){1,100}/token$"));
+        assertFalse(allowlist.matches("https://idp.example.com/" + "a".repeat(40) + "/nope"));
+        assertTrue(allowlist.matches("https://idp.example.com/" + "a".repeat(25) + "/token"));
+    }
 }

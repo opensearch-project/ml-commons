@@ -22,7 +22,7 @@ import lombok.extern.log4j.Log4j2;
  * closed. Compiled patterns are cached because the setting changes rarely while this runs on every predict.
  */
 @Log4j2
-final class TrustedEndpointMatcher {
+public final class TrustedEndpointMatcher {
 
     // Matching a URL against a well-formed endpoint regex reads each character only a few times (about 5 for the
     // default patterns), so these limits sit far above any legitimate match. The budget scales with the URL length so
@@ -43,11 +43,16 @@ final class TrustedEndpointMatcher {
      * @throws java.util.regex.PatternSyntaxException if the regex is invalid
      */
     static boolean matches(String regex, String url) {
+        return matches(compile(regex), url);
+    }
+
+    /** Whether {@code pattern} matches the whole of {@code url} within a budget of work linear in the URL's length. */
+    public static boolean matches(Pattern pattern, String url) {
         long budget = Math.max(MIN_MATCH_BUDGET, MATCH_BUDGET_PER_CHAR * url.length());
         try {
-            return compile(regex).matcher(new BudgetedCharSequence(url, budget)).matches();
+            return pattern.matcher(new BudgetedCharSequence(url, budget)).matches();
         } catch (MatchBudgetExceededException e) {
-            log.warn("Trusted connector endpoint regex exceeded its match budget and was treated as not matching: {}", regex);
+            log.warn("Trusted connector endpoint regex exceeded its match budget and was treated as not matching: {}", pattern.pattern());
             return false;
         }
     }
