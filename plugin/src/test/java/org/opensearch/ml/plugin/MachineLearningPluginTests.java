@@ -31,7 +31,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -51,7 +50,6 @@ import org.mockito.MockitoAnnotations;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetRequest;
-import org.opensearch.common.CheckedRunnable;
 import org.opensearch.common.lifecycle.LifecycleComponent;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -62,7 +60,6 @@ import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
-import org.opensearch.identity.PluginSubject;
 import org.opensearch.indices.SystemIndexDescriptor;
 import org.opensearch.ingest.Processor;
 import org.opensearch.jobscheduler.spi.JobDocVersion;
@@ -311,7 +308,7 @@ public class MachineLearningPluginTests {
         when(client.threadPool()).thenReturn(threadPool);
         AtomicReference<String> subjectSeenByDelegate = new AtomicReference<>();
         doAnswer(invocation -> {
-            subjectSeenByDelegate.set(threadContext.getTransient(TestSubject.MARKER));
+            subjectSeenByDelegate.set(threadContext.getTransient(TestPluginSubject.MARKER));
             return null;
         }).when(client).execute(any(), any(), any());
         // createComponents builds the client before it reads the environment, which this test leaves null.
@@ -320,11 +317,11 @@ public class MachineLearningPluginTests {
             () -> plugin.createComponents(client, null, threadPool, null, null, null, null, null, null, null, null, null, null)
         );
 
-        plugin.assignSubject(new TestSubject(threadContext));
+        plugin.assignSubject(new TestPluginSubject(threadContext));
         plugin.pluginClient
             .execute(GetAction.INSTANCE, new GetRequest(CommonValue.ML_MODEL_INDEX, "model-id"), ActionListener.wrap(r -> {}, e -> {}));
 
-        assertEquals("the action must run as the assigned subject", "ml-test-subject", subjectSeenByDelegate.get());
+        assertEquals("the action must run as the assigned subject", TestPluginSubject.VALUE, subjectSeenByDelegate.get());
     }
 
     @Test
@@ -335,14 +332,7 @@ public class MachineLearningPluginTests {
                 knownIndices.add(value);
             }
         }
-        Map<String, Object> permissions;
-        try (
-            InputStream in = MachineLearningPlugin.class.getResourceAsStream("/plugin-additional-permissions.yml");
-            XContentParser parser = YamlXContent.yamlXContent
-                .createParser(NamedXContentRegistry.EMPTY, DeprecationHandler.THROW_UNSUPPORTED_OPERATION, in)
-        ) {
-            permissions = parser.map();
-        }
+        Map<String, Object> permissions = readAdditionalPermissions();
 
         assertTrue(permissions.containsKey("cluster_permissions"));
         @SuppressWarnings("unchecked")
@@ -351,6 +341,39 @@ public class MachineLearningPluginTests {
             for (String pattern : entry.get("index_patterns")) {
                 assertTrue("not an ML Commons index: " + pattern, knownIndices.contains(pattern));
             }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAdditionalPermissionsNameTheActionsTheSubjectSendsOutsideItsSystemIndices() throws Exception {
+        Map<String, Object> permissions = readAdditionalPermissions();
+
+        List<String> clusterPermissions = (List<String>) permissions.get("cluster_permissions");
+        // indices:data/read* also grants mget, scroll and clear scroll, which the security plugin checks as cluster actions.
+        for (String action : List.of("indices:data/write/bulk", "indices:data/read*")) {
+            assertTrue("missing cluster permission " + action, clusterPermissions.contains(action));
+        }
+        List<Map<String, List<String>>> indexPermissions = (List<Map<String, List<String>>>) permissions.get("index_permissions");
+        for (String index : List.of(CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX, CommonValue.ML_INDEX_INSIGHT_STORAGE_INDEX)) {
+            for (String action : List.of("indices:admin/create", "indices:admin/mapping/put", "indices:admin/settings/update")) {
+                assertTrue(
+                    "the plugin subject must hold " + action + " on " + index,
+                    indexPermissions
+                        .stream()
+                        .anyMatch(entry -> entry.get("index_patterns").contains(index) && entry.get("allowed_actions").contains(action))
+                );
+            }
+        }
+    }
+
+    private static Map<String, Object> readAdditionalPermissions() throws IOException {
+        try (
+            InputStream in = MachineLearningPlugin.class.getResourceAsStream("/plugin-additional-permissions.yml");
+            XContentParser parser = YamlXContent.yamlXContent
+                .createParser(NamedXContentRegistry.EMPTY, DeprecationHandler.THROW_UNSUPPORTED_OPERATION, in)
+        ) {
+            return parser.map();
         }
     }
 
@@ -529,31 +552,6 @@ public class MachineLearningPluginTests {
 
         for (int i = 0; i < events.length; i++) {
             assertEquals((long) i + 1, mlStats.getStat(nodeLevelStats.get(events[i])).getValue());
-        }
-    }
-
-    /** Runs its body in a stashed context that carries a marker, as a real plugin subject runs it as the plugin. */
-    private static final class TestSubject implements PluginSubject {
-
-        static final String MARKER = "ml-test-subject-marker";
-
-        private final ThreadContext threadContext;
-
-        TestSubject(ThreadContext threadContext) {
-            this.threadContext = threadContext;
-        }
-
-        @Override
-        public Principal getPrincipal() {
-            return () -> "plugin:ml-test";
-        }
-
-        @Override
-        public <E extends Exception> void runAs(CheckedRunnable<E> runnable) throws E {
-            try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
-                threadContext.putTransient(MARKER, "ml-test-subject");
-                runnable.run();
-            }
         }
     }
 }

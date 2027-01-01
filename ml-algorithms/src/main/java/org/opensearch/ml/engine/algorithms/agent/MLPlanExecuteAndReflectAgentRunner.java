@@ -64,6 +64,7 @@ import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.FunctionName;
 import org.opensearch.ml.common.MLMemoryType;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.agent.LLMSpec;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLToolSpec;
@@ -110,6 +111,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
     private final Map<String, Tool.Factory> toolFactories;
     private final Map<String, Memory.Factory> memoryFactoryMap;
     private SdkClient sdkClient;
+    private final PluginSdkClient pluginSdkClient;
     private Encryptor encryptor;
     private HookRegistry hookRegistry;
     // flag to track if task has been updated with executor memory ids or not
@@ -178,6 +180,20 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
     public static final String INJECT_DATETIME_FIELD = "inject_datetime";
     public static final String DATETIME_FORMAT_FIELD = "datetime_format";
 
+    /**
+     * Creates the plan, execute and reflect agent runner.
+     *
+     * @param client the node client
+     * @param settings the node settings
+     * @param clusterService the cluster service
+     * @param registry the registry that parses agents and responses
+     * @param toolFactories the tool factories by tool type
+     * @param memoryFactoryMap the memory factories by memory type
+     * @param sdkClient the SdkClient that runs as the caller
+     * @param pluginSdkClient the SdkClient that updates the ML task index as the plugin subject
+     * @param encryptor decrypts connector credentials
+     * @param hookRegistry the agent hooks
+     */
     public MLPlanExecuteAndReflectAgentRunner(
         Client client,
         Settings settings,
@@ -186,6 +202,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         Map<String, Tool.Factory> toolFactories,
         Map<String, Memory.Factory> memoryFactoryMap,
         SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         Encryptor encryptor,
         HookRegistry hookRegistry
     ) {
@@ -196,6 +213,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
         this.toolFactories = toolFactories;
         this.memoryFactoryMap = memoryFactoryMap;
         this.sdkClient = sdkClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.encryptor = encryptor;
         this.hookRegistry = hookRegistry;
         this.plannerPrompt = DEFAULT_PLANNER_PROMPT;
@@ -725,8 +743,7 @@ public class MLPlanExecuteAndReflectAgentRunner implements MLAgentRunner {
                             taskId,
                             allParams.get(TENANT_ID_FIELD),
                             taskUpdates,
-                            client,
-                            sdkClient,
+                            pluginSdkClient,
                             ActionListener.wrap(updateResponse -> {
                                 log.info("Updated task {} with executor memory ID", taskId);
                                 taskUpdated = true;

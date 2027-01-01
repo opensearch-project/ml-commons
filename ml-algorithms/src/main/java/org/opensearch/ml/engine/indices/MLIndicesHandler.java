@@ -42,7 +42,6 @@ import org.opensearch.action.admin.indices.mapping.put.PutMappingRequest;
 import org.opensearch.action.admin.indices.settings.put.UpdateSettingsRequest;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.common.xcontent.XContentType;
@@ -74,8 +73,12 @@ import lombok.extern.log4j.Log4j2;
 public class MLIndicesHandler {
     @NonNull
     ClusterService clusterService;
+    // Creates and updates indices as the caller, for indices that are not ML Commons system indices.
     @NonNull
     Client client;
+    // Creates and updates ML Commons system indices as the plugin subject.
+    @NonNull
+    Client pluginClient;
     @NonNull
     MLFeatureEnabledSetting mlFeatureEnabledSetting;
     private static final Map<String, AtomicBoolean> indexMappingUpdated = new HashMap<>();
@@ -357,25 +360,24 @@ public class MLIndicesHandler {
         Integer version,
         ActionListener<Boolean> listener
     ) {
-        log.info("Using initIndexWithoutThreadContext method to create index: {}", indexName);
-        try (ThreadContext.StoredContext threadContext = client.threadPool().getThreadContext().stashContext()) {
-            ActionListener<Boolean> internalListener = ActionListener.runBefore(listener, () -> threadContext.restore());
+        log.info("Creating system index {} as the plugin subject", indexName);
+        try {
             if (!MLIndicesHandler.doesMultiTenantIndexExist(clusterService, mlFeatureEnabledSetting.isMultiTenancyEnabled(), indexName)) {
                 ActionListener<CreateIndexResponse> actionListener = ActionListener.wrap(r -> {
                     if (r.isAcknowledged()) {
                         log.info("create index:{}", indexName);
-                        internalListener.onResponse(true);
+                        listener.onResponse(true);
                     } else {
-                        internalListener.onResponse(false);
+                        listener.onResponse(false);
                     }
                 }, e -> {
                     if (e instanceof ResourceAlreadyExistsException
                         || (e instanceof OpenSearchWrapperException && e.getCause() instanceof ResourceAlreadyExistsException)) {
                         log.info("Skip creating the Index:{} that is already created by another parallel request", indexName);
-                        internalListener.onResponse(true);
+                        listener.onResponse(true);
                     } else {
                         log.error("Failed to create index {}", indexName, e);
-                        internalListener.onFailure(e);
+                        listener.onFailure(e);
                     }
                 });
                 CreateIndexRequest request = new CreateIndexRequest(indexName).mapping(mapping, XContentType.JSON);
@@ -387,23 +389,23 @@ public class MLIndicesHandler {
                             indexName.equals(MLIndex.CONFIG.getIndexName()) ? ALL_NODES_REPLICA_INDEX_SETTINGS : DEFAULT_INDEX_SETTINGS
                         );
                 }
-                client.admin().indices().create(request, actionListener);
+                pluginClient.admin().indices().create(request, actionListener);
             } else {
                 log.debug("index:{} is already created", indexName);
                 if (indexMappingUpdated.containsKey(indexName) && !indexMappingUpdated.get(indexName).get()) {
                     shouldUpdateIndex(indexName, version, ActionListener.wrap(r -> {
                         if (r) {
                             // return true if should update index
-                            client
+                            pluginClient
                                 .admin()
                                 .indices()
                                 .putMapping(
                                     new PutMappingRequest().indices(indexName).source(mapping, XContentType.JSON),
                                     ActionListener.wrap(response -> {
                                         if (response.isAcknowledged()) {
-                                            updateIndexSettings(indexName, indexSettings, internalListener);
+                                            updateIndexSettings(indexName, indexSettings, listener);
                                         } else {
-                                            internalListener.onFailure(new MLException("Failed to update index: " + indexName));
+                                            listener.onFailure(new MLException("Failed to update index: " + indexName));
                                         }
                                     }, exception -> {
                                         if (isFieldTypeConflict(indexName, exception)) {
@@ -414,10 +416,10 @@ public class MLIndicesHandler {
                                                     indexName,
                                                     exception
                                                 );
-                                            putAdditiveMapping(indexName, mapping, indexSettings, internalListener);
+                                            putAdditiveMapping(indexName, mapping, indexSettings, listener);
                                         } else {
                                             log.error("Failed to update index {}", indexName, exception);
-                                            internalListener.onFailure(exception);
+                                            listener.onFailure(exception);
                                         }
                                     })
                                 );
@@ -425,15 +427,15 @@ public class MLIndicesHandler {
                             // no need to update index if it does not exist or the version is already
                             // up-to-date.
                             indexMappingUpdated.get(indexName).set(true);
-                            internalListener.onResponse(true);
+                            listener.onResponse(true);
                         }
                     }, e -> {
                         log.error("Failed to update index mapping", e);
-                        internalListener.onFailure(e);
+                        listener.onFailure(e);
                     }));
                 } else {
                     // No need to update index if it's not ML system index or it's already updated.
-                    internalListener.onResponse(true);
+                    listener.onResponse(true);
                 }
             }
         } catch (Exception e) {
@@ -455,7 +457,7 @@ public class MLIndicesHandler {
                         : UPDATED_DEFAULT_INDEX_SETTINGS
                 );
         }
-        client.admin().indices().updateSettings(updateSettingRequest, ActionListener.wrap(updateResponse -> {
+        pluginClient.admin().indices().updateSettings(updateSettingRequest, ActionListener.wrap(updateResponse -> {
             if (!updateResponse.isAcknowledged()) {
                 log.warn("Index setting update for {} was not acknowledged", indexName);
             }
@@ -510,7 +512,7 @@ public class MLIndicesHandler {
                 newProperties.keySet().removeAll(existingProperties.keySet());
                 additiveMapping.put("properties", newProperties);
             }
-            client
+            pluginClient
                 .admin()
                 .indices()
                 .putMapping(

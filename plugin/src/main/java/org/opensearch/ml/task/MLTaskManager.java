@@ -41,7 +41,6 @@ import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.action.update.UpdateResponse;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
@@ -58,6 +57,7 @@ import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.common.exception.MLLimitExceededException;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
@@ -65,15 +65,14 @@ import org.opensearch.ml.common.settings.SettingsChangeListener;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.jobs.MLJobParameter;
 import org.opensearch.ml.jobs.MLJobType;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.ml.utils.MLNodeUtils;
 import org.opensearch.remote.metadata.client.PutDataObjectRequest;
-import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.client.UpdateDataObjectResponse;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.threadpool.ThreadPool;
-import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.Requests;
 
 import com.google.common.collect.ImmutableMap;
@@ -89,8 +88,8 @@ public class MLTaskManager implements SettingsChangeListener {
     public static int TASK_SEMAPHORE_TIMEOUT = 5000; // 5 seconds
     private final Map<String, MLTaskCache> taskCaches;
     private final List<Consumer<MLTask>> taskRemovedListeners = new CopyOnWriteArrayList<>();
-    private final Client client;
-    private final SdkClient sdkClient;
+    private final PluginClient pluginClient;
+    private final PluginSdkClient pluginSdkClient;
     private final ThreadPool threadPool;
     private final MLIndicesHandler mlIndicesHandler;
     private final Map<MLTaskType, AtomicInteger> runningTasksCount;
@@ -103,12 +102,19 @@ public class MLTaskManager implements SettingsChangeListener {
     /**
      * Constructor to create ML task manager.
      *
-     * @param client client
+     * @param pluginClient the client for the ML task and jobs indices
+     * @param pluginSdkClient the SdkClient for the ML task index
+     * @param threadPool the thread pool that runs task updates
      * @param mlIndicesHandler ML indices handler
      */
-    public MLTaskManager(Client client, SdkClient sdkClient, ThreadPool threadPool, MLIndicesHandler mlIndicesHandler) {
-        this.client = client;
-        this.sdkClient = sdkClient;
+    public MLTaskManager(
+        PluginClient pluginClient,
+        PluginSdkClient pluginSdkClient,
+        ThreadPool threadPool,
+        MLIndicesHandler mlIndicesHandler
+    ) {
+        this.pluginClient = pluginClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.threadPool = threadPool;
         this.mlIndicesHandler = mlIndicesHandler;
         taskCaches = new ConcurrentHashMap<>();
@@ -151,25 +157,21 @@ public class MLTaskManager implements SettingsChangeListener {
             SearchRequest searchRequest = new SearchRequest(ML_TASK_INDEX);
             searchRequest.source(searchSourceBuilder);
 
-            try (ThreadContext.StoredContext threadContext = client.threadPool().getThreadContext().stashContext()) {
-                ActionListener<SearchResponse> internalListener = ActionListener.runBefore(ActionListener.wrap(searchResponse -> {
-                    long matchedCount = searchResponse.getHits().getHits().length;
-                    Boolean exceedLimit = false;
-                    if (matchedCount >= maxTaskLimit) {
-                        exceedLimit = true;
-                    }
-                    listener.onResponse(exceedLimit);
-                }, listener::onFailure), () -> threadContext.restore());
+            ActionListener<SearchResponse> internalListener = ActionListener.wrap(searchResponse -> {
+                long matchedCount = searchResponse.getHits().getHits().length;
+                Boolean exceedLimit = false;
+                if (matchedCount >= maxTaskLimit) {
+                    exceedLimit = true;
+                }
+                listener.onResponse(exceedLimit);
+            }, listener::onFailure);
 
-                client.admin().indices().refresh(Requests.refreshRequest(ML_TASK_INDEX), ActionListener.wrap(refreshResponse -> {
-                    client.search(searchRequest, internalListener);
-                }, e -> {
-                    log.error("Failed to refresh Task index during search MLTaskType for {}", mlTaskType, e);
-                    internalListener.onFailure(e);
-                }));
-            } catch (Exception e) {
-                listener.onFailure(e);
-            }
+            pluginClient.admin().indices().refresh(Requests.refreshRequest(ML_TASK_INDEX), ActionListener.wrap(refreshResponse -> {
+                pluginClient.search(searchRequest, internalListener);
+            }, e -> {
+                log.error("Failed to refresh Task index during search MLTaskType for {}", mlTaskType, e);
+                internalListener.onFailure(e);
+            }));
         } catch (Exception e) {
             log.error("Failed to search ML task for {}", mlTaskType, e);
             listener.onFailure(e);
@@ -323,14 +325,13 @@ public class MLTaskManager implements SettingsChangeListener {
                 listener.onFailure(new RuntimeException("No response to create ML task index"));
                 return;
             }
-            try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-
-                sdkClient
+            try {
+                pluginSdkClient
+                    .get()
                     .putDataObjectAsync(
                         PutDataObjectRequest.builder().index(ML_TASK_INDEX).tenantId(mlTask.getTenantId()).dataObject(mlTask).build()
                     )
                     .whenComplete((r, throwable) -> {
-                        context.restore();
                         if (throwable != null) {
                             Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable);
                             log.error("Failed to index ML task", cause);
@@ -450,21 +451,12 @@ public class MLTaskManager implements SettingsChangeListener {
                 // Build the request
                 UpdateDataObjectRequest updateDataObjectRequest = requestBuilder.build();
 
-                ActionListener<UpdateResponse> actionListener = semaphore == null
-                    ? listener
-                    : ActionListener.runAfter(listener, semaphore::release);
-                try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-                    sdkClient.updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
-                        context.restore(); // Restore the context once the operation is done
-                        if (semaphore != null) {
-                            semaphore.release();
-                        }
-                        handleUpdateDataObjectCompletionStage(r, throwable, getUpdateResponseListener(taskId, listener));
-                    });
-                } catch (Exception e) {
-                    log.error("Failed to update ML task {}", taskId, e);
-                    actionListener.onFailure(e);
-                }
+                pluginSdkClient.get().updateDataObjectAsync(updateDataObjectRequest).whenComplete((r, throwable) -> {
+                    if (semaphore != null) {
+                        semaphore.release();
+                    }
+                    handleUpdateDataObjectCompletionStage(r, throwable, getUpdateResponseListener(taskId, listener));
+                });
             } catch (Exception e) {
                 if (semaphore != null) {
                     semaphore.release();
@@ -507,11 +499,7 @@ public class MLTaskManager implements SettingsChangeListener {
                 updateRequest.retryOnConflict(3);
             }
 
-            try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-                client.update(updateRequest, ActionListener.runBefore(listener, context::restore));
-            } catch (Exception e) {
-                listener.onFailure(e);
-            }
+            pluginClient.update(updateRequest, listener);
         } catch (Exception e) {
             log.error("Failed to update ML task {}", taskId, e);
             listener.onFailure(e);
@@ -687,39 +675,37 @@ public class MLTaskManager implements SettingsChangeListener {
      */
     public void reconcileMemoryRetentionJob(int intervalHours) {
         GetRequest getRequest = new GetRequest(CommonValue.ML_JOBS_INDEX, MLJobType.MEMORY_RETENTION.name());
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            client.get(getRequest, ActionListener.runBefore(ActionListener.wrap(getResponse -> {
-                if (getResponse == null || !getResponse.isExists()) {
-                    // No persisted job yet; the CREATE path will seed it with the current interval.
-                    return;
-                }
-                try (
-                    XContentParser parser = MLNodeUtils
-                        .createXContentParserFromRegistry(NamedXContentRegistry.EMPTY, getResponse.getSourceAsBytesRef())
-                ) {
-                    MLJobParameter jobParameter = MLJobParameter.parse(parser);
-                    Schedule schedule = jobParameter.getSchedule();
-                    if (schedule instanceof IntervalSchedule) {
-                        IntervalSchedule intervalSchedule = (IntervalSchedule) schedule;
-                        if (intervalSchedule.getUnit() == ChronoUnit.HOURS && intervalSchedule.getInterval() == intervalHours) {
-                            log.debug("Memory retention job interval already {} hour(s); nothing to reconcile", intervalHours);
-                            return;
-                        }
+        pluginClient.get(getRequest, ActionListener.wrap(getResponse -> {
+            if (getResponse == null || !getResponse.isExists()) {
+                // No persisted job yet; the CREATE path will seed it with the current interval.
+                return;
+            }
+            try (
+                XContentParser parser = MLNodeUtils
+                    .createXContentParserFromRegistry(NamedXContentRegistry.EMPTY, getResponse.getSourceAsBytesRef())
+            ) {
+                MLJobParameter jobParameter = MLJobParameter.parse(parser);
+                Schedule schedule = jobParameter.getSchedule();
+                if (schedule instanceof IntervalSchedule) {
+                    IntervalSchedule intervalSchedule = (IntervalSchedule) schedule;
+                    if (intervalSchedule.getUnit() == ChronoUnit.HOURS && intervalSchedule.getInterval() == intervalHours) {
+                        log.debug("Memory retention job interval already {} hour(s); nothing to reconcile", intervalHours);
+                        return;
                     }
-                    log.info("Reconciling memory retention job interval to {} hour(s)", intervalHours);
-                    upsertMemoryRetentionJob(intervalHours);
-                } catch (Exception e) {
-                    log.error("Failed to parse persisted memory retention job during reconcile", e);
                 }
-            }, e -> {
-                if (ExceptionsHelper.unwrapCause(e) instanceof IndexNotFoundException) {
-                    // Jobs index not created yet; the CREATE path will seed it.
-                    log.debug("ML jobs index not found during memory retention reconcile");
-                } else {
-                    log.error("Failed to get memory retention job during reconcile", e);
-                }
-            }), context::restore));
-        }
+                log.info("Reconciling memory retention job interval to {} hour(s)", intervalHours);
+                upsertMemoryRetentionJob(intervalHours);
+            } catch (Exception e) {
+                log.error("Failed to parse persisted memory retention job during reconcile", e);
+            }
+        }, e -> {
+            if (ExceptionsHelper.unwrapCause(e) instanceof IndexNotFoundException) {
+                // Jobs index not created yet; the CREATE path will seed it.
+                log.debug("ML jobs index not found during memory retention reconcile");
+            } else {
+                log.error("Failed to get memory retention job during reconcile", e);
+            }
+        }));
     }
 
     @Override
@@ -769,24 +755,22 @@ public class MLTaskManager implements SettingsChangeListener {
     private void indexJob(IndexRequest indexRequest, MLJobType jobType, Runnable successCallback) {
         mlIndicesHandler.initMLJobsIndex(ActionListener.wrap(success -> {
             if (success) {
-                try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-                    client.index(indexRequest, ActionListener.runBefore(ActionListener.wrap(r -> {
-                        log.info("Indexed {} successfully", jobType.name());
+                pluginClient.index(indexRequest, ActionListener.wrap(r -> {
+                    log.info("Indexed {} successfully", jobType.name());
+                    if (successCallback != null) {
+                        successCallback.run();
+                    }
+                }, e -> {
+                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                        // The job document already exists (created by this or another node); treat as success
+                        log.debug("{} job already exists, skipping creation", jobType.name());
                         if (successCallback != null) {
                             successCallback.run();
                         }
-                    }, e -> {
-                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
-                            // The job document already exists (created by this or another node); treat as success
-                            log.debug("{} job already exists, skipping creation", jobType.name());
-                            if (successCallback != null) {
-                                successCallback.run();
-                            }
-                        } else {
-                            log.error("Failed to index {} job", jobType.name(), e);
-                        }
-                    }), context::restore));
-                }
+                    } else {
+                        log.error("Failed to index {} job", jobType.name(), e);
+                    }
+                }));
             }
         }, e -> log.error("Failed to initialize ML jobs index", e)));
     }

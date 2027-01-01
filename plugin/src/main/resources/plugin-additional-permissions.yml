@@ -2,6 +2,8 @@ cluster_permissions:
   - "indices:data/read*"
   - "indices:data/write/index*"
   - "cluster:admin/opensearch/ml/*"
+  # The security plugin checks bulk as a cluster action, and indices:data/write/index* does not match it.
+  - "indices:data/write/bulk"
 index_permissions:
   - index_patterns:
       - ".plugins-ml-agent"
@@ -22,3 +24,12 @@ index_permissions:
       - "indices:data/write/index*"
       - "indices:data/read*"
       - "indices:admin/create"
+  # MLIndicesHandler creates and updates these as the plugin subject, but they are not registered as system indices yet.
+  # Remove this entry in the follow-up that registers them and moves the index insight sites to the plugin subject.
+  - index_patterns:
+      - ".plugins-ml-index-insight-config"
+      - ".plugins-ml-index-insight-storage"
+    allowed_actions:
+      - "indices:admin/create"
+      - "indices:admin/mapping/put"
+      - "indices:admin/settings/update"

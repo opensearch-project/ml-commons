@@ -64,6 +64,7 @@ import org.opensearch.ml.common.MLMemoryType;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLMemorySpec;
 import org.opensearch.ml.common.agui.AGUIInputConverter;
@@ -139,6 +140,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
 
     private Client client;
     private SdkClient sdkClient;
+    private PluginSdkClient pluginSdkClient;
     private Settings settings;
     private ClusterService clusterService;
     private NamedXContentRegistry xContentRegistry;
@@ -148,9 +150,24 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
     private Encryptor encryptor;
     private MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
+    /**
+     * Creates the agent executor.
+     *
+     * @param client the node client
+     * @param sdkClient the SdkClient that runs as the caller
+     * @param pluginSdkClient the SdkClient that updates the ML task index as the plugin subject
+     * @param settings the node settings
+     * @param clusterService the cluster service
+     * @param xContentRegistry the registry that parses agents and responses
+     * @param toolFactories the tool factories by tool type
+     * @param memoryFactoryMap the memory factories by memory type
+     * @param mlFeatureEnabledSetting the ML feature settings
+     * @param encryptor decrypts connector credentials
+     */
     public MLAgentExecutor(
         Client client,
         SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         Settings settings,
         ClusterService clusterService,
         NamedXContentRegistry xContentRegistry,
@@ -161,6 +178,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
     ) {
         this.client = client;
         this.sdkClient = sdkClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.settings = settings;
         this.clusterService = clusterService;
         this.xContentRegistry = xContentRegistry;
@@ -1399,8 +1417,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                 taskId,
                 tenantId,
                 updatedTask,
-                client,
-                sdkClient,
+                pluginSdkClient,
                 ActionListener
                     .wrap(
                         response -> log.info("Updated ML task {} with agent execution results", taskId),
@@ -1433,8 +1450,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                 taskId,
                 tenantId,
                 updatedTask,
-                client,
-                sdkClient,
+                pluginSdkClient,
                 ActionListener
                     .wrap(
                         response -> log.info("Updated ML task {} with agent execution failed reason", taskId),
@@ -1501,8 +1517,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                 taskId,
                 tenantId,
                 updatedTask,
-                client,
-                sdkClient,
+                pluginSdkClient,
                 ActionListener
                     .wrap(
                         response -> log.info("Updated ML task {} with agent results", taskId),
@@ -1532,8 +1547,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                 taskId,
                 tenantId,
                 updatedTask,
-                client,
-                sdkClient,
+                pluginSdkClient,
                 ActionListener
                     .wrap(
                         response -> log.info("Updated ML task {} with agent failure", taskId),
@@ -1590,6 +1604,7 @@ public class MLAgentExecutor implements Executable, SettingsChangeListener {
                     toolFactories,
                     memoryFactoryMap,
                     sdkClient,
+                    pluginSdkClient,
                     encryptor,
                     hookRegistry
                 );

@@ -182,6 +182,7 @@ public class MLPlanExecuteAndReflectAgentRunnerTest extends MLStaticMockBase {
             toolFactories,
             memoryMap,
             null,
+            null,
             encryptor,
             null
         );
@@ -988,9 +989,9 @@ public class MLPlanExecuteAndReflectAgentRunnerTest extends MLStaticMockBase {
 
         try (MockedStatic<MLTaskUtils> mlTaskUtilsMockedStatic = mockStatic(MLTaskUtils.class)) {
             mlTaskUtilsMockedStatic
-                .when(() -> MLTaskUtils.updateMLTaskDirectly(anyString(), any(), any(), any(), any(), any()))
+                .when(() -> MLTaskUtils.updateMLTaskDirectly(anyString(), any(), any(), any(), any()))
                 .thenAnswer(invocation -> {
-                    ActionListener<UpdateResponse> listener = invocation.getArgument(5);
+                    ActionListener<UpdateResponse> listener = invocation.getArgument(4);
                     listener.onResponse(updateResponse);
                     return null;
                 });
@@ -1064,8 +1065,7 @@ public class MLPlanExecuteAndReflectAgentRunnerTest extends MLStaticMockBase {
             assertEquals("test_executor_memory_id", response.get("executor_agent_memory_id"));
             assertEquals("test_executor_parent_id", response.get("executor_agent_parent_interaction_id"));
 
-            mlTaskUtilsMockedStatic
-                .verify(() -> MLTaskUtils.updateMLTaskDirectly(eq(taskId), any(), eq(taskUpdates), eq(client), isNull(), any()));
+            mlTaskUtilsMockedStatic.verify(() -> MLTaskUtils.updateMLTaskDirectly(eq(taskId), any(), eq(taskUpdates), isNull(), any()));
         }
     }
 

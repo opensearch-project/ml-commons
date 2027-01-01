@@ -81,6 +81,8 @@ import org.opensearch.ml.common.transport.sync.MLSyncUpNodesResponse;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.utils.TestHelper;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
@@ -148,7 +150,21 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         threadContext.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, USER_STRING);
         when(client.threadPool()).thenReturn(threadPool);
         when(threadPool.getThreadContext()).thenReturn(threadContext);
-        syncUpCron = new MLSyncUpCron(client, sdkClient, clusterService, nodeHelper, mlIndicesHandler, encryptor, mlFeatureEnabledSetting);
+        // The tests that do not check which client a call uses give the job one mock as both clients.
+        syncUpCron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(client));
+    }
+
+    private MLSyncUpCron cronWithPluginClient(PluginClient pluginClient) {
+        return new MLSyncUpCron(
+            client,
+            pluginClient,
+            sdkClient,
+            clusterService,
+            nodeHelper,
+            mlIndicesHandler,
+            encryptor,
+            mlFeatureEnabledSetting
+        );
     }
 
     public void testInitMlConfig_MasterKeyNotExist() {
@@ -171,6 +187,32 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         Assert.assertNotNull(TestHelper.encryptCredentials(List.of("test"), null, encryptor));
         syncUpCron.initMLConfig();
         verify(encryptor, times(1)).setMasterKey(any(), any());
+    }
+
+    public void testInitMlConfig_UsesPluginClient() {
+        Client pluginClient = mock(Client.class);
+        when(pluginClient.threadPool()).thenReturn(threadPool);
+        MLSyncUpCron cron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(pluginClient));
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            GetResponse response = mock(GetResponse.class);
+            when(response.isExists()).thenReturn(false);
+            listener.onResponse(response);
+            return null;
+        }).when(pluginClient).get(any(), any());
+        doAnswer(invocation -> {
+            ActionListener<IndexResponse> listener = invocation.getArgument(1);
+            listener.onResponse(mock(IndexResponse.class));
+            return null;
+        }).when(pluginClient).index(any(), any());
+
+        cron.initMLConfig();
+
+        verify(pluginClient).get(any(), any());
+        verify(pluginClient).index(any(), any());
+        verify(client, never()).get(any(), any());
+        verify(client, never()).index(any(), any());
+        verify(encryptor).setMasterKey(any(), any());
     }
 
     public void testInitMlConfig_MasterKeyExists() {
@@ -813,6 +855,28 @@ public class MLSyncUpCronTests extends OpenSearchTestCase {
         Map<String, Object> doc = update.getValue().doc().sourceAsMap();
         assertEquals("FAILED", doc.get("state"));
         assertEquals(MLSyncUpCron.ORPHANED_DEPLOY_TASK_ERROR, doc.get("error"));
+    }
+
+    public void testFailOrphanedDeployModelTasks_usesPluginClient() {
+        Client pluginClient = mock(Client.class);
+        when(pluginClient.threadPool()).thenReturn(threadPool);
+        MLSyncUpCron cron = cronWithPluginClient(TestPluginSubject.pluginClientOverTypedMethods(pluginClient));
+        taskIndexExists(true);
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> listener = invocation.getArgument(1);
+            SearchHit[] hits = new SearchHit[] { new SearchHit(0, "orphan", Map.of(), Map.of()) };
+            SearchResponse response = mock(SearchResponse.class);
+            when(response.getHits()).thenReturn(new SearchHits(hits, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1.0f));
+            listener.onResponse(response);
+            return null;
+        }).when(pluginClient).search(any(SearchRequest.class), any());
+
+        cron.failOrphanedDeployModelTasks(Set.of());
+
+        verify(pluginClient).search(any(SearchRequest.class), any());
+        verify(pluginClient).update(any(UpdateRequest.class), any());
+        verify(client, never()).search(any(SearchRequest.class), any());
+        verify(client, never()).update(any(UpdateRequest.class), any());
     }
 
     public void testFailOrphanedDeployModelTasks_onlyTasksWellPastTimeout() {

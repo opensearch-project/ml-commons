@@ -62,6 +62,7 @@ import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.ml.utils.RestActionUtils;
 import org.opensearch.script.ScriptService;
@@ -75,6 +76,7 @@ import lombok.extern.log4j.Log4j2;
 public class CancelBatchJobTransportAction extends HandledTransportAction<ActionRequest, MLCancelBatchJobResponse> {
 
     Client client;
+    PluginClient pluginClient;
     NamedXContentRegistry xContentRegistry;
 
     ClusterService clusterService;
@@ -91,11 +93,30 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
 
     volatile List<String> trustedConnectorEndpointsRegex;
 
+    /**
+     * Creates the action that cancels the remote batch job of an ML task.
+     *
+     * @param transportService the transport service
+     * @param actionFilters the action filters
+     * @param client the node client
+     * @param pluginClient the client that reads the ML task index as the plugin subject
+     * @param xContentRegistry the registry that parses tasks
+     * @param clusterService the cluster service
+     * @param scriptService renders connector request bodies
+     * @param connectorAccessControlHelper checks access to the batch job's connector
+     * @param modelAccessControlHelper checks access to the batch job's model
+     * @param encryptor decrypts connector credentials
+     * @param mlTaskManager updates the task
+     * @param mlModelManager reads the batch job's model
+     * @param mlFeatureEnabledSetting the ML feature settings
+     * @param authorizationProviderFactory builds connector authorization
+     */
     @Inject
     public CancelBatchJobTransportAction(
         TransportService transportService,
         ActionFilters actionFilters,
         Client client,
+        PluginClient pluginClient,
         NamedXContentRegistry xContentRegistry,
         ClusterService clusterService,
         ScriptService scriptService,
@@ -109,6 +130,7 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
     ) {
         super(MLCancelBatchJobAction.NAME, transportService, actionFilters, MLCancelBatchJobRequest::new);
         this.client = client;
+        this.pluginClient = pluginClient;
         this.xContentRegistry = xContentRegistry;
         this.clusterService = clusterService;
         this.scriptService = scriptService;
@@ -131,8 +153,8 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
         String taskId = mlCancelBatchJobRequest.getTaskId();
         GetRequest getRequest = new GetRequest(ML_TASK_INDEX).id(taskId);
 
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            client.get(getRequest, ActionListener.runBefore(ActionListener.wrap(r -> {
+        try {
+            pluginClient.get(getRequest, ActionListener.wrap(r -> {
                 log.debug("Completed Get Task Request, id:{}", taskId);
 
                 if (r != null && r.isExists()) {
@@ -165,7 +187,7 @@ public class CancelBatchJobTransportAction extends HandledTransportAction<Action
                     log.error("Failed to get ML task {}", taskId, e);
                     actionListener.onFailure(e);
                 }
-            }), context::restore));
+            }));
         } catch (Exception e) {
             log.error("Failed to get ML task {}", taskId, e);
             actionListener.onFailure(e);

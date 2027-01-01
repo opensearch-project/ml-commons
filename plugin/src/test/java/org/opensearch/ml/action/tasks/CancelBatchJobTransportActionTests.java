@@ -18,11 +18,13 @@ import static org.mockito.Mockito.when;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_TRUSTED_CONNECTOR_ENDPOINTS_REGEX;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Before;
 import org.junit.Ignore;
@@ -33,6 +35,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceNotFoundException;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.cluster.ClusterState;
@@ -68,6 +71,8 @@ import org.opensearch.ml.engine.encryptor.EncryptorImpl;
 import org.opensearch.ml.helper.ConnectorAccessControlHelper;
 import org.opensearch.ml.helper.ModelAccessControlHelper;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.ml.utils.AuthConfigTestFixtures;
 import org.opensearch.script.ScriptService;
@@ -79,6 +84,8 @@ import org.opensearch.transport.client.Client;
 public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
     @Mock
     ThreadPool threadPool;
+
+    PluginClient pluginClient;
 
     @Mock
     Client client;
@@ -138,6 +145,7 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         threadContext = new ThreadContext(settings);
         when(client.threadPool()).thenReturn(threadPool);
         when(threadPool.getThreadContext()).thenReturn(threadContext);
+        pluginClient = TestPluginSubject.pluginClient(client);
 
         doReturn(clusterState).when(clusterService).state();
         doReturn(metaData).when(clusterState).metadata();
@@ -152,6 +160,7 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
                 transportService,
                 actionFilters,
                 client,
+                pluginClient,
                 xContentRegistry,
                 clusterService,
                 scriptService,
@@ -211,12 +220,30 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         when(mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()).thenReturn(true);
     }
 
+    public void testGetTask_ReadsTaskAsPluginSubjectAndAnswersAsCaller() throws IOException {
+        GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.PREDICTION, new HashMap<>());
+        threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
+        List<String> readsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", readsAsSubject);
+        AtomicBoolean answeredAsCaller = new AtomicBoolean();
+        ActionListener<MLCancelBatchJobResponse> listener = ActionListener
+            .wrap(
+                r -> fail("a task with no batch job must be rejected"),
+                e -> answeredAsCaller.set("caller".equals(threadContext.getHeader(TestPluginSubject.CALLER_HEADER)))
+            );
+
+        cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, listener);
+
+        assertEquals("the task index must be read as the plugin subject", List.of("get"), readsAsSubject);
+        assertTrue("the task must be handled in the caller's context", answeredAsCaller.get());
+    }
+
     public void testGetTask_NullResponse() {
         doAnswer(invocation -> {
-            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            ActionListener<GetResponse> listener = invocation.getArgument(2);
             listener.onResponse(null);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
@@ -225,10 +252,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
 
     public void testGetTask_RuntimeException() {
         doAnswer(invocation -> {
-            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            ActionListener<GetResponse> listener = invocation.getArgument(2);
             listener.onFailure(new RuntimeException("errorMessage"));
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
@@ -237,10 +264,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
 
     public void testGetTask_IndexNotFoundException() {
         doAnswer(invocation -> {
-            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            ActionListener<GetResponse> listener = invocation.getArgument(2);
             listener.onFailure(new IndexNotFoundException("Index Not Found"));
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
@@ -255,10 +282,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, remoteJob);
 
         doAnswer(invocation -> {
-            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            ActionListener<GetResponse> actionListener = invocation.getArgument(2);
             actionListener.onResponse(getResponse);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
         when(mlFeatureEnabledSetting.isOfflineBatchInferenceEnabled()).thenReturn(false);
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<IllegalStateException> argumentCaptor = ArgumentCaptor.forClass(IllegalStateException.class);
@@ -278,10 +305,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, remoteJob);
 
         doAnswer(invocation -> {
-            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            ActionListener<GetResponse> actionListener = invocation.getArgument(2);
             actionListener.onResponse(getResponse);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
 
         ModelTensor modelTensor = ModelTensor.builder().name("response").dataAsMap(Map.of("TransformJobStatus", "COMPLETED")).build();
         ModelTensorOutput modelTensorOutput = ModelTensorOutput
@@ -307,10 +334,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, remoteJob);
 
         doAnswer(invocation -> {
-            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            ActionListener<GetResponse> actionListener = invocation.getArgument(2);
             actionListener.onResponse(getResponse);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
 
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -333,10 +360,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, remoteJob);
 
         doAnswer(invocation -> {
-            ActionListener<GetResponse> actionListener = invocation.getArgument(1);
+            ActionListener<GetResponse> actionListener = invocation.getArgument(2);
             actionListener.onResponse(getResponse);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
 
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
@@ -359,10 +386,10 @@ public class CancelBatchJobTransportActionTests extends OpenSearchTestCase {
         when(authorizationProviderFactory.providerFor(oauth2)).thenThrow(new IllegalArgumentException("refused"));
         GetResponse getResponse = prepareMLTask(FunctionName.REMOTE, MLTaskType.BATCH_PREDICTION, new HashMap<>(Map.of("id", "b1")));
         doAnswer(invocation -> {
-            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            ActionListener<GetResponse> listener = invocation.getArgument(2);
             listener.onResponse(getResponse);
             return null;
-        }).when(client).get(any(), any());
+        }).when(client).execute(eq(GetAction.INSTANCE), any(), any());
 
         cancelBatchJobTransportAction.doExecute(null, mlCancelBatchJobRequest, actionListener);
 

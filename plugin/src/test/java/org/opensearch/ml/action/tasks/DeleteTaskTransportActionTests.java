@@ -7,6 +7,7 @@ package org.opensearch.ml.action.tasks;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -16,7 +17,10 @@ import static org.opensearch.index.seqno.SequenceNumbers.UNASSIGNED_SEQ_NO;
 import static org.opensearch.ml.common.CommonValue.ML_TASK_INDEX;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -25,7 +29,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
+import org.opensearch.action.delete.DeleteAction;
 import org.opensearch.action.delete.DeleteResponse;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.common.settings.Settings;
@@ -42,9 +48,11 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.exception.MLResourceNotFoundException;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.task.MLTaskDeleteRequest;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.impl.SdkClientFactory;
 import org.opensearch.test.OpenSearchTestCase;
@@ -93,7 +101,13 @@ public class DeleteTaskTransportActionTests extends OpenSearchTestCase {
         sdkClient = SdkClientFactory.createSdkClient(client, NamedXContentRegistry.EMPTY, Collections.emptyMap());
         mlTaskDeleteRequest = MLTaskDeleteRequest.builder().taskId("test_id").build();
         deleteTaskTransportAction = spy(
-            new DeleteTaskTransportAction(transportService, actionFilters, client, sdkClient, xContentRegistry, mlFeatureEnabledSetting)
+            new DeleteTaskTransportAction(
+                transportService,
+                actionFilters,
+                PluginSdkClient.create(sdkClient, client, NamedXContentRegistry.EMPTY, Map.of(), Runnable::run),
+                xContentRegistry,
+                mlFeatureEnabledSetting
+            )
         );
 
         threadContext = new ThreadContext(settings);
@@ -120,6 +134,21 @@ public class DeleteTaskTransportActionTests extends OpenSearchTestCase {
         verify(actionListener).onResponse(captor.capture());
         assertEquals("TASK_ID", captor.getValue().getId());
         assertEquals(DELETED, captor.getValue().getResult());
+    }
+
+    public void testDeleteTask_ReadsAndDeletesAsPluginSubject() throws IOException {
+        DeleteResponse deleteResponse = new DeleteResponse(new ShardId(ML_TASK_INDEX, "_na_", 0), "TASK_ID", 1, 0, 2, true);
+        GetResponse getResponse = prepareMLTask(MLTaskState.COMPLETED);
+        List<String> actionsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", actionsAsSubject);
+        TestPluginSubject.answer(client, DeleteAction.INSTANCE, deleteResponse, "delete", actionsAsSubject);
+        PluginSdkClient pluginSdkClient = TestPluginSubject.pluginSdkClient(client);
+
+        new DeleteTaskTransportAction(transportService, actionFilters, pluginSdkClient, xContentRegistry, mlFeatureEnabledSetting)
+            .doExecute(null, mlTaskDeleteRequest, actionListener);
+
+        verify(actionListener).onResponse(any(DeleteResponse.class));
+        assertEquals(List.of("get", "delete"), actionsAsSubject);
     }
 
     public void testDeleteTask_CheckTaskState() throws IOException {
@@ -209,12 +238,12 @@ public class DeleteTaskTransportActionTests extends OpenSearchTestCase {
         assertEquals("Failed to delete data object from index .plugins-ml-task", argumentCaptor.getValue().getMessage());
     }
 
-    public void testDeleteTask_ThreadContextError() {
-        when(threadPool.getThreadContext()).thenThrow(new RuntimeException("thread context error"));
+    public void testDeleteTask_GetCallThrows() {
+        doThrow(new RuntimeException("get error")).when(client).get(any(), any());
         deleteTaskTransportAction.doExecute(null, mlTaskDeleteRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
-        assertEquals("thread context error", argumentCaptor.getValue().getMessage());
+        assertEquals("get error", argumentCaptor.getValue().getMessage());
     }
 
     public void testDeleteTask_NullTenantValidation() {

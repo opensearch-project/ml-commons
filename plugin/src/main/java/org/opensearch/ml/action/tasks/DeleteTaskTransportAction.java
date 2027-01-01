@@ -18,7 +18,6 @@ import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
@@ -28,6 +27,7 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.task.MLTaskDeleteAction;
 import org.opensearch.ml.common.transport.task.MLTaskDeleteRequest;
@@ -36,35 +36,39 @@ import org.opensearch.remote.metadata.client.DeleteDataObjectRequest;
 import org.opensearch.remote.metadata.client.DeleteDataObjectResponse;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
 import org.opensearch.remote.metadata.client.GetDataObjectResponse;
-import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.search.fetch.subphase.FetchSourceContext;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
-import org.opensearch.transport.client.Client;
 
 import lombok.extern.log4j.Log4j2;
 
 @Log4j2
 public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequest, DeleteResponse> {
 
-    private final Client client;
-    private final SdkClient sdkClient;
+    private final PluginSdkClient pluginSdkClient;
     private final NamedXContentRegistry xContentRegistry;
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
+    /**
+     * Creates the action that deletes an ML task.
+     *
+     * @param transportService the transport service
+     * @param actionFilters the action filters
+     * @param pluginSdkClient the SdkClient that reaches the ML task index as the plugin subject
+     * @param xContentRegistry the registry that parses tasks
+     * @param mlFeatureEnabledSetting the ML feature settings
+     */
     @Inject
     public DeleteTaskTransportAction(
         TransportService transportService,
         ActionFilters actionFilters,
-        Client client,
-        SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         NamedXContentRegistry xContentRegistry,
         MLFeatureEnabledSetting mlFeatureEnabledSetting
     ) {
         super(MLTaskDeleteAction.NAME, transportService, actionFilters, MLTaskDeleteRequest::new);
-        this.client = client;
-        this.sdkClient = sdkClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.xContentRegistry = xContentRegistry;
         this.mlFeatureEnabledSetting = mlFeatureEnabledSetting;
     }
@@ -88,15 +92,13 @@ public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequ
             .tenantId(tenantId)
             .build();
 
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            ActionListener<DeleteResponse> wrappedListener = ActionListener.runBefore(actionListener, context::restore);
-
-            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, throwable) -> {
+        try {
+            pluginSdkClient.get().getDataObjectAsync(getDataObjectRequest).whenComplete((getDataObjectResponse, throwable) -> {
                 if (throwable != null) {
-                    handleGetError(throwable, taskId, wrappedListener);
+                    handleGetError(throwable, taskId, actionListener);
                     return;
                 }
-                processGetDataObjectResponse(getDataObjectResponse, taskId, tenantId, wrappedListener);
+                processGetDataObjectResponse(getDataObjectResponse, taskId, tenantId, actionListener);
             });
         } catch (Exception e) {
             log.error("Failed to delete ML task {}", taskId, e);
@@ -171,7 +173,8 @@ public class DeleteTaskTransportAction extends HandledTransportAction<ActionRequ
         DeleteRequest deleteRequest = new DeleteRequest(ML_TASK_INDEX, taskId);
 
         try {
-            sdkClient
+            pluginSdkClient
+                .get()
                 .deleteDataObjectAsync(
                     DeleteDataObjectRequest.builder().index(deleteRequest.index()).id(deleteRequest.id()).tenantId(tenantId).build()
                 )

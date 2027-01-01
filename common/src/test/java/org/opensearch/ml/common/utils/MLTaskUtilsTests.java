@@ -21,61 +21,54 @@ import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.update.UpdateResponse;
-import org.opensearch.common.settings.Settings;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.MLTaskState;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.UpdateDataObjectRequest;
 import org.opensearch.remote.metadata.client.UpdateDataObjectResponse;
-import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 
 @RunWith(MockitoJUnitRunner.class)
 public class MLTaskUtilsTests {
-    private Client client;
     private SdkClient sdkClient;
-    private ThreadPool threadPool;
-    private ThreadContext threadContext;
+    private PluginSdkClient pluginSdkClient;
 
     @Before
     public void setup() {
-        this.client = mock(Client.class);
         this.sdkClient = mock(SdkClient.class);
-        this.threadPool = mock(ThreadPool.class);
-        Settings settings = Settings.builder().build();
-        this.threadContext = new ThreadContext(settings);
-        when(client.threadPool()).thenReturn(threadPool);
-        when(threadPool.getThreadContext()).thenReturn(threadContext);
+        // A mock SdkClient is not on the local cluster, so the holder returns it.
+        this.pluginSdkClient = PluginSdkClient.create(sdkClient, mock(Client.class), NamedXContentRegistry.EMPTY, Map.of(), Runnable::run);
     }
 
     @Test
     public void testUpdateMLTaskDirectly_NullFields() {
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", null, null, client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", null, null, pluginSdkClient, listener);
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
 
     @Test
     public void testUpdateMLTaskDirectly_EmptyFields() {
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", null, new HashMap<>(), client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", null, new HashMap<>(), pluginSdkClient, listener);
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
 
     @Test
     public void testUpdateMLTaskDirectly_NullTaskId() {
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly(null, null, new HashMap<>(), client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly(null, null, new HashMap<>(), pluginSdkClient, listener);
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
 
     @Test
     public void testUpdateMLTaskDirectly_EmptyTaskId() {
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("", null, new HashMap<>(), client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("", null, new HashMap<>(), pluginSdkClient, listener);
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
 
@@ -93,7 +86,7 @@ public class MLTaskUtilsTests {
         when(sdkClient.updateDataObjectAsync(any(UpdateDataObjectRequest.class))).thenReturn(future);
 
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, pluginSdkClient, listener);
         verify(listener).onResponse(any(UpdateResponse.class));
     }
 
@@ -103,7 +96,7 @@ public class MLTaskUtilsTests {
         updatedFields.put("state", "INVALID_STATE");
 
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", null, updatedFields, client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", null, updatedFields, pluginSdkClient, listener);
         verify(listener).onFailure(any(IllegalArgumentException.class));
     }
 
@@ -121,7 +114,7 @@ public class MLTaskUtilsTests {
         when(sdkClient.updateDataObjectAsync(any(UpdateDataObjectRequest.class))).thenReturn(future);
 
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, pluginSdkClient, listener);
         verify(listener).onResponse(any(UpdateResponse.class));
     }
 
@@ -135,7 +128,7 @@ public class MLTaskUtilsTests {
         when(sdkClient.updateDataObjectAsync(any(UpdateDataObjectRequest.class))).thenReturn(future);
 
         ActionListener<UpdateResponse> listener = mock(ActionListener.class);
-        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, client, sdkClient, listener);
+        MLTaskUtils.updateMLTaskDirectly("task_id", "tenant1", updatedFields, pluginSdkClient, listener);
         verify(listener).onFailure(any(Exception.class));
     }
 }

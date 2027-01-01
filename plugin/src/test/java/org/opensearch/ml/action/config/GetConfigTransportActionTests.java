@@ -15,8 +15,11 @@ import static org.opensearch.ml.common.CommonValue.MASTER_KEY;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
 import org.junit.Before;
@@ -27,6 +30,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchStatusException;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.common.settings.Settings;
@@ -42,9 +46,11 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.ml.common.Configuration;
 import org.opensearch.ml.common.MLConfig;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.config.MLConfigGetRequest;
 import org.opensearch.ml.common.transport.config.MLConfigGetResponse;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
 import org.opensearch.remote.metadata.client.GetDataObjectResponse;
 import org.opensearch.remote.metadata.client.SdkClient;
@@ -95,7 +101,13 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
         mlConfigGetRequest = MLConfigGetRequest.builder().configId("test_id").build();
 
         getConfigTransportAction = spy(
-            new GetConfigTransportAction(transportService, actionFilters, client, sdkClient, xContentRegistry, mlFeatureEnabledSetting)
+            new GetConfigTransportAction(
+                transportService,
+                actionFilters,
+                TestPluginSubject.pluginSdkClient(sdkClient, client),
+                xContentRegistry,
+                mlFeatureEnabledSetting
+            )
         );
 
         Settings settings = Settings.builder().build();
@@ -158,27 +170,6 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
     }
 
     @Test
-    public void testDoExecute_Failure_Context_Exception() {
-        String configId = "test-config-id";
-
-        ActionListener<MLConfigGetResponse> actionListener = mock(ActionListener.class);
-        MLConfigGetRequest getRequest = new MLConfigGetRequest(configId, null);
-        Task task = mock(Task.class);
-        when(client.threadPool()).thenReturn(threadPool);
-        when(threadPool.getThreadContext()).thenThrow(new RuntimeException());
-        doAnswer(invocation -> {
-            ActionListener<GetResponse> listener = invocation.getArgument(1);
-            listener.onFailure(new RuntimeException());
-            return null;
-        }).when(client).get(any(), any());
-        try {
-            getConfigTransportAction.doExecute(task, getRequest, actionListener);
-        } catch (Exception e) {
-            assertEquals(e.getClass(), RuntimeException.class);
-        }
-    }
-
-    @Test
     public void testDoExecute_Success() throws IOException {
         String configID = "config_id";
         GetResponse getResponse = prepareMLConfig(configID);
@@ -214,6 +205,28 @@ public class GetConfigTransportActionTests extends OpenSearchTestCase {
 
         getConfigTransportAction.doExecute(task, request, actionListener);
         verify(actionListener).onResponse(any(MLConfigGetResponse.class));
+    }
+
+    @Test
+    public void testDoExecute_ReadsConfigAsPluginSubjectAndRespondsAsCaller() throws IOException {
+        String configID = "config_id";
+        GetResponse getResponse = prepareMLConfig(configID);
+        threadContext.putHeader(TestPluginSubject.CALLER_HEADER, "caller");
+        List<String> readsAsSubject = new ArrayList<>();
+        TestPluginSubject.answer(client, GetAction.INSTANCE, getResponse, "get", readsAsSubject);
+        AtomicBoolean respondedAsCaller = new AtomicBoolean();
+        ActionListener<MLConfigGetResponse> listener = ActionListener
+            .wrap(
+                r -> respondedAsCaller.set("caller".equals(threadContext.getHeader(TestPluginSubject.CALLER_HEADER))),
+                e -> fail("unexpected failure: " + e)
+            );
+        PluginSdkClient pluginSdkClient = TestPluginSubject.pluginSdkClient(client);
+
+        new GetConfigTransportAction(transportService, actionFilters, pluginSdkClient, xContentRegistry, mlFeatureEnabledSetting)
+            .doExecute(null, new MLConfigGetRequest(configID, null), listener);
+
+        assertEquals("the config index must be read as the plugin subject", List.of("get"), readsAsSubject);
+        assertTrue("the response must reach the caller in the caller's context", respondedAsCaller.get());
     }
 
     public GetResponse prepareMLConfig(String configID) throws IOException {

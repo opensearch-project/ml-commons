@@ -33,16 +33,17 @@ import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceNotFoundException;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.cluster.ClusterChangedEvent;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.ClusterStateListener;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.engine.VersionConflictEngineException;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.exception.MLException;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.remote.metadata.client.GetDataObjectRequest;
@@ -92,22 +93,23 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
     // assigning some random string so that it can't be duplicate
     public static final String DEFAULT_TENANT_ID = "03000200-0400-0500-0006-000700080009";
 
-    public EncryptorImpl(ClusterService clusterService, Client client, SdkClient sdkClient, MLIndicesHandler mlIndicesHandler) {
-        this.masterKeyCacheTtlMinutes = ML_COMMONS_MASTER_KEY_CACHE_TTL_MINUTES.get(clusterService.getSettings());
-        this.tenantMasterKeys = CacheBuilder
-            .newBuilder()
-            .expireAfterWrite(masterKeyCacheTtlMinutes, TimeUnit.MINUTES)
-            .removalListener(new RemovalListener<String, String>() {
-                @Override
-                public void onRemoval(RemovalNotification<String, String> notification) {
-                    log.info("Master key cache entry removed - Tenant: {}, Cause: {}", notification.getKey(), notification.getCause());
-                }
-            })
-            .build();
-        this.clusterService = clusterService;
-        this.client = client;
-        this.sdkClient = sdkClient;
-        this.mlIndicesHandler = mlIndicesHandler;
+    /**
+     * Creates the encryptor that keeps its master keys in the ML config index.
+     *
+     * @param clusterService the cluster service
+     * @param client the node client, whose thread context each request that waits for a master key continues in
+     * @param pluginSdkClient the SdkClient that reads and writes the ML config index as the plugin subject
+     * @param mlIndicesHandler creates the ML config index
+     */
+    public EncryptorImpl(ClusterService clusterService, Client client, PluginSdkClient pluginSdkClient, MLIndicesHandler mlIndicesHandler) {
+        this(
+            clusterService,
+            client,
+            pluginSdkClient,
+            mlIndicesHandler,
+            ML_COMMONS_MASTER_KEY_CACHE_TTL_MINUTES.get(clusterService.getSettings()),
+            TimeUnit.MINUTES
+        );
     }
 
     // Package-private constructor for testing with custom TTL
@@ -115,11 +117,12 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
     EncryptorImpl(
         ClusterService clusterService,
         Client client,
-        SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         MLIndicesHandler mlIndicesHandler,
         long cacheTtl,
         TimeUnit timeUnit
     ) {
+        this.masterKeyCacheTtlMinutes = timeUnit.toMinutes(cacheTtl);
         this.tenantMasterKeys = CacheBuilder
             .newBuilder()
             .expireAfterWrite(cacheTtl, timeUnit)
@@ -132,7 +135,7 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
             .build();
         this.clusterService = clusterService;
         this.client = client;
-        this.sdkClient = sdkClient;
+        this.sdkClient = pluginSdkClient.get();
         this.mlIndicesHandler = mlIndicesHandler;
     }
 
@@ -280,7 +283,8 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
                 return masterKey;
             }
             boolean isFirstThread = waitingListeners.isEmpty();
-            waitingListeners.add(listener);
+            // The fetch completes in the context of the request that started it, so each request continues in its own.
+            waitingListeners.add(ContextPreservingActionListener.wrapPreservingContext(listener, client.threadPool().getThreadContext()));
             if (!isFirstThread) {
                 log
                     .debug(
@@ -370,11 +374,9 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         FetchSourceContext fetchSourceContext = new FetchSourceContext(true, Strings.EMPTY_ARRAY, Strings.EMPTY_ARRAY);
         GetDataObjectRequest getDataObjectRequest = createGetDataObjectRequest(tenantId, fetchSourceContext);
 
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            sdkClient
-                .getDataObjectAsync(getDataObjectRequest)
-                .whenComplete((response, throwable) -> handleGetDataObjectResponse(tenantId, masterKeyId, context, response, throwable));
-        }
+        sdkClient
+            .getDataObjectAsync(getDataObjectRequest)
+            .whenComplete((response, throwable) -> handleGetDataObjectResponse(tenantId, masterKeyId, response, throwable));
     }
 
     private void handleInitMLConfigIndexFailure(String tenantId, String masterKeyId, Exception e) {
@@ -382,21 +384,14 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         handleError(tenantId, new RuntimeException("No response to create ML Config index", e));
     }
 
-    private void handleGetDataObjectResponse(
-        String tenantId,
-        String masterKeyId,
-        ThreadContext.StoredContext context,
-        GetDataObjectResponse response,
-        Throwable throwable
-    ) {
+    private void handleGetDataObjectResponse(String tenantId, String masterKeyId, GetDataObjectResponse response, Throwable throwable) {
         log.debug("Completed Get MASTER_KEY Request, for tenant id:{}", tenantId);
 
         if (throwable != null) {
             handleGetDataObjectFailure(tenantId, throwable);
         } else {
-            handleGetDataObjectSuccess(response, tenantId, masterKeyId, context);
+            handleGetDataObjectSuccess(response, tenantId, masterKeyId);
         }
-        context.restore();
     }
 
     private void handleGetDataObjectFailure(String tenantId, Throwable throwable) {
@@ -405,12 +400,7 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         handleError(tenantId, cause);
     }
 
-    private void handleGetDataObjectSuccess(
-        GetDataObjectResponse response,
-        String tenantId,
-        String masterKeyId,
-        ThreadContext.StoredContext context
-    ) {
+    private void handleGetDataObjectSuccess(GetDataObjectResponse response, String tenantId, String masterKeyId) {
         try {
             GetResponse getMasterKeyResponse = response.parser() == null ? null : GetResponse.fromXContent(response.parser());
             if (getMasterKeyResponse != null && getMasterKeyResponse.isExists()) {
@@ -428,7 +418,7 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
                     handleError(tenantId, new ResourceNotFoundException(MASTER_KEY_NOT_READY_ERROR));
                 }
             } else {
-                initializeNewMasterKey(tenantId, masterKeyId, context);
+                initializeNewMasterKey(tenantId, masterKeyId);
             }
         } catch (Exception e) {
             log.debug("Failed to get ML encryption master key from config index", e);
@@ -436,13 +426,13 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         }
     }
 
-    private void initializeNewMasterKey(String tenantId, String masterKeyId, ThreadContext.StoredContext context) {
+    private void initializeNewMasterKey(String tenantId, String masterKeyId) {
         final String generatedMasterKey = generateMasterKey();
         sdkClient
             .putDataObjectAsync(createPutDataObjectRequest(tenantId, masterKeyId, generatedMasterKey))
             .whenComplete((putDataObjectResponse, throwable1) -> {
                 try {
-                    handlePutDataObjectResponse(tenantId, masterKeyId, context, putDataObjectResponse, throwable1, generatedMasterKey);
+                    handlePutDataObjectResponse(tenantId, masterKeyId, putDataObjectResponse, throwable1, generatedMasterKey);
                 } catch (IOException e) {
                     log.debug("Failed to index ML encryption master key to config index", e);
                     handleError(tenantId, e);
@@ -474,15 +464,12 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
     private void handlePutDataObjectResponse(
         String tenantId,
         String masterKeyId,
-        ThreadContext.StoredContext context,
         PutDataObjectResponse putDataObjectResponse,
         Throwable throwable,
         String generatedMasterKey
     ) throws IOException {
-        context.restore();
-
         if (throwable != null) {
-            handlePutDataObjectFailure(tenantId, masterKeyId, context, throwable);
+            handlePutDataObjectFailure(tenantId, masterKeyId, throwable);
         } else {
             IndexResponse indexResponse = IndexResponse.fromXContent(putDataObjectResponse.parser());
             log.info("Master key creation result: {}, Master key id: {}", indexResponse.getResult(), indexResponse.getId());
@@ -490,25 +477,25 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
         }
     }
 
-    private void handlePutDataObjectFailure(String tenantId, String masterKeyId, ThreadContext.StoredContext context, Throwable throwable) {
+    private void handlePutDataObjectFailure(String tenantId, String masterKeyId, Throwable throwable) {
         Exception cause = SdkClientUtils.unwrapAndConvertToException(throwable, OpenSearchStatusException.class);
         if (cause instanceof VersionConflictEngineException
             || (cause instanceof OpenSearchException && ((OpenSearchException) cause).status() == RestStatus.CONFLICT)) {
-            handleVersionConflict(tenantId, masterKeyId, context);
+            handleVersionConflict(tenantId, masterKeyId);
         } else {
             log.debug("Failed to index ML encryption master key to config index", cause);
             handleError(tenantId, cause);
         }
     }
 
-    private void handleVersionConflict(String tenantId, String masterKeyId, ThreadContext.StoredContext context) {
+    private void handleVersionConflict(String tenantId, String masterKeyId) {
         sdkClient
             .getDataObjectAsync(
                 createGetDataObjectRequest(tenantId, new FetchSourceContext(true, Strings.EMPTY_ARRAY, Strings.EMPTY_ARRAY))
             )
             .whenComplete((response, throwable) -> {
                 try {
-                    handleVersionConflictResponse(tenantId, masterKeyId, context, response, throwable);
+                    handleVersionConflictResponse(tenantId, masterKeyId, response, throwable);
                 } catch (IOException e) {
                     log.debug("Failed to get ML encryption master key from config index", e);
                     handleError(tenantId, e);
@@ -530,14 +517,8 @@ public class EncryptorImpl implements Encryptor, ClusterStateListener {
             .build();
     }
 
-    private void handleVersionConflictResponse(
-        String tenantId,
-        String masterKeyId,
-        ThreadContext.StoredContext context,
-        GetDataObjectResponse response1,
-        Throwable throwable2
-    ) throws IOException {
-        context.restore();
+    private void handleVersionConflictResponse(String tenantId, String masterKeyId, GetDataObjectResponse response1, Throwable throwable2)
+        throws IOException {
         log.debug("Completed Get config item");
 
         if (throwable2 != null) {

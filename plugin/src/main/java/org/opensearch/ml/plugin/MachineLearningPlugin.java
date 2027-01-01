@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 import org.apache.lucene.analysis.Analyzer;
@@ -164,6 +165,7 @@ import org.opensearch.ml.cluster.MLCommonsClusterEventListener;
 import org.opensearch.ml.cluster.MLCommonsClusterManagerEventListener;
 import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.httpclient.TokenEndpointAddressValidator;
 import org.opensearch.ml.common.input.execute.anomalylocalization.AnomalyLocalizationInput;
 import org.opensearch.ml.common.input.execute.metricscorrelation.MetricsCorrelationInput;
@@ -711,38 +713,32 @@ public class MachineLearningPlugin extends Plugin
 
         StringUtils.setMLFeatureEnabledSetting(mlFeatureEnabledSetting);
 
-        mlIndicesHandler = new MLIndicesHandler(clusterService, client, mlFeatureEnabledSetting);
+        mlIndicesHandler = new MLIndicesHandler(clusterService, client, pluginClient, mlFeatureEnabledSetting);
 
-        SdkClient sdkClient = SdkClientFactory
-            .createSdkClient(
-                client,
-                xContentRegistry,
-                // Here we assume remote metadata client is only used with tenant awareness.
-                // This may change in the future allowing more options for this map
-                ML_COMMONS_MULTI_TENANCY_ENABLED.get(settings)
-                    ? Map
-                        .ofEntries(
-                            Map.entry(REMOTE_METADATA_TYPE_KEY, REMOTE_METADATA_TYPE.get(settings)),
-                            Map.entry(REMOTE_METADATA_ENDPOINT_KEY, REMOTE_METADATA_ENDPOINT.get(settings)),
-                            Map.entry(REMOTE_METADATA_REGION_KEY, REMOTE_METADATA_REGION.get(settings)),
-                            Map.entry(REMOTE_METADATA_SERVICE_NAME_KEY, REMOTE_METADATA_SERVICE_NAME.get(settings)),
-                            Map.entry(TENANT_AWARE_KEY, "true"),
-                            Map.entry(TENANT_ID_FIELD_KEY, TENANT_ID_FIELD),
-                            Map.entry(REMOTE_METADATA_GLOBAL_TENANT_ID_KEY, REMOTE_METADATA_GLOBAL_TENANT_ID.get(settings)),
-                            Map
-                                .entry(
-                                    REMOTE_METADATA_GLOBAL_RESOURCE_CACHE_TTL_KEY,
-                                    REMOTE_METADATA_GLOBAL_RESOURCE_CACHE_TTL.get(settings)
-                                )
-                        )
-                    : Collections.emptyMap(),
-                // For node client / local cluster it won't use this thread pool
-                // but we haven't update the ddbclient to async for which we are keeping it like this
-                // todo: need to update this when ddbclient async is going to be implemented.
-                client.threadPool().executor(ThreadPool.Names.GENERIC)
-            );
+        // Here we assume remote metadata client is only used with tenant awareness.
+        // This may change in the future allowing more options for this map
+        Map<String, String> metadataSettings = ML_COMMONS_MULTI_TENANCY_ENABLED.get(settings)
+            ? Map
+                .ofEntries(
+                    Map.entry(REMOTE_METADATA_TYPE_KEY, REMOTE_METADATA_TYPE.get(settings)),
+                    Map.entry(REMOTE_METADATA_ENDPOINT_KEY, REMOTE_METADATA_ENDPOINT.get(settings)),
+                    Map.entry(REMOTE_METADATA_REGION_KEY, REMOTE_METADATA_REGION.get(settings)),
+                    Map.entry(REMOTE_METADATA_SERVICE_NAME_KEY, REMOTE_METADATA_SERVICE_NAME.get(settings)),
+                    Map.entry(TENANT_AWARE_KEY, "true"),
+                    Map.entry(TENANT_ID_FIELD_KEY, TENANT_ID_FIELD),
+                    Map.entry(REMOTE_METADATA_GLOBAL_TENANT_ID_KEY, REMOTE_METADATA_GLOBAL_TENANT_ID.get(settings)),
+                    Map.entry(REMOTE_METADATA_GLOBAL_RESOURCE_CACHE_TTL_KEY, REMOTE_METADATA_GLOBAL_RESOURCE_CACHE_TTL.get(settings))
+                )
+            : Collections.emptyMap();
+        // For node client / local cluster it won't use this thread pool
+        // but we haven't update the ddbclient to async for which we are keeping it like this
+        // todo: need to update this when ddbclient async is going to be implemented.
+        Executor sdkClientExecutor = client.threadPool().executor(ThreadPool.Names.GENERIC);
+        SdkClient sdkClient = SdkClientFactory.createSdkClient(client, xContentRegistry, metadataSettings, sdkClientExecutor);
+        PluginSdkClient pluginSdkClient = PluginSdkClient
+            .create(sdkClient, pluginClient, xContentRegistry, metadataSettings, sdkClientExecutor);
 
-        EncryptorImpl encryptorImpl = new EncryptorImpl(clusterService, client, sdkClient, mlIndicesHandler);
+        EncryptorImpl encryptorImpl = new EncryptorImpl(clusterService, client, pluginSdkClient, mlIndicesHandler);
         // Drop cached master keys when .plugins-ml-config is replaced (e.g. restored from a snapshot).
         clusterService.addListener(encryptorImpl);
         encryptor = encryptorImpl;
@@ -784,7 +780,7 @@ public class MachineLearningPlugin extends Plugin
         stats.put(MLNodeLevelStat.ML_OAUTH2_UNAUTHORIZED_RESPONSE_COUNT, new MLStat<>(false, new CounterSupplier()));
         this.mlStats = new MLStats(stats);
 
-        mlTaskManager = new MLTaskManager(client, sdkClient, threadPool, mlIndicesHandler);
+        mlTaskManager = new MLTaskManager(pluginClient, pluginSdkClient, threadPool, mlIndicesHandler);
         mlFeatureEnabledSetting.addListener(mlTaskManager);
         modelHelper = new ModelHelper(mlEngine);
 
@@ -976,6 +972,7 @@ public class MachineLearningPlugin extends Plugin
         MLAgentExecutor agentExecutor = new MLAgentExecutor(
             client,
             sdkClient,
+            pluginSdkClient,
             settings,
             clusterService,
             xContentRegistry,
@@ -1023,6 +1020,7 @@ public class MachineLearningPlugin extends Plugin
         MLCommonsClusterManagerEventListener clusterManagerEventListener = new MLCommonsClusterManagerEventListener(
             clusterService,
             client,
+            pluginClient,
             sdkClient,
             settings,
             threadPool,
@@ -1087,6 +1085,7 @@ public class MachineLearningPlugin extends Plugin
                 mlModelAutoRedeployer,
                 cmHandler,
                 sdkClient,
+                pluginSdkClient,
                 toolFactoryWrapper,
                 mcpToolsHelper,
                 agenticSearchTemplateService,

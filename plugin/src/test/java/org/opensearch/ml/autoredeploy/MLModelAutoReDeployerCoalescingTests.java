@@ -61,6 +61,8 @@ import org.opensearch.ml.common.transport.deploy.MLDeployModelRequest;
 import org.opensearch.ml.common.transport.deploy.MLDeployModelResponse;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.search.SearchHit;
@@ -163,7 +165,12 @@ public class MLModelAutoReDeployerCoalescingTests extends OpenSearchTestCase {
             ML_COMMONS_SYNC_UP_JOB_INTERVAL_IN_SECONDS
         );
         when(clusterService.getClusterSettings()).thenReturn(clusterSettings);
-        mlTaskManager = new MLTaskManager(client, mock(SdkClient.class), mock(ThreadPool.class), mock(MLIndicesHandler.class));
+        mlTaskManager = new MLTaskManager(
+            new PluginClient(client),
+            TestPluginSubject.pluginSdkClient(mock(SdkClient.class), client),
+            mock(ThreadPool.class),
+            mock(MLIndicesHandler.class)
+        );
         redeployer = new MLModelAutoReDeployer(
             clusterService,
             client,

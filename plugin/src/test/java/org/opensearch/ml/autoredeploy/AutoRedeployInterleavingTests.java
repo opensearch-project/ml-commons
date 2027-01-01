@@ -55,6 +55,8 @@ import org.opensearch.ml.common.transport.deploy.MLDeployModelRequest;
 import org.opensearch.ml.common.transport.deploy.MLDeployModelResponse;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
 import org.opensearch.ml.model.MLModelManager;
+import org.opensearch.ml.plugin.PluginClient;
+import org.opensearch.ml.plugin.TestPluginSubject;
 import org.opensearch.ml.task.MLTaskManager;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.search.SearchHit;
@@ -98,8 +100,8 @@ public class AutoRedeployInterleavingTests extends OpenSearchTestCase {
 
     private final class World {
         final MLTaskManager taskManager = new MLTaskManager(
-            mock(Client.class),
-            mock(SdkClient.class),
+            new PluginClient(mock(Client.class)),
+            TestPluginSubject.pluginSdkClient(mock(SdkClient.class), mock(Client.class)),
             mock(ThreadPool.class),
             mock(MLIndicesHandler.class)
         );

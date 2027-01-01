@@ -38,7 +38,6 @@ import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.query.BoolQueryBuilder;
@@ -61,6 +60,7 @@ import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsAction;
 import org.opensearch.ml.common.transport.undeploy.MLUndeployModelsRequest;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.remote.metadata.client.BulkDataObjectRequest;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.remote.metadata.client.SearchDataObjectRequest;
@@ -87,6 +87,7 @@ public class MLSyncUpCron implements Runnable {
         "Deploy model task is no longer tracked by any node in the cluster; its coordinating node may have left the cluster";
     private int runCount;
     private Client client;
+    private final PluginClient pluginClient;
     private final SdkClient sdkClient;
     private ClusterService clusterService;
     private DiscoveryNodeHelper nodeHelper;
@@ -106,8 +107,21 @@ public class MLSyncUpCron implements Runnable {
     @Getter(AccessLevel.PACKAGE)
     private Supplier<Set<String>> modelsPendingRedeploy = Set::of;
 
+    /**
+     * Creates the sync up job.
+     *
+     * @param client the node client, for the internal ML actions the job sends to the nodes
+     * @param pluginClient the client that runs actions as the plugin subject, for the config and task indices
+     * @param sdkClient the SdkClient of the node, for the model index
+     * @param clusterService the cluster service
+     * @param nodeHelper finds the ML nodes
+     * @param mlIndicesHandler creates the ML system indices
+     * @param encryptor holds the encryption master key
+     * @param mlFeatureEnabledSetting the ML feature settings
+     */
     public MLSyncUpCron(
         Client client,
+        PluginClient pluginClient,
         SdkClient sdkClient,
         ClusterService clusterService,
         DiscoveryNodeHelper nodeHelper,
@@ -116,6 +130,7 @@ public class MLSyncUpCron implements Runnable {
         MLFeatureEnabledSetting mlFeatureEnabledSetting
     ) {
         this.client = client;
+        this.pluginClient = pluginClient;
         this.sdkClient = sdkClient;
         this.clusterService = clusterService;
         this.nodeHelper = nodeHelper;
@@ -285,31 +300,29 @@ public class MLSyncUpCron implements Runnable {
                 return;
             }
             GetRequest getRequest = new GetRequest(ML_CONFIG_INDEX).id(MASTER_KEY);
-            try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-                client.get(getRequest, ActionListener.wrap(getResponse -> {
-                    if (!getResponse.isExists()) {
-                        IndexRequest indexRequest = new IndexRequest(ML_CONFIG_INDEX).id(MASTER_KEY);
-                        final String masterKey = encryptor.generateMasterKey();
-                        indexRequest.source(ImmutableMap.of(MASTER_KEY, masterKey, CREATE_TIME_FIELD, Instant.now().toEpochMilli()));
-                        indexRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-                        indexRequest.opType(DocWriteRequest.OpType.CREATE);
-                        client.index(indexRequest, ActionListener.wrap(indexResponse -> {
-                            log.info("ML configuration initialized successfully");
-                            // as this method is not being used for multi-tenancy use case, we are setting
-                            // tenant id null by default
-                            encryptor.setMasterKey(null, masterKey);
-                            mlConfigInited = true;
-                        }, e -> { log.debug("Failed to save ML encryption master key", e); }));
-                    } else {
-                        final String masterKey = (String) getResponse.getSourceAsMap().get(MASTER_KEY);
+            pluginClient.get(getRequest, ActionListener.wrap(getResponse -> {
+                if (!getResponse.isExists()) {
+                    IndexRequest indexRequest = new IndexRequest(ML_CONFIG_INDEX).id(MASTER_KEY);
+                    final String masterKey = encryptor.generateMasterKey();
+                    indexRequest.source(ImmutableMap.of(MASTER_KEY, masterKey, CREATE_TIME_FIELD, Instant.now().toEpochMilli()));
+                    indexRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                    indexRequest.opType(DocWriteRequest.OpType.CREATE);
+                    pluginClient.index(indexRequest, ActionListener.wrap(indexResponse -> {
+                        log.info("ML configuration initialized successfully");
                         // as this method is not being used for multi-tenancy use case, we are setting
                         // tenant id null by default
                         encryptor.setMasterKey(null, masterKey);
                         mlConfigInited = true;
-                        log.info("ML configuration already initialized, no action needed");
-                    }
-                }, e -> { log.debug("Failed to get ML encryption master key", e); }));
-            }
+                    }, e -> { log.debug("Failed to save ML encryption master key", e); }));
+                } else {
+                    final String masterKey = (String) getResponse.getSourceAsMap().get(MASTER_KEY);
+                    // as this method is not being used for multi-tenancy use case, we are setting
+                    // tenant id null by default
+                    encryptor.setMasterKey(null, masterKey);
+                    mlConfigInited = true;
+                    log.info("ML configuration already initialized, no action needed");
+                }
+            }, e -> { log.debug("Failed to get ML encryption master key", e); }));
         }, e -> { log.debug("Failed to init ML config index", e); }));
     }
 
@@ -588,40 +601,38 @@ public class MLSyncUpCron implements Runnable {
             .filter(new RangeQueryBuilder(MLTask.LAST_UPDATE_TIME_FIELD).lt(olderThan));
         SearchRequest searchRequest = new SearchRequest(ML_TASK_INDEX)
             .source(new SearchSourceBuilder().query(query).size(100).fetchSource(false).seqNoAndPrimaryTerm(true));
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            client.search(searchRequest, ActionListener.runBefore(ActionListener.wrap(response -> {
-                for (SearchHit hit : response.getHits().getHits()) {
-                    String taskId = hit.getId();
-                    if (liveDeployTaskIds.contains(taskId)) {
-                        continue;
-                    }
-                    log.warn("Marking orphaned deploy model task {} as FAILED", taskId);
-                    UpdateRequest updateRequest = new UpdateRequest(ML_TASK_INDEX, taskId)
-                        .doc(
-                            ImmutableMap
-                                .of(
-                                    MLTask.STATE_FIELD,
-                                    MLTaskState.FAILED.name(),
-                                    MLTask.ERROR_FIELD,
-                                    ORPHANED_DEPLOY_TASK_ERROR,
-                                    MLTask.LAST_UPDATE_TIME_FIELD,
-                                    Instant.now().toEpochMilli()
-                                )
-                        );
-                    if (hit.getSeqNo() >= 0 && hit.getPrimaryTerm() > 0) {
-                        // only if the task is unchanged since the search: it may have just completed
-                        updateRequest.setIfSeqNo(hit.getSeqNo()).setIfPrimaryTerm(hit.getPrimaryTerm());
-                    }
-                    client.update(updateRequest, ActionListener.wrap(r -> {}, e -> {
-                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
-                            log.debug("Deploy model task {} changed since it was found orphaned, leaving it", taskId);
-                        } else {
-                            log.warn("Failed to mark orphaned deploy model task {} as FAILED", taskId, e);
-                        }
-                    }));
+        pluginClient.search(searchRequest, ActionListener.wrap(response -> {
+            for (SearchHit hit : response.getHits().getHits()) {
+                String taskId = hit.getId();
+                if (liveDeployTaskIds.contains(taskId)) {
+                    continue;
                 }
-            }, e -> log.debug("Failed to search for orphaned deploy model tasks", e)), context::restore));
-        }
+                log.warn("Marking orphaned deploy model task {} as FAILED", taskId);
+                UpdateRequest updateRequest = new UpdateRequest(ML_TASK_INDEX, taskId)
+                    .doc(
+                        ImmutableMap
+                            .of(
+                                MLTask.STATE_FIELD,
+                                MLTaskState.FAILED.name(),
+                                MLTask.ERROR_FIELD,
+                                ORPHANED_DEPLOY_TASK_ERROR,
+                                MLTask.LAST_UPDATE_TIME_FIELD,
+                                Instant.now().toEpochMilli()
+                            )
+                    );
+                if (hit.getSeqNo() >= 0 && hit.getPrimaryTerm() > 0) {
+                    // only if the task is unchanged since the search: it may have just completed
+                    updateRequest.setIfSeqNo(hit.getSeqNo()).setIfPrimaryTerm(hit.getPrimaryTerm());
+                }
+                pluginClient.update(updateRequest, ActionListener.wrap(r -> {}, e -> {
+                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                        log.debug("Deploy model task {} changed since it was found orphaned, leaving it", taskId);
+                    } else {
+                        log.warn("Failed to mark orphaned deploy model task {} as FAILED", taskId, e);
+                    }
+                }));
+            }
+        }, e -> log.debug("Failed to search for orphaned deploy model tasks", e)));
     }
 
     private void bulkUpdateModelState(

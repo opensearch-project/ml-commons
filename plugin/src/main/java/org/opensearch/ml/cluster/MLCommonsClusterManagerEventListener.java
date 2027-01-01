@@ -20,6 +20,7 @@ import org.opensearch.ml.autoredeploy.MLModelAutoReDeployer;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.engine.encryptor.Encryptor;
 import org.opensearch.ml.engine.indices.MLIndicesHandler;
+import org.opensearch.ml.plugin.PluginClient;
 import org.opensearch.remote.metadata.client.SdkClient;
 import org.opensearch.threadpool.Scheduler;
 import org.opensearch.threadpool.ThreadPool;
@@ -32,6 +33,7 @@ public class MLCommonsClusterManagerEventListener implements LocalNodeClusterMan
 
     private final ClusterService clusterService;
     private Client client;
+    private final PluginClient pluginClient;
     private final SdkClient sdkClient;
 
     private ThreadPool threadPool;
@@ -45,9 +47,25 @@ public class MLCommonsClusterManagerEventListener implements LocalNodeClusterMan
     private final MLModelAutoReDeployer mlModelAutoReDeployer;
     private final MLFeatureEnabledSetting mlFeatureEnabledSetting;
 
+    /**
+     * Creates the listener that starts and stops the sync up job on the elected cluster manager.
+     *
+     * @param clusterService the cluster service
+     * @param client the node client
+     * @param pluginClient the client that runs actions as the plugin subject, for the sync up job's system index work
+     * @param sdkClient the SdkClient of the node
+     * @param settings the node settings
+     * @param threadPool the thread pool that runs the sync up job
+     * @param nodeHelper finds the ML nodes
+     * @param mlIndicesHandler creates the ML system indices
+     * @param encryptor holds the encryption master key
+     * @param modelAutoReDeployer redeploys models after a node change
+     * @param mlFeatureEnabledSetting the ML feature settings
+     */
     public MLCommonsClusterManagerEventListener(
         ClusterService clusterService,
         Client client,
+        PluginClient pluginClient,
         SdkClient sdkClient,
         Settings settings,
         ThreadPool threadPool,
@@ -59,6 +77,7 @@ public class MLCommonsClusterManagerEventListener implements LocalNodeClusterMan
     ) {
         this.clusterService = clusterService;
         this.client = client;
+        this.pluginClient = pluginClient;
         this.sdkClient = sdkClient;
         this.threadPool = threadPool;
         this.clusterService.addListener(this);
@@ -129,6 +148,7 @@ public class MLCommonsClusterManagerEventListener implements LocalNodeClusterMan
             log.info("Starting ML sync up job...");
             MLSyncUpCron syncUpCron = new MLSyncUpCron(
                 client,
+                pluginClient,
                 sdkClient,
                 clusterService,
                 nodeHelper,

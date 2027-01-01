@@ -66,6 +66,7 @@ import org.opensearch.ml.common.MLModel;
 import org.opensearch.ml.common.MLTask;
 import org.opensearch.ml.common.MLTaskState;
 import org.opensearch.ml.common.MLTaskType;
+import org.opensearch.ml.common.PluginSdkClient;
 import org.opensearch.ml.common.connector.BatchJobStatusMapping;
 import org.opensearch.ml.common.connector.Connector;
 import org.opensearch.ml.common.connector.ConnectorAction;
@@ -116,6 +117,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
 
     Client client;
     SdkClient sdkClient;
+    PluginSdkClient pluginSdkClient;
     NamedXContentRegistry xContentRegistry;
 
     ClusterService clusterService;
@@ -141,12 +143,34 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
 
     // private Map<String, String> decryptedCredential;
 
+    /**
+     * Creates the action that gets an ML task and, for a batch job, refreshes its remote status.
+     *
+     * @param transportService the transport service
+     * @param actionFilters the action filters
+     * @param client the node client
+     * @param sdkClient the SdkClient that runs as the caller
+     * @param pluginSdkClient the SdkClient that reads the ML task index as the plugin subject
+     * @param xContentRegistry the registry that parses tasks
+     * @param clusterService the cluster service
+     * @param scriptService renders connector request bodies
+     * @param connectorAccessControlHelper checks access to the batch job's connector
+     * @param modelAccessControlHelper checks access to the batch job's model
+     * @param encryptor decrypts connector credentials
+     * @param mlTaskManager updates the task with the remote job status
+     * @param mlModelManager reads the batch job's model
+     * @param mlFeatureEnabledSetting the ML feature settings
+     * @param settings the node settings
+     * @param mlEngine runs the remote connector
+     * @param authorizationProviderFactory builds connector authorization
+     */
     @Inject
     public GetTaskTransportAction(
         TransportService transportService,
         ActionFilters actionFilters,
         Client client,
         SdkClient sdkClient,
+        PluginSdkClient pluginSdkClient,
         NamedXContentRegistry xContentRegistry,
         ClusterService clusterService,
         ScriptService scriptService,
@@ -163,6 +187,7 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
         super(MLTaskGetAction.NAME, transportService, actionFilters, MLTaskGetRequest::new);
         this.client = client;
         this.sdkClient = sdkClient;
+        this.pluginSdkClient = pluginSdkClient;
         this.xContentRegistry = xContentRegistry;
         this.clusterService = clusterService;
         this.scriptService = scriptService;
@@ -245,9 +270,8 @@ public class GetTaskTransportAction extends HandledTransportAction<ActionRequest
             .fetchSourceContext(fetchSourceContext)
             .build();
 
-        try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            sdkClient.getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
-                context.restore();
+        try {
+            pluginSdkClient.get().getDataObjectAsync(getDataObjectRequest).whenComplete((r, throwable) -> {
                 handleAsyncResponse(r, throwable, taskId, isUserInitiatedGetTaskRequest, tenantId, actionListener);
             });
         } catch (Exception e) {

@@ -260,6 +260,7 @@ integTest {
         filter {
             excludeTestsMatching "org.opensearch.ml.rest.SecureMLRestIT"
             excludeTestsMatching "org.opensearch.ml.rest.SecureMLRAGSearchProcessorIT"
+            excludeTestsMatching "org.opensearch.ml.rest.SecureMLSystemIndexAccessIT"
             excludeTestsMatching "org.opensearch.ml.rest.MLModelGroupRestIT"
         }
     }
