@@ -27,6 +27,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.cluster.node.DiscoveryNodeRole.CLUSTER_MANAGER_ROLE;
+import static org.opensearch.ml.common.CommonValue.ML_MODEL_GROUP_INDEX;
 import static org.opensearch.ml.common.MLTask.FUNCTION_NAME_FIELD;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_BATCH_INGESTION_BULK_SIZE;
 import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_CONNECTOR_RESTRICTED_IP_PATTERNS;
@@ -393,6 +394,106 @@ public class MLModelManagerTests extends OpenSearchTestCase {
             updateActionListener.onResponse(null);
             return null;
         }).when(client).update(any(UpdateRequest.class), isA(ActionListener.class));
+    }
+
+    @Test
+    public void testRollBackModelGroup_LatestVersionUnchanged_DecrementsWithSeqNoCheck() {
+        mockModelGroupGet(4, 7L, 2L);
+        mockModelGroupUpdate(null);
+
+        modelManager.rollBackModelGroup("group1", false, 4, 3);
+
+        ArgumentCaptor<UpdateRequest> captor = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(captor.capture(), any());
+        assertEquals(3, captor.getValue().doc().sourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD));
+        assertEquals(7L, captor.getValue().ifSeqNo());
+        assertEquals(2L, captor.getValue().ifPrimaryTerm());
+    }
+
+    @Test
+    public void testRollBackModelGroup_LatestVersionMoved_LeavesGroupAlone() {
+        // Another registration took version 5 after the failed one took 4
+        mockModelGroupGet(5, 7L, 2L);
+
+        modelManager.rollBackModelGroup("group1", false, 4, 3);
+
+        verify(client, never()).update(any(UpdateRequest.class), any());
+    }
+
+    @Test
+    public void testRollBackModelGroup_Conflict_RereadsAndStopsWhenMoved() {
+        // The first read still shows the failed version, but a registration bumps it before the write
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(modelGroupGetResponse(4, 7L, 2L));
+            return null;
+        }).doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(modelGroupGetResponse(5, 8L, 2L));
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+        mockModelGroupUpdate(new VersionConflictEngineException(new ShardId(ML_MODEL_GROUP_INDEX, "_na_", 0), "group1", "conflict"));
+
+        modelManager.rollBackModelGroup("group1", false, 4, 3);
+
+        verify(client, times(2)).get(any(GetRequest.class), any());
+        verify(client, times(1)).update(any(UpdateRequest.class), any());
+    }
+
+    @Test
+    public void testRollBackModelGroup_Conflict_StopsAfterLastAttempt() {
+        mockModelGroupGet(4, 7L, 2L);
+        mockModelGroupUpdate(new VersionConflictEngineException(new ShardId(ML_MODEL_GROUP_INDEX, "_na_", 0), "group1", "conflict"));
+
+        modelManager.rollBackModelGroup("group1", false, 4, 3);
+
+        verify(client, times(3)).update(any(UpdateRequest.class), any());
+    }
+
+    @Test
+    public void testRollBackModelGroup_CreatedGroup_DeletesWithSeqNoCheck() {
+        mockModelGroupGet(1, 7L, 2L);
+        doAnswer(invocation -> null).when(client).delete(any(DeleteRequest.class), any());
+
+        modelManager.rollBackModelGroup("group1", true, 1, 3);
+
+        ArgumentCaptor<DeleteRequest> captor = ArgumentCaptor.forClass(DeleteRequest.class);
+        verify(client).delete(captor.capture(), any());
+        assertEquals(7L, captor.getValue().ifSeqNo());
+        assertEquals(2L, captor.getValue().ifPrimaryTerm());
+    }
+
+    @Test
+    public void testRollBackModelGroup_CreatedGroupUsedByAnotherRegistration_IsKept() {
+        mockModelGroupGet(2, 7L, 2L);
+
+        modelManager.rollBackModelGroup("group1", true, 1, 3);
+
+        verify(client, never()).delete(any(DeleteRequest.class), any());
+        verify(client, never()).delete(any(DeleteRequest.class));
+    }
+
+    private void mockModelGroupGet(int latestVersion, long seqNo, long primaryTerm) {
+        doAnswer(invocation -> {
+            ActionListener<GetResponse> listener = invocation.getArgument(1);
+            listener.onResponse(modelGroupGetResponse(latestVersion, seqNo, primaryTerm));
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+    }
+
+    private GetResponse modelGroupGetResponse(int latestVersion, long seqNo, long primaryTerm) {
+        BytesReference source = new BytesArray("{\"name\":\"group\",\"latest_version\":" + latestVersion + "}");
+        return new GetResponse(new GetResult(ML_MODEL_GROUP_INDEX, "group1", seqNo, primaryTerm, 1L, true, source, null, null));
+    }
+
+    private void mockModelGroupUpdate(Exception failure) {
+        doAnswer(invocation -> {
+            ActionListener<UpdateResponse> listener = invocation.getArgument(1);
+            if (failure != null) {
+                listener.onFailure(failure);
+            }
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
     }
 
     @Test
