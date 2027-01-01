@@ -24,7 +24,7 @@ import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.opensearch.OpenSearchException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
@@ -101,7 +101,7 @@ public class RestMLMcpToolsUpdateActionTests extends OpenSearchTestCase {
     }
 
     public void test_doExecute_featureFlagDisabled() throws IOException {
-        exceptionRule.expect(OpenSearchException.class);
+        exceptionRule.expect(OpenSearchStatusException.class);
         exceptionRule
             .expectMessage("The MCP server is not enabled. To enable, please update the setting plugins.ml_commons.mcp_server_enabled");
         when(mlFeatureEnabledSetting.isMcpServerEnabled()).thenReturn(false);

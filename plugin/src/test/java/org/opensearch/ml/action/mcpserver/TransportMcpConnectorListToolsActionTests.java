@@ -159,6 +159,7 @@ public class TransportMcpConnectorListToolsActionTests extends OpenSearchTestCas
         Exception e = captor.getValue();
         assertTrue(e instanceof OpenSearchException);
         assertEquals(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE, e.getMessage());
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchException) e).status());
     }
 
     @Test

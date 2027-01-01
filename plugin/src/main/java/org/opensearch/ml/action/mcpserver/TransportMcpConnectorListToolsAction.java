@@ -14,7 +14,6 @@ import static org.opensearch.ml.engine.algorithms.agent.AgentUtils.getMCPToolSpe
 import java.util.List;
 import java.util.Map;
 
-import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionFilters;
@@ -68,7 +67,7 @@ public class TransportMcpConnectorListToolsAction extends HandledTransportAction
     @Override
     protected void doExecute(Task task, ActionRequest request, ActionListener<MLMcpConnectorListToolsResponse> listener) {
         if (!mlFeatureEnabledSetting.isMcpConnectorEnabled()) {
-            listener.onFailure(new OpenSearchException(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE));
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_MCP_CONNECTOR_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
         MLMcpConnectorListToolsRequest listRequest = MLMcpConnectorListToolsRequest.fromActionRequest(request);
