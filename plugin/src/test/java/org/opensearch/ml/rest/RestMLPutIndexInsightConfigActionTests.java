@@ -23,10 +23,12 @@ import org.junit.rules.ExpectedException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigPutAction;
@@ -112,10 +114,11 @@ public class RestMLPutIndexInsightConfigActionTests extends OpenSearchTestCase {
     public void testPutIndexInsightConfigRequestWithoutEnableAgentFramework() throws Exception {
         RestRequest request = getRestRequest();
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
-        IllegalStateException e = assertThrows(
-            IllegalStateException.class,
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
             () -> restMLPutIndexInsightConfigAction.handleRequest(request, channel, client)
         );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
         assertEquals(e.getMessage(), AGENT_FRAMEWORK_DISABLED_ERR_MSG);
     }
 

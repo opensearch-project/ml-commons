@@ -18,10 +18,12 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.delete.DeleteResponse;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agent.MLAgentDeleteAction;
@@ -103,7 +105,11 @@ public class RestMLDeleteAgentActionTests extends OpenSearchTestCase {
         RestRequest request = getRestRequest();
 
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
-        assertThrows(IllegalStateException.class, () -> restMLDeleteAgentAction.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLDeleteAgentAction.handleRequest(request, channel, client)
+        );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     private RestRequest getRestRequest() {

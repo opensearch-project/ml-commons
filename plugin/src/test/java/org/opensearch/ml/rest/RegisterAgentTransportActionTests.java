@@ -36,7 +36,9 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.ml.common.MLAgentType;
@@ -171,6 +173,7 @@ public class RegisterAgentTransportActionTests extends OpenSearchTestCase {
         NodeClient client = mock(NodeClient.class);
         RestChannel channel = mock(RestChannel.class);
 
-        assertThrows(IllegalStateException.class, () -> action.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(OpenSearchStatusException.class, () -> action.handleRequest(request, channel, client));
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 }

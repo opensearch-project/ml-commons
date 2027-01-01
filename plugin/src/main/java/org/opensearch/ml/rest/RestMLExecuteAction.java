@@ -130,7 +130,7 @@ public class RestMLExecuteAction extends BaseRestHandler {
         Input input = null;
         if (uri.startsWith(ML_BASE_URI + "/agents/")) {
             if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-                throw new IllegalStateException(AGENT_FRAMEWORK_DISABLED_ERR_MSG);
+                throw new OpenSearchStatusException(AGENT_FRAMEWORK_DISABLED_ERR_MSG, RestStatus.FORBIDDEN);
             }
             String tenantId = getTenantID(mlFeatureEnabledSetting.isMultiTenancyEnabled(), request);
             String agentId = request.param(PARAMETER_AGENT_ID);
@@ -139,7 +139,7 @@ public class RestMLExecuteAction extends BaseRestHandler {
             String requestBodyJson = request.contentOrSourceParam().v2().utf8ToString();
             if (AGUIInputConverter.isAGUIInput(requestBodyJson)) {
                 if (!mlFeatureEnabledSetting.isAGUIEnabled()) {
-                    throw new IllegalStateException(ML_COMMONS_AG_UI_DISABLED_MESSAGE);
+                    throw new OpenSearchStatusException(ML_COMMONS_AG_UI_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
                 }
                 throw new IllegalArgumentException(
                     "AG-UI agents require streaming execution. "
@@ -191,7 +191,7 @@ public class RestMLExecuteAction extends BaseRestHandler {
             putMcpRequestHeaders(request, client);
         } else if (uri.startsWith(ML_BASE_URI + "/tools/")) {
             if (!mlFeatureEnabledSetting.isToolExecuteEnabled()) {
-                throw new IllegalStateException(ML_COMMONS_EXECUTE_TOOL_DISABLED_MESSAGE);
+                throw new OpenSearchStatusException(ML_COMMONS_EXECUTE_TOOL_DISABLED_MESSAGE, RestStatus.FORBIDDEN);
             }
             String toolName = request.param(PARAMETER_TOOL_NAME);
             functionName = FunctionName.TOOL;

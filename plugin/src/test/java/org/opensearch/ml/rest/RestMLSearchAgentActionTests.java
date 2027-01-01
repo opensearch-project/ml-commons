@@ -25,6 +25,7 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchResponseSections;
 import org.opensearch.action.search.ShardSearchFailure;
@@ -155,7 +156,12 @@ public class RestMLSearchAgentActionTests extends OpenSearchTestCase {
         RestRequest request = getSearchAllRestRequest();
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
 
-        assertThrows(IllegalStateException.class, () -> restMLSearchAgentAction.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLSearchAgentAction.handleRequest(request, channel, client)
+        );
+
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     public void testPrepareRequest_timeout() throws Exception {

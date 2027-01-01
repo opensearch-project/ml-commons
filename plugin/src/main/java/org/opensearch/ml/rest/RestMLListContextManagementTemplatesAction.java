@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 
+import org.opensearch.OpenSearchStatusException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.contextmanagement.MLListContextManagementTemplatesAction;
 import org.opensearch.ml.common.transport.contextmanagement.MLListContextManagementTemplatesRequest;
@@ -59,7 +61,7 @@ public class RestMLListContextManagementTemplatesAction extends BaseRestHandler 
     @VisibleForTesting
     MLListContextManagementTemplatesRequest getRequest(RestRequest request) throws IOException {
         if (!mlFeatureEnabledSetting.isAgentFrameworkEnabled()) {
-            throw new IllegalStateException("Agent framework is disabled");
+            throw new OpenSearchStatusException("Agent framework is disabled", RestStatus.FORBIDDEN);
         }
 
         int from = request.paramAsInt("from", 0);

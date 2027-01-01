@@ -34,6 +34,7 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentType;
@@ -234,14 +235,22 @@ public class RestMLExecuteActionTests extends OpenSearchTestCase {
         RestRequest request = getExecuteAgentRestRequest();
 
         when(mlFeatureEnabledSetting.isAgentFrameworkEnabled()).thenReturn(false);
-        assertThrows(IllegalStateException.class, () -> restMLExecuteAction.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLExecuteAction.handleRequest(request, channel, client)
+        );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     public void testPrepareRequestToolExecute_disabled() {
         RestRequest request = getExecuteToolRestRequest();
 
         when(mlFeatureEnabledSetting.isToolExecuteEnabled()).thenReturn(false);
-        assertThrows(IllegalStateException.class, () -> restMLExecuteAction.handleRequest(request, channel, client));
+        OpenSearchStatusException e = assertThrows(
+            OpenSearchStatusException.class,
+            () -> restMLExecuteAction.handleRequest(request, channel, client)
+        );
+        assertEquals(RestStatus.FORBIDDEN, e.status());
     }
 
     public void testPrepareRequestAgentWithStandardizedInput_disabled() {
