@@ -121,6 +121,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexNotFoundException;
+import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.reindex.DeleteByQueryAction;
 import org.opensearch.index.reindex.DeleteByQueryRequest;
@@ -1285,34 +1286,78 @@ public class MLModelManager {
     }
 
     private void deleteOrUpdateModelGroup(String modelGroupID, Boolean doesVersionCreateModelGroup, String modelVersion) {
-        // This checks if model group is created when registering the version. If yes,
-        // model group is deleted since the version registration
-        // had failed. Else model group latest version is decremented by 1
-        if (Boolean.TRUE.equals(doesVersionCreateModelGroup)) {
-            DeleteRequest deleteModelGroupRequest = new DeleteRequest();
-            deleteModelGroupRequest.index(ML_MODEL_GROUP_INDEX).id(modelGroupID).setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
-            client.delete(deleteModelGroupRequest);
-        } else {
-            updateLatestVersionInModelGroup(
-                modelGroupID,
-                Integer.parseInt(modelVersion) - 1,
-                ActionListener
-                    .wrap(r -> log.debug("model group updated, response {}", r), e -> log.error("Failed to update model group", e))
-            );
-        }
+        rollBackModelGroup(modelGroupID, Boolean.TRUE.equals(doesVersionCreateModelGroup), Integer.parseInt(modelVersion), 3);
     }
 
-    private void updateLatestVersionInModelGroup(String modelGroupID, Integer latestVersion, ActionListener<UpdateResponse> listener) {
-        Map<String, Object> updatedFields = new HashMap<>();
-        updatedFields.put(MLModelGroup.LATEST_VERSION_FIELD, latestVersion);
-        updatedFields.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
-        UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_GROUP_INDEX, modelGroupID);
-        updateRequest.doc(updatedFields);
-        updateRequest.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+    /**
+     * Undoes a failed registration's change to its model group: deletes the group when the registration created it, and
+     * otherwise moves latest_version back by one. Both only happen while latest_version is still the failed version, and
+     * the write is gated on the seq_no and primary term that were read, so a registration that moved latest_version on in
+     * the meantime, or attached to a new group, isn't undone. In that case the failed version is left as a gap, which is
+     * harmless, whereas handing it out again could give two models the same version.
+     */
+    @VisibleForTesting
+    void rollBackModelGroup(String modelGroupId, boolean deleteGroup, int failedVersion, int attemptsLeft) {
         try (ThreadContext.StoredContext context = client.threadPool().getThreadContext().stashContext()) {
-            client.update(updateRequest, ActionListener.runBefore(listener, context::restore));
+            client.get(new GetRequest(ML_MODEL_GROUP_INDEX, modelGroupId), ActionListener.runBefore(ActionListener.wrap(getResponse -> {
+                if (getResponse == null || !getResponse.isExists()) {
+                    return;
+                }
+                Object latestVersion = getResponse.getSourceAsMap().get(MLModelGroup.LATEST_VERSION_FIELD);
+                if (latestVersion == null || !String.valueOf(failedVersion).equals(latestVersion.toString())) {
+                    log.debug("Not rolling back model group {}: latest_version has moved past {}", modelGroupId, failedVersion);
+                    return;
+                }
+                ActionListener<Object> writeListener = ActionListener
+                    .wrap(r -> log.debug("Rolled back model group {}", modelGroupId), e -> {
+                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException && attemptsLeft > 1) {
+                            // Another write changed the group since it was read; check latest_version again
+                            rollBackModelGroup(modelGroupId, deleteGroup, failedVersion, attemptsLeft - 1);
+                        } else {
+                            log.error("Failed to roll back model group {}", modelGroupId, e);
+                        }
+                    });
+                if (deleteGroup) {
+                    DeleteRequest deleteRequest = new DeleteRequest(ML_MODEL_GROUP_INDEX, modelGroupId)
+                        .setIfSeqNo(getResponse.getSeqNo())
+                        .setIfPrimaryTerm(getResponse.getPrimaryTerm())
+                        .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                    // runBefore has already restored the caller's context, so stash again for the system index write
+                    try (ThreadContext.StoredContext writeContext = client.threadPool().getThreadContext().stashContext()) {
+                        client
+                            .delete(
+                                deleteRequest,
+                                ActionListener
+                                    .runBefore(
+                                        ActionListener.wrap(writeListener::onResponse, writeListener::onFailure),
+                                        writeContext::restore
+                                    )
+                            );
+                    }
+                } else {
+                    Map<String, Object> updatedFields = new HashMap<>();
+                    updatedFields.put(MLModelGroup.LATEST_VERSION_FIELD, failedVersion - 1);
+                    updatedFields.put(MLModelGroup.LAST_UPDATED_TIME_FIELD, Instant.now().toEpochMilli());
+                    UpdateRequest updateRequest = new UpdateRequest(ML_MODEL_GROUP_INDEX, modelGroupId)
+                        .doc(updatedFields)
+                        .setIfSeqNo(getResponse.getSeqNo())
+                        .setIfPrimaryTerm(getResponse.getPrimaryTerm())
+                        .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+                    try (ThreadContext.StoredContext writeContext = client.threadPool().getThreadContext().stashContext()) {
+                        client
+                            .update(
+                                updateRequest,
+                                ActionListener
+                                    .runBefore(
+                                        ActionListener.wrap(writeListener::onResponse, writeListener::onFailure),
+                                        writeContext::restore
+                                    )
+                            );
+                    }
+                }
+            }, e -> log.error("Failed to get model group {} to roll back", modelGroupId, e)), context::restore));
         } catch (Exception e) {
-            listener.onFailure(e);
+            log.error("Failed to roll back model group {}", modelGroupId, e);
         }
     }
 
