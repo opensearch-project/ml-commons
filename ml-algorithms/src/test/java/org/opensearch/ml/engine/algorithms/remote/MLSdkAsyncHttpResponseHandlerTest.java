@@ -15,6 +15,7 @@ import static org.opensearch.ml.common.connector.ConnectorAction.ActionType.PRED
 import static org.opensearch.ml.engine.algorithms.remote.MLSdkAsyncHttpResponseHandler.AMZ_ERROR_HEADER;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -462,5 +463,91 @@ public class MLSdkAsyncHttpResponseHandlerTest {
             "The embedding should be a non-empty List containing Float values.",
             exceptionCaptor.getValue().getMessage()
         );
+    }
+
+    @Test
+    public void test_errorBody_isRelayedWithoutTheCredentialOrTheBearerToken() {
+        HttpConnector secretConnector = HttpConnector
+            .builder()
+            .name("test connector")
+            .version("1")
+            .protocol("http")
+            .actions(connector.getActions())
+            .credential(Map.of("api_key", "plain-api-key-value-1234"))
+            .build();
+        secretConnector
+            .decrypt(PREDICT.name(), (values, tenantId, listener) -> listener.onResponse(values), null, ActionListener.wrap(ok -> {}, e -> {
+                throw new AssertionError(e);
+            }));
+        MLSdkAsyncHttpResponseHandler handler = new MLSdkAsyncHttpResponseHandler(
+            executionContext,
+            actionListener,
+            parameters,
+            secretConnector,
+            scriptService,
+            null,
+            action,
+            Map.of("Authorization", "Bearer bearer-token-value-5678", "Content-Type", "application/json")
+        );
+        SdkHttpFullResponse response = mock(SdkHttpFullResponse.class);
+        when(response.statusCode()).thenReturn(401);
+        handler.onHeaders(response);
+
+        handler
+            .onStream(
+                publisherOf(
+                    "{\"error\":\"invalid key plain-api-key-value-1234 / token bearer-token-value-5678"
+                        + " (Bearer bearer-token-value-5678) for application/json\"}"
+                )
+            );
+
+        ArgumentCaptor<OpenSearchStatusException> captor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(RestStatus.UNAUTHORIZED, captor.getValue().status());
+        assertEquals(
+            REMOTE_SERVICE_ERROR + "{\"error\":\"invalid key [REDACTED] / token [REDACTED] ([REDACTED]) for application/json\"}",
+            captor.getValue().getMessage()
+        );
+    }
+
+    @Test
+    public void test_errorBody_isCutAt4096Characters() {
+        SdkHttpFullResponse response = mock(SdkHttpFullResponse.class);
+        when(response.statusCode()).thenReturn(500);
+        mlSdkAsyncHttpResponseHandler.onHeaders(response);
+
+        mlSdkAsyncHttpResponseHandler.onStream(publisherOf("x".repeat(5000)));
+
+        ArgumentCaptor<OpenSearchStatusException> captor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals(REMOTE_SERVICE_ERROR + "x".repeat(4096) + "... [904 more characters not relayed]", captor.getValue().getMessage());
+    }
+
+    @Test
+    public void test_onError_messageIsRelayedWithoutTheBearerToken() {
+        MLSdkAsyncHttpResponseHandler handler = new MLSdkAsyncHttpResponseHandler(
+            executionContext,
+            actionListener,
+            parameters,
+            connector,
+            scriptService,
+            null,
+            action,
+            Map.of("authorization", "Bearer bearer-token-value-5678")
+        );
+
+        handler.onError(new RuntimeException("rejected Bearer bearer-token-value-5678"));
+
+        ArgumentCaptor<OpenSearchStatusException> captor = ArgumentCaptor.forClass(OpenSearchStatusException.class);
+        verify(actionListener).onFailure(captor.capture());
+        assertEquals("Error communicating with remote model: rejected [REDACTED]", captor.getValue().getMessage());
+    }
+
+    private static Publisher<ByteBuffer> publisherOf(String body) {
+        return s -> {
+            s.onSubscribe(mock(Subscription.class));
+            s.onNext(ByteBuffer.wrap(body.getBytes(StandardCharsets.UTF_8)));
+            s.onComplete();
+        };
     }
 }

@@ -213,7 +213,8 @@ public class HttpJsonConnectorExecutor extends AbstractConnectorExecutor {
                         connector,
                         scriptService,
                         mlGuard,
-                        action
+                        action,
+                        headers
                     )
                 )
                 .build();

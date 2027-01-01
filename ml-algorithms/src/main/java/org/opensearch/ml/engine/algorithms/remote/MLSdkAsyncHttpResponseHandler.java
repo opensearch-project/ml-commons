@@ -63,6 +63,9 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
     // used to cache exceptions before the invocation of response()
     private AtomicReference<Exception> exceptionHolder = new AtomicReference<>();
 
+    // Keeps the request's secrets out of the error text and headers relayed to the caller or the log.
+    private final RemoteErrorRedactor redactor;
+
     public MLSdkAsyncHttpResponseHandler(
         ExecutionContext executionContext,
         ActionListener<Tuple<Integer, ModelTensors>> actionListener,
@@ -72,7 +75,22 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
         MLGuard mlGuard,
         String action
     ) {
+        this(executionContext, actionListener, parameters, connector, scriptService, mlGuard, action, null);
+    }
+
+    /** @param requestHeaders the headers the request was sent with, so a token they carry is redacted from the response */
+    public MLSdkAsyncHttpResponseHandler(
+        ExecutionContext executionContext,
+        ActionListener<Tuple<Integer, ModelTensors>> actionListener,
+        Map<String, String> parameters,
+        Connector connector,
+        ScriptService scriptService,
+        MLGuard mlGuard,
+        String action,
+        Map<String, String> requestHeaders
+    ) {
         this.executionContext = executionContext;
+        this.redactor = RemoteErrorRedactor.of(connector, requestHeaders);
         this.actionListener = actionListener;
         this.parameters = parameters;
         this.connector = connector;
@@ -84,10 +102,15 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
     @Override
     public void onHeaders(SdkHttpResponse response) {
         SdkHttpFullResponse sdkResponse = (SdkHttpFullResponse) response;
-        log.debug("received response headers: " + sdkResponse.headers());
+        log.debug("received response headers: {}", redactor.redact(String.valueOf(sdkResponse.headers())));
         this.statusCode = sdkResponse.statusCode();
         if (statusCode < HttpStatus.SC_OK || statusCode > HttpStatus.SC_MULTIPLE_CHOICES) {
-            log.error("Received error from remote service with status code {}, response headers: {}", statusCode, sdkResponse.headers());
+            log
+                .error(
+                    "Received error from remote service with status code {}, response headers: {}",
+                    statusCode,
+                    redactor.redact(String.valueOf(sdkResponse.headers()))
+                );
             handleThrottlingInHeader(sdkResponse);
             // add more handling here for other exceptions in headers
         }
@@ -100,7 +123,13 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
 
     @Override
     public void onError(Throwable error) {
-        log.error("Received error from remote service: {}", error.getMessage(), error);
+        String message = redactor.redact(error.getMessage());
+        if (message == null || message.equals(error.getMessage())) {
+            log.error("Received error from remote service: {}", message, error);
+        } else {
+            // The stack trace would repeat the unredacted message.
+            log.error("Received error from remote service: {} ({})", message, error.getClass().getName());
+        }
         RestStatus status;
         if (statusCode == null) {
             if (error.getMessage() != null
@@ -112,7 +141,7 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
         } else {
             status = RestStatus.fromCode(statusCode);
         }
-        String errorMessage = "Error communicating with remote model: " + error.getMessage();
+        String errorMessage = "Error communicating with remote model: " + message;
         actionListener.onFailure(new OpenSearchStatusException(errorMessage, status));
     }
 
@@ -166,7 +195,7 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
             log
                 .error(
                     "Error on receiving response body from remote: {}",
-                    t instanceof NullPointerException ? "NullPointerException" : t.getMessage(),
+                    t instanceof NullPointerException ? "NullPointerException" : redactor.redact(t.getMessage()),
                     t
                 );
             response();
@@ -180,9 +209,12 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
 
     private void response() {
         String body = responseBody.toString();
-        log.debug("Received response from remote service: {}", body);
+        if (log.isDebugEnabled()) {
+            log.debug("Received response from remote service: {}", redactor.redact(body));
+        }
         if (exceptionHolder.get() != null) {
-            log.error("Remote server returned exception with status code: {} and body: {}", statusCode, body);
+            // What the caller and the log get to see of an error body: without the request's secrets, and cut short.
+            log.error("Remote server returned exception with status code: {} and body: {}", statusCode, redactor.relay(body));
             actionListener.onFailure(exceptionHolder.get());
             return;
         }
@@ -192,7 +224,7 @@ public class MLSdkAsyncHttpResponseHandler implements SdkAsyncHttpResponseHandle
             RestStatus status = (statusCode != null) ? RestStatus.fromCode(statusCode) : RestStatus.INTERNAL_SERVER_ERROR;
             String errorMsg = Strings.isBlank(body)
                 ? String.format("Remote service returned error status %d with empty body", statusCode)
-                : REMOTE_SERVICE_ERROR + body;
+                : REMOTE_SERVICE_ERROR + redactor.relay(body);
 
             log.error("Remote service returned error: {} with status: {}", errorMsg, status);
             actionListener.onFailure(new OpenSearchStatusException(errorMsg, status));
