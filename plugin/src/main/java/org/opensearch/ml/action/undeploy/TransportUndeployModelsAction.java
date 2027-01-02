@@ -167,6 +167,17 @@ public class TransportUndeployModelsAction extends HandledTransportAction<Action
                             .filter(modelId -> !hiddenModelIds.contains(modelId))
                             .toArray(String[]::new);
 
+                        // An empty list tells the nodes to undeploy every model, so stop here when all are hidden.
+                        if (modelsIDsToUndeploy.length == 0) {
+                            listener
+                                .onFailure(
+                                    new OpenSearchStatusException(
+                                        "User doesn't have privilege to perform this operation on these models",
+                                        RestStatus.FORBIDDEN
+                                    )
+                                );
+                            return;
+                        }
                         undeployModels(targetNodeIds, modelsIDsToUndeploy, tenantId, listener);
                     } else {
                         undeployModels(targetNodeIds, modelIds, tenantId, listener);
