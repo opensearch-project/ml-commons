@@ -8,6 +8,7 @@ package org.opensearch.ml.common.transport.memorycontainer;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.opensearch.core.xcontent.ToXContent.EMPTY_PARAMS;
 
@@ -623,5 +624,16 @@ public class MLCreateMemoryContainerInputTests {
         StreamInput in = out.bytes().streamInput();
         in.setVersion(org.opensearch.ml.common.CommonValue.VERSION_3_9_0);
         assertEquals("session-memory", new MLCreateMemoryContainerInput(in).getMemoryContainerId());
+    }
+
+    @Test
+    public void testBlankNameIsRejected() {
+        for (String name : new String[] { "", "   " }) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> MLCreateMemoryContainerInput.builder().name(name).build()
+            );
+            assertEquals("name can't be blank", e.getMessage());
+        }
     }
 }

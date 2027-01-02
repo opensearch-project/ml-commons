@@ -39,6 +39,9 @@ public class MLUpdateMemoryContainerInput implements ToXContentObject, Writeable
 
     @Builder
     public MLUpdateMemoryContainerInput(String name, String description, List<String> backendRoles, MemoryConfiguration configuration) {
+        if (name != null && name.isBlank()) {
+            throw new IllegalArgumentException("name can't be blank");
+        }
         this.name = name;
         this.description = description;
         validateBackendRoles(backendRoles);

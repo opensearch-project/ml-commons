@@ -9,6 +9,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -592,5 +593,21 @@ public class MLUpdateMemoryContainerInputTests {
         List<String> roles = Arrays.asList("valid-role", null);
 
         MLUpdateMemoryContainerInput.builder().name("test-update").backendRoles(roles).build();
+    }
+
+    @Test
+    public void testBlankNameIsRejected() {
+        for (String name : new String[] { "", "   " }) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> MLUpdateMemoryContainerInput.builder().name(name).build()
+            );
+            assertEquals("name can't be blank", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testUpdateWithoutNameIsAllowed() {
+        assertNull(MLUpdateMemoryContainerInput.builder().description("d").build().getName());
     }
 }
