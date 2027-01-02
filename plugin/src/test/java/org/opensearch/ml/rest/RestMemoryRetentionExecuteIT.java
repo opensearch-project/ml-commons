@@ -113,6 +113,36 @@ public class RestMemoryRetentionExecuteIT extends MLCommonsRestTestCase {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    public void testExecuteBackfillsDefaultRetentionPolicyAndEvicts() throws Exception {
+        // A container with no retention_policy gets the admin default backfilled by a conditional write
+        // (read, check in Java, write guarded by if_seq_no/if_primary_term; no update script), and the
+        // backfilled policy is then enforced in the same run.
+        updateClusterSettings("plugins.ml_commons.memory.default_session_max_count", 1);
+        try {
+            String containerId = createContainer("{ \"name\": \"execute_backfill_it_" + System.currentTimeMillis() + "\" }");
+            createSession(containerId, "backfill-1");
+            createSession(containerId, "backfill-2");
+            createSession(containerId, "backfill-3");
+            assertEquals("precondition: 3 sessions exist", 3L, countSessions(containerId));
+
+            triggerUntilAccepted();
+
+            assertBusy(() -> {
+                Response response = TestHelper.makeRequest(client(), "GET", CONTAINER_PATH + containerId, null, "", null);
+                Map<String, Object> config = (Map<String, Object>) parseResponseToMap(response).get("configuration");
+                Map<String, Object> policy = (Map<String, Object>) config.get("retention_policy");
+                assertNotNull("default retention_policy should be backfilled onto the container", policy);
+                Map<String, Object> sessions = (Map<String, Object>) policy.get("sessions");
+                assertEquals(1, ((Number) sessions.get("max_count")).intValue());
+                assertEquals("backfilled policy should be enforced", 1L, countSessions(containerId));
+            }, 60, TimeUnit.SECONDS);
+        } finally {
+            updateClusterSettings("plugins.ml_commons.memory.default_session_max_count", -1);
+        }
+    }
+
+    @Test
     public void testConcurrentExecuteDoesNotError() throws IOException {
         // A second immediate trigger must return cleanly (either "triggered" again or "already_running"),
         // never an HTTP error. Both are benign HTTP 200 outcomes. acknowledged mirrors triggered: it is true
