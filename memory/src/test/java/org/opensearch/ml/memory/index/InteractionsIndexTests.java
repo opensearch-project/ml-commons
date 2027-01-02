@@ -29,6 +29,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.META_INDEX_NAME;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.opensearch.OpenSearchWrapperException;
 import org.opensearch.ResourceAlreadyExistsException;
+import org.opensearch.ResourceNotFoundException;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.admin.indices.create.CreateIndexResponse;
 import org.opensearch.action.admin.indices.refresh.RefreshResponse;
@@ -281,6 +283,7 @@ public class InteractionsIndexTests extends OpenSearchTestCase {
 
     public void testCreate_NoIndex_ThenFail() {
         setupDoesNotMakeIndex();
+        doReturn(true).when(metadata).hasIndex(META_INDEX_NAME);
         @SuppressWarnings("unchecked")
         ActionListener<String> createInteractionListener = mock(ActionListener.class);
         interactionsIndex
@@ -288,6 +291,21 @@ public class InteractionsIndexTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> argCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(createInteractionListener, times(1)).onFailure(argCaptor.capture());
         assert (argCaptor.getValue().getMessage().equals("no index to add memory to"));
+    }
+
+    public void testCreate_NoMemoryIndex_ThenNotFound() {
+        doReturn(false).when(metadata).hasIndex(anyString());
+        @SuppressWarnings("unchecked")
+        ActionListener<String> createInteractionListener = mock(ActionListener.class);
+        interactionsIndex
+            .createInteraction("cid", "inp", "pt", "rsp", "ogn", Collections.singletonMap("meta", "some meta"), createInteractionListener);
+        ArgumentCaptor<Exception> argCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(createInteractionListener, times(1)).onFailure(argCaptor.capture());
+        assertTrue(argCaptor.getValue() instanceof ResourceNotFoundException);
+        assertEquals("Memory [cid] not found", argCaptor.getValue().getMessage());
+        verify(conversationMetaIndex, never()).checkAccess(anyString(), any());
+        verify(indicesAdminClient, never()).create(any(), any());
+        verify(client, never()).index(any(), any());
     }
 
     public void testCreate_BadRestStatus_ThenFail() {
@@ -369,6 +387,7 @@ public class InteractionsIndexTests extends OpenSearchTestCase {
     }
 
     public void testCreate_CreateIndexFails_ThenFail() {
+        doReturn(true).when(metadata).hasIndex(META_INDEX_NAME);
         doAnswer(invocation -> {
             ActionListener<Boolean> al = invocation.getArgument(0);
             al.onFailure(new Exception("Fail in Index Creation"));

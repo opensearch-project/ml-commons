@@ -18,6 +18,7 @@
 package org.opensearch.ml.memory.index;
 
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.INTERACTIONS_INDEX_NAME;
+import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.META_INDEX_NAME;
 import static org.opensearch.ml.common.utils.IndexUtils.DEFAULT_INDEX_SETTINGS;
 
 import java.io.IOException;
@@ -153,6 +154,12 @@ public class InteractionsIndex {
         String parentId,
         Integer traceNumber
     ) {
+        // checkAccess grants access when the memory index is missing, so without this check the message would be
+        // written for a memory that doesn't exist.
+        if (!clusterService.state().metadata().hasIndex(META_INDEX_NAME)) {
+            listener.onFailure(new ResourceNotFoundException("Memory [" + conversationId + "] not found"));
+            return;
+        }
         initInteractionsIndexIfAbsent(ActionListener.wrap(indexExists -> {
             String userStr = client
                 .threadPool()
