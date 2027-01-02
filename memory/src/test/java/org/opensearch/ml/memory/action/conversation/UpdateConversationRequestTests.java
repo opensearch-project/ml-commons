@@ -8,6 +8,8 @@ package org.opensearch.ml.memory.action.conversation;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.META_NAME_FIELD;
 import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.META_UPDATED_TIME_FIELD;
 
@@ -85,6 +87,50 @@ public class UpdateConversationRequestTests {
     public void testConstructor_NullUpdateContent() throws IOException {
         UpdateConversationRequest updateConversationRequest = new UpdateConversationRequest(null, null);
         assert updateConversationRequest.validate().getMessage().equals("Validation Failed: 1: conversation id can't be null;");
+    }
+
+    @Test
+    public void testParse_NullValue_IsRejected() throws IOException {
+        for (String field : new String[] { "name", "additional_info" }) {
+            XContentParser parser = createParser("{\"" + field + "\":null}");
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> UpdateConversationRequest.parse(parser, "conversationId")
+            );
+            assertEquals(field + " can't be null", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testParse_ValueOfWrongType_IsRejected() throws IOException {
+        IllegalArgumentException notString = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateConversationRequest.parse(createParser("{\"name\":5}"), "conversationId")
+        );
+        assertEquals("name must be a string", notString.getMessage());
+        IllegalArgumentException notObject = assertThrows(
+            IllegalArgumentException.class,
+            () -> UpdateConversationRequest.parse(createParser("{\"additional_info\":\"text\"}"), "conversationId")
+        );
+        assertEquals("additional_info must be an object", notObject.getMessage());
+    }
+
+    @Test
+    public void testParse_NullValueOfIgnoredField_IsDropped() throws IOException {
+        UpdateConversationRequest request = UpdateConversationRequest.parse(createParser("{\"unknown_field\":null}"), "conversationId");
+        assertTrue(request.getUpdateContent().isEmpty());
+    }
+
+    private XContentParser createParser(String jsonStr) throws IOException {
+        XContentParser parser = XContentType.JSON
+            .xContent()
+            .createParser(
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents()),
+                null,
+                jsonStr
+            );
+        parser.nextToken();
+        return parser;
     }
 
     @Test
