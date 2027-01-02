@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.agenticsearch.AgenticSearchTemplate;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.agenticsearch.MLRegisterAgenticSearchTemplateAction;
 import org.opensearch.ml.common.transport.agenticsearch.MLRegisterAgenticSearchTemplateRequest;
@@ -88,16 +89,16 @@ public class RestMLRegisterAgenticSearchTemplateAction extends BaseRestHandler {
             parser.nextToken();
             switch (field) {
                 case TEMPLATE_ID_FIELD:
-                    templateId = parser.text();
+                    templateId = AgenticSearchTemplate.parseStringField(parser, TEMPLATE_ID_FIELD);
                     break;
                 case INDEX_FIELD:
-                    index = parser.text();
+                    index = AgenticSearchTemplate.parseStringField(parser, INDEX_FIELD);
                     break;
                 case DESCRIPTION_FIELD:
-                    description = parser.text();
+                    description = AgenticSearchTemplate.parseStringField(parser, DESCRIPTION_FIELD);
                     break;
                 case PARAM_SCHEMA_FIELD:
-                    paramSchema = parser.map();
+                    paramSchema = AgenticSearchTemplate.parseParamSchema(parser);
                     break;
                 default:
                     parser.skipChildren();

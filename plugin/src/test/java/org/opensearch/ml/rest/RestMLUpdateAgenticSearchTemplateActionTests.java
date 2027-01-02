@@ -96,6 +96,29 @@ public class RestMLUpdateAgenticSearchTemplateActionTests extends OpenSearchTest
         assertNull(result.getTemplate().getCreatedTime());
     }
 
+    public void testGetRequestRejectsNonStringDescription() {
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> restAction.getRequest(updateRequest("product_search", "{\"description\":[\"a\"]}"))
+        );
+        assertEquals("'description' must be a string", e.getMessage());
+    }
+
+    public void testGetRequestRejectsNonObjectParamSchema() {
+        for (String json : new String[] { "{\"param_schema\":\"x\"}", "{\"param_schema\":[1]}" }) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> restAction.getRequest(updateRequest("product_search", json))
+            );
+            assertEquals("'param_schema' must be an object", e.getMessage());
+        }
+    }
+
+    public void testGetRequestNullDescriptionIsAbsent() throws Exception {
+        MLUpdateAgenticSearchTemplateRequest result = restAction.getRequest(updateRequest("product_search", "{\"description\":null}"));
+        assertNull(result.getTemplate().getDescription());
+    }
+
     public void testGetRequestMissingTemplateId() throws Exception {
         RestRequest request = updateRequest("", "{\"description\":\"d\"}");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> restAction.getRequest(request));
