@@ -17,11 +17,14 @@
  */
 package org.opensearch.ml.memory.index;
 
+import static org.opensearch.ml.common.conversation.ConversationalIndexConstants.META_INDEX_NAME;
+
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 
 import org.junit.Before;
@@ -29,6 +32,7 @@ import org.opensearch.action.LatchedActionListener;
 import org.opensearch.action.StepListener;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.support.WriteRequest;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.index.query.MatchQueryBuilder;
@@ -57,6 +61,15 @@ public class InteractionsIndexITTests extends OpenSearchIntegTestCase {
         client = client();
         clusterService = clusterService();
         index = new InteractionsIndex(client, clusterService, new ConversationMetaIndex(client, clusterService));
+        // Messages can only be added to a memory that exists
+        for (String memoryId : List.of("test", "test-conversation", "conversation1", "conversation2")) {
+            client
+                .prepareIndex(META_INDEX_NAME)
+                .setId(memoryId)
+                .setSource(Map.of(ConversationalIndexConstants.META_NAME_FIELD, memoryId))
+                .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE)
+                .get();
+        }
     }
 
     /**

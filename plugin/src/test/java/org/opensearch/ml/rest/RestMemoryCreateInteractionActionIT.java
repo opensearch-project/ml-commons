@@ -26,9 +26,12 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.message.BasicHeader;
 import org.junit.Before;
+import org.opensearch.client.Request;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.conversation.ActionConstants;
+import org.opensearch.ml.common.conversation.ConversationalIndexConstants;
 import org.opensearch.ml.common.settings.MLCommonsSettings;
 import org.opensearch.ml.utils.TestHelper;
 
@@ -88,5 +91,26 @@ public class RestMemoryCreateInteractionActionIT extends MLCommonsRestTestCase {
         String entityString = TestHelper.httpEntityToString(httpEntity);
         Map map = gson.fromJson(entityString, Map.class);
         assert (map.containsKey("message_id"));
+    }
+
+    public void testCreateInteraction_memoryIndexMissing_returnsNotFound() throws IOException {
+        // Before the first memory is created the memory index doesn't exist
+        adminClient()
+            .performRequest(new Request("DELETE", "/" + ConversationalIndexConstants.META_INDEX_NAME + "?ignore_unavailable=true"));
+
+        ResponseException exception = expectThrows(
+            ResponseException.class,
+            () -> TestHelper
+                .makeRequest(
+                    client(),
+                    "POST",
+                    ActionConstants.CREATE_INTERACTION_REST_PATH.replace("{memory_id}", "missing-memory"),
+                    null,
+                    gson.toJson(Map.of(ActionConstants.INPUT_FIELD, "input")),
+                    null
+                )
+        );
+        assertEquals(RestStatus.NOT_FOUND.getStatus(), exception.getResponse().getStatusLine().getStatusCode());
+        assertTrue(TestHelper.httpEntityToString(exception.getResponse().getEntity()).contains("Memory [missing-memory] not found"));
     }
 }
