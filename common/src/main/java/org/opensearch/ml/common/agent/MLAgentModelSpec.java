@@ -22,6 +22,7 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.CommonValue;
 import org.opensearch.ml.common.connector.ConnectorClientConfig;
 import org.opensearch.ml.common.connector.RetryBackoffPolicy;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -180,10 +181,10 @@ public class MLAgentModelSpec implements ToXContentObject {
                     modelProvider = parser.text();
                     break;
                 case CREDENTIAL_FIELD:
-                    credential = getParameterMap(parser.map());
+                    credential = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case MODEL_PARAMETERS_FIELD:
-                    modelParameters = getParameterMap(parser.map());
+                    modelParameters = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case CLIENT_CONFIG_FIELD:
                     clientConfig = parser.currentToken() == XContentParser.Token.VALUE_NULL ? null : parseClientConfig(parser);

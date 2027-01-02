@@ -38,6 +38,7 @@ import org.opensearch.ml.common.agent.MLAgent;
 import org.opensearch.ml.common.agent.MLMemorySpec;
 import org.opensearch.ml.common.agent.MLToolSelectionConfig;
 import org.opensearch.ml.common.agent.MLToolSpec;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.Data;
@@ -305,7 +306,7 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
                                 llmModelId = parser.text();
                                 break;
                             case LLM_PARAMETERS_FIELD:
-                                llmParameters = getParameterMap(parser.map());
+                                llmParameters = getParameterMap(ParserUtils.parseObject(parser));
                                 break;
                             default:
                                 parser.skipChildren();
@@ -321,7 +322,7 @@ public class MLAgentUpdateInput implements ToXContentObject, Writeable {
                     }
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = getParameterMap(parser.map());
+                    parameters = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 case MEMORY_FIELD:
                     ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);

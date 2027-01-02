@@ -16,6 +16,7 @@ import org.opensearch.core.common.io.stream.StreamOutput;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -83,7 +84,7 @@ public class LLMSpec implements ToXContentObject {
                     modelId = parser.text();
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = getParameterMap(parser.map());
+                    parameters = getParameterMap(ParserUtils.parseObject(parser));
                     break;
                 default:
                     parser.skipChildren();
