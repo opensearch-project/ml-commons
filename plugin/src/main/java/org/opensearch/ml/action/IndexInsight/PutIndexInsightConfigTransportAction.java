@@ -6,12 +6,13 @@
 package org.opensearch.ml.action.IndexInsight;
 
 import static org.opensearch.ml.common.CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX;
-import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE;
 import static org.opensearch.ml.engine.encryptor.EncryptorImpl.DEFAULT_TENANT_ID;
 import static org.opensearch.ml.helper.ConnectorAccessControlHelper.isAdmin;
 
 import java.util.Optional;
 
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.index.IndexResponse;
@@ -22,6 +23,7 @@ import org.opensearch.common.inject.Inject;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.commons.authuser.User;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.ml.common.MLIndex;
 import org.opensearch.ml.common.indexInsight.IndexInsightConfig;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
@@ -75,13 +77,7 @@ public class PutIndexInsightConfigTransportAction extends HandledTransportAction
         }
 
         if (!this.mlFeatureEnabledSetting.isIndexInsightEnabled()) {
-            listener
-                .onFailure(
-                    new RuntimeException(
-                        "Index insight feature is not enabled yet. To enable, please update the setting "
-                            + ML_COMMONS_INDEX_INSIGHT_FEATURE_ENABLED.getKey()
-                    )
-                );
+            listener.onFailure(new OpenSearchStatusException(ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE, RestStatus.FORBIDDEN));
             return;
         }
 

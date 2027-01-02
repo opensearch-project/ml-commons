@@ -9,13 +9,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX;
 import static org.opensearch.ml.common.indexInsight.MLIndexInsightType.ALL;
 import static org.opensearch.ml.common.indexInsight.MLIndexInsightType.FIELD_DESCRIPTION;
 import static org.opensearch.ml.common.indexInsight.MLIndexInsightType.LOG_RELATED_INDEX_CHECK;
 import static org.opensearch.ml.common.indexInsight.MLIndexInsightType.STATISTICAL_DATA;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -27,6 +30,7 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.admin.indices.mapping.get.GetMappingsResponse;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.search.SearchResponse;
@@ -35,7 +39,9 @@ import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.indexInsight.FieldDescriptionTask;
 import org.opensearch.ml.common.indexInsight.IndexInsight;
 import org.opensearch.ml.common.indexInsight.IndexInsightTask;
@@ -200,8 +206,7 @@ public class GetIndexInsightTransportActionTests extends OpenSearchTestCase {
         getIndexInsightTransportAction.doExecute(null, mlIndexInsightGetRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
-        assertTrue(argumentCaptor.getValue() instanceof RuntimeException);
-        assertEquals("You are not enabled to use index insight yet, please firstly enable it.", argumentCaptor.getValue().getMessage());
+        assertForbidden(argumentCaptor.getValue(), "You are not enabled to use index insight yet, please firstly enable it.");
     }
 
     @Test
@@ -284,8 +289,43 @@ public class GetIndexInsightTransportActionTests extends OpenSearchTestCase {
         getIndexInsightTransportAction.doExecute(null, mlIndexInsightGetRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
-        assertTrue(argumentCaptor.getValue() instanceof RuntimeException);
-        assertEquals("You are not enabled to use index insight yet, please firstly enable it.", argumentCaptor.getValue().getMessage());
+        assertForbidden(argumentCaptor.getValue(), "You are not enabled to use index insight yet, please firstly enable it.");
+    }
+
+    @Test
+    public void testGetIndexInsight_FeatureDisabled_Forbidden() {
+        when(mlFeatureEnabledSetting.isIndexInsightEnabled()).thenReturn(false);
+
+        getIndexInsightTransportAction.doExecute(null, mlIndexInsightGetRequest, actionListener);
+
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertForbidden(argumentCaptor.getValue(), ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE);
+        verify(sdkClient, never()).getDataObjectAsync(any());
+    }
+
+    @Test
+    public void testGetIndexInsight_ConfigIndexMissing_Forbidden() {
+        when(sdkClient.getDataObjectAsync(any()))
+            .thenReturn(CompletableFuture.failedFuture(new IndexNotFoundException(ML_INDEX_INSIGHT_CONFIG_INDEX)));
+        SearchResponse searchResponse = mock(SearchResponse.class);
+        doAnswer(invocation -> {
+            ActionListener<SearchResponse> listener = invocation.getArgument(1);
+            listener.onResponse(searchResponse);
+            return null;
+        }).when(client).search(any(), any());
+
+        getIndexInsightTransportAction.doExecute(null, mlIndexInsightGetRequest, actionListener);
+
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertForbidden(argumentCaptor.getValue(), "You are not enabled to use index insight yet, please firstly enable it.");
+    }
+
+    private static void assertForbidden(Exception e, String message) {
+        assertTrue(e.getClass().getName(), e instanceof OpenSearchStatusException);
+        assertEquals(RestStatus.FORBIDDEN, ((OpenSearchStatusException) e).status());
+        assertEquals(message, e.getMessage());
     }
 
     @Test

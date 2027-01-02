@@ -6,11 +6,15 @@
 package org.opensearch.ml.action.IndexInsight;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.opensearch.ml.common.CommonValue.ML_INDEX_INSIGHT_CONFIG_INDEX;
+import static org.opensearch.ml.common.settings.MLCommonsSettings.ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE;
 
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
@@ -20,12 +24,15 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.ml.common.settings.MLFeatureEnabledSetting;
 import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigGetRequest;
 import org.opensearch.ml.common.transport.indexInsight.MLIndexInsightConfigGetResponse;
@@ -123,7 +130,35 @@ public class GetIndexInsightConfigTransportActionTests {
         getIndexInsightConfigTransportAction.doExecute(null, mlIndexInsightConfigGetRequest, actionListener);
         ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(actionListener).onFailure(argumentCaptor.capture());
-        assertEquals(argumentCaptor.getValue().getMessage(), "Failed to get index insight config");
+        assertStatus(argumentCaptor.getValue(), RestStatus.NOT_FOUND, "Failed to get index insight config");
+    }
+
+    @Test
+    public void testGetIndexInsightConfig_ConfigIndexMissing_NotFound() {
+        when(sdkClient.getDataObjectAsync(any()))
+            .thenReturn(CompletableFuture.failedFuture(new IndexNotFoundException(ML_INDEX_INSIGHT_CONFIG_INDEX)));
+
+        getIndexInsightConfigTransportAction.doExecute(null, mlIndexInsightConfigGetRequest, actionListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertStatus(argumentCaptor.getValue(), RestStatus.NOT_FOUND, "Failed to get index insight config");
+    }
+
+    @Test
+    public void testGetIndexInsightConfig_FeatureDisabled_Forbidden() {
+        when(mlFeatureEnabledSetting.isIndexInsightEnabled()).thenReturn(false);
+
+        getIndexInsightConfigTransportAction.doExecute(null, mlIndexInsightConfigGetRequest, actionListener);
+        ArgumentCaptor<Exception> argumentCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(actionListener).onFailure(argumentCaptor.capture());
+        assertStatus(argumentCaptor.getValue(), RestStatus.FORBIDDEN, ML_COMMONS_INDEX_INSIGHT_DISABLED_MESSAGE);
+        verify(sdkClient, never()).getDataObjectAsync(any());
+    }
+
+    private static void assertStatus(Exception e, RestStatus status, String message) {
+        assertTrue(e.getClass().getName(), e instanceof OpenSearchStatusException);
+        assertEquals(status, ((OpenSearchStatusException) e).status());
+        assertEquals(message, e.getMessage());
     }
 
     @Test
