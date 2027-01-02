@@ -189,6 +189,9 @@ public class AwsConnectorExecutor extends AbstractConnectorExecutor {
                 .resolveActionEndpoint(action, parameters, trustedConnectorEndpointsRegex, legacyActionUrlOriginEnabled.getAsBoolean());
 
             String llmInterface = parameters.get(LLM_INTERFACE);
+            if (llmInterface == null || llmInterface.isBlank()) {
+                throw new IllegalArgumentException(LLM_INTERFACE + " is required for streaming");
+            }
             llmInterface = llmInterface.trim().toLowerCase(Locale.ROOT);
             llmInterface = StringEscapeUtils.unescapeJava(llmInterface);
             validateLLMInterface(llmInterface);
@@ -196,6 +199,10 @@ public class AwsConnectorExecutor extends AbstractConnectorExecutor {
             StreamingHandler handler = StreamingHandlerFactory.createHandler(llmInterface, connector, getHttpClient(), null, parameters);
             // The Bedrock handler sends through the SDK client, which signs the request; it takes no request headers.
             handler.startStream(endpoint, Map.of(), parameters, payload, actionListener);
+        } catch (IllegalArgumentException e) {
+            // An argument error keeps its message, as on the http streaming path.
+            log.error("Invalid streaming request", e);
+            actionListener.onFailure(e);
         } catch (Exception e) {
             log.error("Failed to execute streaming", e);
             actionListener.onFailure(new MLException("Fail to execute streaming", e));
