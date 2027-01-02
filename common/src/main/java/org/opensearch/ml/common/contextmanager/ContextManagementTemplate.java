@@ -5,6 +5,8 @@
 
 package org.opensearch.ml.common.contextmanager;
 
+import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
+
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
@@ -169,9 +171,10 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
         Instant lastModified = null;
         String createdBy = null;
 
-        if (parser.currentToken() != XContentParser.Token.START_OBJECT) {
+        if (parser.currentToken() == null) {
             parser.nextToken();
         }
+        ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
 
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
             String fieldName = parser.currentName();
@@ -185,7 +188,7 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
                     description = parser.text();
                     break;
                 case HOOKS_FIELD:
-                    hooks = parseHooks(parser);
+                    hooks = parser.currentToken() == XContentParser.Token.VALUE_NULL ? null : parseHooks(parser);
                     break;
                 case CREATED_TIME_FIELD:
                     createdTime = Instant.ofEpochMilli(parser.longValue());
@@ -217,11 +220,12 @@ public class ContextManagementTemplate implements ToXContentObject, Writeable {
      * Parse hooks configuration from XContentParser
      */
     private static Map<String, List<ContextManagerConfig>> parseHooks(XContentParser parser) throws IOException {
+        ensureExpectedToken(XContentParser.Token.START_OBJECT, parser.currentToken(), parser);
         Map<String, List<ContextManagerConfig>> hooks = new java.util.HashMap<>();
 
         while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
             String hookName = parser.currentName();
-            parser.nextToken(); // Move to START_ARRAY
+            ensureExpectedToken(XContentParser.Token.START_ARRAY, parser.nextToken(), parser);
 
             List<ContextManagerConfig> configs = new java.util.ArrayList<>();
             while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
