@@ -154,4 +154,23 @@ public class MLUpdateModelGroupRequestTest {
         ActionRequestValidationException exception = request.validate();
         assertEquals("Validation Failed: 1: Model group description " + SAFE_INPUT_DESCRIPTION + ";", exception.getMessage());
     }
+
+    @Test
+    public void validateWithBlankModelGroupName() {
+        for (String name : new String[] { "", "   " }) {
+            MLUpdateModelGroupInput input = MLUpdateModelGroupInput.builder().modelGroupID("modelGroupId").name(name).build();
+            ActionRequestValidationException exception = MLUpdateModelGroupRequest
+                .builder()
+                .updateModelGroupInput(input)
+                .build()
+                .validate();
+            assertEquals("Validation Failed: 1: Model group name cannot be blank;", exception.getMessage());
+        }
+    }
+
+    @Test
+    public void validateWithBlankModelGroupDescription() {
+        MLUpdateModelGroupInput input = MLUpdateModelGroupInput.builder().modelGroupID("modelGroupId").description("").build();
+        assertNull(MLUpdateModelGroupRequest.builder().updateModelGroupInput(input).build().validate());
+    }
 }

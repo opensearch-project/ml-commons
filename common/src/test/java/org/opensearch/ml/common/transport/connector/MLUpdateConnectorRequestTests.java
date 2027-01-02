@@ -248,4 +248,23 @@ public class MLUpdateConnectorRequestTests {
         assertEquals(Map.of("model", "x"), request.getUpdateContent().getParameters());
     }
 
+    @Test
+    public void validate_Exception_BlankName() {
+        for (String name : new String[] { "", "   " }) {
+            MLCreateConnectorInput content = MLCreateConnectorInput.builder().name(name).updateConnector(true).build();
+            ActionRequestValidationException exception = MLUpdateConnectorRequest
+                .builder()
+                .connectorId(connectorId)
+                .updateContent(content)
+                .build()
+                .validate();
+            assertEquals("Validation Failed: 1: Model connector name cannot be blank;", exception.getMessage());
+        }
+    }
+
+    @Test
+    public void validate_Success_BlankDescription() {
+        MLCreateConnectorInput content = MLCreateConnectorInput.builder().description("").updateConnector(true).build();
+        assertNull(MLUpdateConnectorRequest.builder().connectorId(connectorId).updateContent(content).build().validate());
+    }
 }

@@ -54,7 +54,11 @@ public class MLUpdateModelRequest extends ActionRequest {
         Map<String, FieldDescriptor> fieldsToValidate = new HashMap<>();
         fieldsToValidate.put("Model Name", new FieldDescriptor(updateModelInput.getName(), false));
         fieldsToValidate.put("Model Description", new FieldDescriptor(updateModelInput.getDescription(), false));
-        return validateFields(fieldsToValidate);
+        ActionRequestValidationException exception = validateFields(fieldsToValidate);
+        if (updateModelInput.getName() != null && updateModelInput.getName().isBlank()) {
+            exception = addValidationError("Model Name cannot be blank", exception);
+        }
+        return exception;
     }
 
     @Override

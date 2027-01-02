@@ -59,7 +59,11 @@ public class MLUpdateModelGroupRequest extends ActionRequest implements DocReque
         fieldsToValidate.put("Model group name", new FieldDescriptor(updateModelGroupInput.getName(), false));
         fieldsToValidate.put("Model group description", new FieldDescriptor(updateModelGroupInput.getDescription(), false));
 
-        return validateFields(fieldsToValidate);
+        ActionRequestValidationException exception = validateFields(fieldsToValidate);
+        if (updateModelGroupInput.getName() != null && updateModelGroupInput.getName().isBlank()) {
+            exception = addValidationError("Model group name cannot be blank", exception);
+        }
+        return exception;
     }
 
     @Override
