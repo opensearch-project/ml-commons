@@ -700,6 +700,57 @@ public class MLModelGroupRestIT extends MLCommonsRestTestCase {
         }
     }
 
+    public void test_GetAndCancelBatchTaskOfAnotherUsersModel_returnsForbidden() throws IOException {
+        mlRegisterModelGroupInput = createRegisterModelGroupInput("user1BatchModelGroup", null, AccessMode.PRIVATE, null);
+        String[] modelGroupIdHolder = new String[1];
+        registerModelGroup(
+            user1Client,
+            TestHelper.toJsonString(mlRegisterModelGroupInput),
+            registerModelGroupResult -> modelGroupIdHolder[0] = (String) registerModelGroupResult.get("model_group_id")
+        );
+        String modelGroupId = modelGroupIdHolder[0];
+        String registerModelBody = "{\"name\": \"user1 batch model\", \"function_name\": \"remote\", \"model_group_id\": \""
+            + modelGroupId
+            + "\", \"connector\": {\"name\": \"batch connector\", \"version\": 1, \"protocol\": \"http\", "
+            + "\"parameters\": {\"endpoint\": \"api.openai.com\"}, \"credential\": {\"openAI_key\": \"placeholder\"}, "
+            + "\"actions\": [{\"action_type\": \"predict\", \"method\": \"POST\", "
+            + "\"url\": \"https://${parameters.endpoint}/v1/chat/completions\", \"request_body\": \"{}\"}]}}";
+        Response registerResponse = TestHelper
+            .makeRequest(user1Client, "POST", "/_plugins/_ml/models/_register", null, TestHelper.toHttpEntity(registerModelBody), null);
+        String modelId = (String) parseResponseToMap(registerResponse).get("model_id");
+        assertNotNull(modelId);
+
+        // A remote batch job needs an external service to create, so write its task document directly. The access check runs
+        // before the connector is called, so the job never has to exist.
+        String taskBody = "{\"task_type\": \"BATCH_PREDICTION\", \"function_name\": \"REMOTE\", \"state\": \"RUNNING\", "
+            + "\"model_id\": \""
+            + modelId
+            + "\", \"is_async\": true, \"remote_job\": {\"TransformJobName\": \"job\"}}";
+        TestHelper
+            .makeRequest(
+                adminClient(),
+                "PUT",
+                "/.plugins-ml-task/_doc/user1_batch_task?refresh=true",
+                null,
+                TestHelper.toHttpEntity(taskBody),
+                null
+            );
+
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> TestHelper.makeRequest(user3Client, "GET", "/_plugins/_ml/tasks/user1_batch_task", null, "", null)
+        );
+        assertEquals(RestStatus.FORBIDDEN.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(Throwables.getStackTraceAsString(e).contains("You don't have permission to access this batch job"));
+
+        e = expectThrows(
+            ResponseException.class,
+            () -> TestHelper.makeRequest(user3Client, "POST", "/_plugins/_ml/tasks/user1_batch_task/_cancel", null, "", null)
+        );
+        assertEquals(RestStatus.FORBIDDEN.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(Throwables.getStackTraceAsString(e).contains("You don't have permission to cancel this batch job"));
+    }
+
     private void setConnectorAccessControl(boolean enabled) throws IOException {
         Response response = TestHelper
             .makeRequest(
