@@ -119,6 +119,19 @@ public class CreateInteractionRequest extends ActionRequest {
         return exception;
     }
 
+    // An explicit null reads as an omitted field. An object or array can't be read as text, which threw an
+    // IllegalStateException and returned a 500.
+    private static String parseText(XContentParser parser, String fieldName) throws IOException {
+        XContentParser.Token token = parser.currentToken();
+        if (token == XContentParser.Token.VALUE_NULL) {
+            return null;
+        }
+        if (!token.isValue()) {
+            throw new IllegalArgumentException(fieldName + " must be a string");
+        }
+        return parser.text();
+    }
+
     /**
      * Create a PutInteractionRequest from a RestRequest
      * @param request a RestRequest for a put interaction op
@@ -145,22 +158,22 @@ public class CreateInteractionRequest extends ActionRequest {
 
             switch (fieldName) {
                 case ActionConstants.INPUT_FIELD:
-                    input = parser.text();
+                    input = parseText(parser, fieldName);
                     break;
                 case ActionConstants.PROMPT_TEMPLATE_FIELD:
-                    prompt = parser.text();
+                    prompt = parseText(parser, fieldName);
                     break;
                 case ActionConstants.AI_RESPONSE_FIELD:
-                    response = parser.text();
+                    response = parseText(parser, fieldName);
                     break;
                 case ActionConstants.RESPONSE_ORIGIN_FIELD:
-                    origin = parser.text();
+                    origin = parseText(parser, fieldName);
                     break;
                 case ActionConstants.ADDITIONAL_INFO_FIELD:
                     addinf = parser.mapStrings();
                     break;
                 case ActionConstants.PARENT_INTERACTION_ID_FIELD:
-                    parintid = parser.text();
+                    parintid = parseText(parser, fieldName);
                     break;
                 case ActionConstants.TRACE_NUMBER_FIELD:
                     tracenum = parser.intValue(false);

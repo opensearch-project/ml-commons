@@ -181,4 +181,39 @@ public class CreateInteractionRequestTests extends OpenSearchTestCase {
         );
 
     }
+
+    public void testFromRestRequest_NonTextValue_IsRejected() throws IOException {
+        for (String field : new String[] { "input", "prompt_template", "response", "origin", "parent_message_id" }) {
+            for (String value : new String[] { "{\"a\":1}", "[\"a\"]" }) {
+                RestRequest rrequest = restRequest("{\"" + field + "\":" + value + "}");
+                IllegalArgumentException e = assertThrows(
+                    field + "=" + value,
+                    IllegalArgumentException.class,
+                    () -> CreateInteractionRequest.fromRestRequest(rrequest)
+                );
+                assertEquals(field + " must be a string", e.getMessage());
+            }
+        }
+    }
+
+    public void testFromRestRequest_NullValue_IsTreatedAsOmitted() throws IOException {
+        CreateInteractionRequest request = CreateInteractionRequest
+            .fromRestRequest(restRequest("{\"input\":null,\"prompt_template\":null,\"response\":\"answer\",\"origin\":null}"));
+        assertNull(request.getInput());
+        assertNull(request.getPromptTemplate());
+        assertEquals("answer", request.getResponse());
+        assertNull(request.getOrigin());
+    }
+
+    public void testFromRestRequest_NumberValue_IsReadAsText() throws IOException {
+        CreateInteractionRequest request = CreateInteractionRequest.fromRestRequest(restRequest("{\"input\":5}"));
+        assertEquals("5", request.getInput());
+    }
+
+    private RestRequest restRequest(String body) {
+        return new FakeRestRequest.Builder(NamedXContentRegistry.EMPTY)
+            .withParams(Map.of(ActionConstants.MEMORY_ID, "cid"))
+            .withContent(new BytesArray(body), MediaTypeRegistry.JSON)
+            .build();
+    }
 }
