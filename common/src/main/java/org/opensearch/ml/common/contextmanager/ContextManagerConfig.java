@@ -5,8 +5,14 @@
 
 package org.opensearch.ml.common.contextmanager;
 
+import static org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken;
+
 import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 import org.opensearch.core.common.io.stream.StreamInput;
 import org.opensearch.core.common.io.stream.StreamOutput;
@@ -32,6 +38,14 @@ public class ContextManagerConfig implements ToXContentObject, Writeable {
     public static final String TYPE_FIELD = "type";
     public static final String ACTIVATION_FIELD = "activation";
     public static final String CONFIG_FIELD = "config";
+
+    /**
+     * Context manager types that ContextManagerFactory can instantiate.
+     */
+    public static final Set<String> SUPPORTED_TYPES = Collections
+        .unmodifiableSet(
+            new TreeSet<>(List.of("ToolsOutputTruncateManager", "SlidingWindowManager", "SummarizationManager", "ConversationManager"))
+        );
 
     /**
      * The type of context manager (e.g., "ToolsOutputTruncateManager")
@@ -100,6 +114,7 @@ public class ContextManagerConfig implements ToXContentObject, Writeable {
 
             switch (fieldName) {
                 case TYPE_FIELD:
+                    ensureExpectedToken(XContentParser.Token.VALUE_STRING, parser.currentToken(), parser);
                     type = parser.text();
                     break;
                 case ACTIVATION_FIELD:

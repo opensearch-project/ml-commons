@@ -98,6 +98,74 @@ public class ContextManagementTemplateServiceTests extends OpenSearchTestCase {
         assertTrue(exceptionCaptor.getValue().getMessage().contains("Invalid context management"));
     }
 
+    private static ContextManagementTemplate realTemplate(String description, String managerType) {
+        return ContextManagementTemplate
+            .builder()
+            .name("test_template")
+            .description(description)
+            .hooks(
+                java.util.Map
+                    .of("PRE_LLM", List.of(new org.opensearch.ml.common.contextmanager.ContextManagerConfig(managerType, null, null)))
+            )
+            .build();
+    }
+
+    private void assertSaveRejected(ContextManagementTemplate template, String expectedMessage) {
+        @SuppressWarnings("unchecked")
+        ActionListener<Boolean> listener = mock(ActionListener.class);
+
+        contextManagementTemplateService.saveTemplate("test_template", template, listener);
+
+        ArgumentCaptor<Exception> exceptionCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(exceptionCaptor.capture());
+        assertTrue(exceptionCaptor.getValue() instanceof IllegalArgumentException);
+        assertEquals(expectedMessage, exceptionCaptor.getValue().getMessage());
+        verify(listener, never()).onResponse(any());
+        verify(client, never()).index(any(org.opensearch.action.index.IndexRequest.class), any());
+        verifyNoInteractions(mlIndicesHandler);
+    }
+
+    private void assertUpdateRejected(ContextManagementTemplate template, String expectedMessage) {
+        @SuppressWarnings("unchecked")
+        ActionListener<UpdateResponse> listener = mock(ActionListener.class);
+
+        contextManagementTemplateService.updateTemplate("test_template", template, listener);
+
+        ArgumentCaptor<Exception> exceptionCaptor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(exceptionCaptor.capture());
+        assertTrue(exceptionCaptor.getValue() instanceof IllegalArgumentException);
+        assertEquals(expectedMessage, exceptionCaptor.getValue().getMessage());
+        verify(listener, never()).onResponse(any());
+        verify(client, never()).update(any(UpdateRequest.class), any());
+        verifyNoInteractions(mlIndicesHandler);
+    }
+
+    private static final String DESCRIPTION_TOO_LONG = "Invalid context management description: must be at most 1000 characters";
+    private static final String UNSUPPORTED_TYPE = "Invalid context manager type: must be one of "
+        + org.opensearch.ml.common.contextmanager.ContextManagerConfig.SUPPORTED_TYPES;
+
+    @Test
+    public void testSaveTemplate_DescriptionTooLong() {
+        String description = "a".repeat(ContextManagementTemplate.MAX_DESCRIPTION_LENGTH + 1);
+        assertSaveRejected(realTemplate(description, "SlidingWindowManager"), DESCRIPTION_TOO_LONG);
+    }
+
+    @Test
+    public void testSaveTemplate_UnsupportedManagerType() {
+        assertSaveRejected(realTemplate("ok", "Bogus"), UNSUPPORTED_TYPE);
+    }
+
+    @Test
+    public void testUpdateTemplate_DescriptionTooLong() {
+        String description = "a".repeat(ContextManagementTemplate.MAX_DESCRIPTION_LENGTH + 1);
+        assertUpdateRejected(realTemplate(description, "SlidingWindowManager"), DESCRIPTION_TOO_LONG);
+    }
+
+    @Test
+    public void testUpdateTemplate_UnsupportedManagerType() {
+        assertUpdateRejected(realTemplate("ok", "Bogus"), UNSUPPORTED_TYPE);
+    }
+
     @Test
     public void testListTemplates_WithPagination() {
         @SuppressWarnings("unchecked")
