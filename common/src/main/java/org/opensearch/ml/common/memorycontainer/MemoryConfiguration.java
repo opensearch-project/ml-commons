@@ -50,6 +50,7 @@ import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.ml.common.FunctionName;
+import org.opensearch.ml.common.utils.ParserUtils;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -360,7 +361,7 @@ public class MemoryConfiguration implements ToXContentObject, Writeable {
                     indexSettings = parser.map(HashMap::new, p -> p.map());
                     break;
                 case PARAMETERS_FIELD:
-                    parameters = parser.map();
+                    parameters = ParserUtils.parseObject(parser);
                     break;
                 case DISABLE_HISTORY_FIELD:
                     disableHistory = parser.booleanValue();
